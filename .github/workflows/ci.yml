@@ -45,11 +45,6 @@ jobs:
           raise SystemExit(1 if errors else 0)
           PY
 
-      - name: Check the burndown dashboard and its summary pages agree
-        run: |
-          python ci/check_burndown.py
-          python -m unittest ci.test_check_burndown
-
       - name: Check the third-party licence inventory
         run: python tools/third-party.py --check
 

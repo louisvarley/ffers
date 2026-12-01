@@ -5585,3 +5585,7 @@ Closes the first of the three open frame gaps. When F606 moves a ship or a missi
 - **Tests:** `a_frame_change_keeps_the_ships_true_motion`; the ignored cache tests `navigation`, `death`, `npc_docking`, `station_traffic`, `npc_ai` and `npc_missiles` pass, including the autopilot docking runs.
 
 Checked and closed without a change: the autopilot's slow final leg (about 140 s from F741's point at 1x) is the original's own timing. The executed original's `--flight dock` capture takes 6,570 frames of 1,043 tics (138 s) from engagement to clearance, and `launch_replay.rs` already follows it frame by frame. The player's own frame rule (`choose_frame`) stays; the reason is in KNOWN_ISSUES.
+
+## 2026-12-01: The burndown consistency check is no longer part of CI
+
+Owner request. CI stopped on `ci/check_burndown.py` whenever `dashboard/burndown.js`, `docs/BURNDOWN.md` and `docs/STATUS.md` disagreed on their counts. The CI step and the script with its tests (`ci/test_check_burndown.py`) are removed. The three files are still kept in step by hand (CLAUDE.md), but nothing fails the build over them. The earlier entries that mention the script are history.
