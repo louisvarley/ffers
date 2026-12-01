@@ -6,10 +6,11 @@
 //! chain F1677/F1678 builds, and F595 gives a body's velocity.
 //!
 //! A rotating frame (`rotating`, `+0x57`) is supported in F1677 (the position
-//! is turned by the parent's orientation) and in the switches F572/F573; a
-//! station's own velocity (`+0x87` of 1, which F595 takes from its spin) returns
-//! `None`, and `docs/KNOWN_ISSUES.md` records the gap. Verified against the
-//! executed original (`docs/notes/frames.md`, `docs/notes/collision.md`).
+//! is turned by the parent's orientation) and in the switches F572/F573. An
+//! orbital station's own velocity (`+0x87` of 1) is F595's look-ahead along its
+//! orbit ([`f595_orbital_velocity`]), which the caller supplies in
+//! [`Bodies::orbital`]. Verified against the executed original
+//! (`docs/notes/frames.md`, `docs/notes/collision.md`).
 
 /// Objects in the original's list: indexes `0..=0x72` (`index * 0x152 + 0x74`).
 pub const OBJECTS: usize = 0x73;
@@ -137,6 +138,25 @@ pub struct Bodies {
     pub player: u8,
     /// The `(a, b)` pairs passed to F148 (always `(0xb, 0)`: frame changed).
     pub events: Vec<(u32, u32)>,
+    /// F595's orbital-station velocity per slot, which the caller fills from
+    /// the station's orbit ([`f595_orbital_velocity`]); `None` where unknown.
+    pub orbital: Vec<Option<[i32; 3]>>,
+}
+
+/// F595's look-ahead: F866 places the station's copy `0x82c00` clock tics
+/// (the low dword of the game clock, a 2^32nd of a day: about 10.8 seconds)
+/// later.
+pub const F595_LOOKAHEAD: u32 = 0x82c00;
+
+/// F595's orbital-station branch (`ffe.asm:39798-39859`, with JJFFE's "linear
+/// FOR switch velocity" fix): the station's position in its parent's frame
+/// now and F866's position `F595_LOOKAHEAD` tics later; the velocity words
+/// are `(later - now) >> 10`, each arithmetic-shifted as a dword.
+pub fn f595_orbital_velocity(now: [i64; 3], later: [i64; 3]) -> [i32; 3] {
+    std::array::from_fn(|k| {
+        let moved = (later[k] as i32).wrapping_sub(now[k] as i32);
+        moved >> 10
+    })
 }
 
 /// F1658: shift a vector right until its highest bit is `bits` or lower;
@@ -196,6 +216,7 @@ impl Default for Bodies {
             frame_tics: 0,
             player: 0,
             events: Vec::new(),
+            orbital: vec![None; OBJECTS],
         }
     }
 }
@@ -287,7 +308,7 @@ impl Bodies {
         } else if body.locked {
             Some([0; 3])
         } else {
-            None
+            self.orbital.get(index).copied().flatten()
         }
     }
 
@@ -484,6 +505,26 @@ impl Bodies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f595_station_velocity_is_the_lookahead_shifted_by_ten() {
+        assert_eq!(
+            f595_orbital_velocity([0, 1 << 20, -5], [1024 * 7, (1 << 20) - 2048, -5]),
+            [7, -2, 0]
+        );
+        // Only the low dwords take part, as F595 reads `+0x3e` as a dword.
+        assert_eq!(
+            f595_orbital_velocity([(1 << 40) + 10, 0, 0], [(2 << 40) + 10 + 4096, 0, 0]),
+            [4, 0, 0]
+        );
+        let mut bodies = Bodies::default();
+        bodies.body[3].kind = 1;
+        assert_eq!(bodies.velocity_of(3), None);
+        bodies.orbital[3] = Some([1, 2, 3]);
+        assert_eq!(bodies.velocity_of(3), Some([1, 2, 3]));
+        bodies.body[3].locked = true;
+        assert_eq!(bodies.velocity_of(3), Some([0; 3]));
+    }
 
     fn frame(slot: u8, parent: u8, weight: i16, position: [i64; 3]) -> FrameBody {
         FrameBody {

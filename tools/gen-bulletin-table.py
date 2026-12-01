@@ -52,11 +52,39 @@ STRINGS = (
     + list(range(0x9958, 0x995C))
     + list(range(0x99C4, 0x99CC))
     + list(range(0x99D7, 0x99DF))
+    # F474's crew interview: its rows 0x9841..0x9846, then F474/F476/F477/F482's
+    # pages 0x9931..0x9938 and F477's eight skill answers 0x9939..0x9940.
+    + list(range(0x9841, 0x9847))
+    + list(range(0x9931, 0x9941))
+    # F343's in-flight comms rows (0x9800..0x9809, 0x9830, 0x9831), F366's fine
+    # pages (0x9950/0x9951) and F369-F377's replies (0x99cc..0x99d5).
+    + list(range(0x9800, 0x980A))
+    + [0x9830, 0x9831, 0x9950, 0x9951]
+    + list(range(0x99CC, 0x99D6))
+    # F552's police desk: its rows 0x984b..0x9852 and F543-F551's pages
+    # 0x9949..0x994f.
+    + list(range(0x984B, 0x9853))
+    + list(range(0x9949, 0x9950))
+    + [0x9953]
+    # F483's missing-person conversation: rows 0x9847..0x984a and pages
+    # 0x9941..0x9948 (0x991f is already in the reply pages).
+    + list(range(0x9847, 0x984B))
+    + list(range(0x9941, 0x9949))
+    # F457/F458's donations (0x986e rows, 0x99df..0x99e1 pages) and
+    # F518/F519's commodity sale (0x9840 row, 0x992e page, 0x98e5/0x98e7).
+    + [0x986E, 0x99DF, 0x99E0, 0x99E1, 0x9840, 0x992E, 0x98E5, 0x98E7, 0x982A]
 )
 
 # DATA_005104 is the 0x9cxx table F1343's ff9c handler expands: the civilian
 # and military completion pages F303/F306/F307 write.
-COMPLETION = list(range(0x9C29, 0x9C3B)) + list(range(0x9C67, 0x9C71))
+COMPLETION = (
+    list(range(0x9C29, 0x9C3B))
+    + list(range(0x9C67, 0x9C71))
+    # F313's crew roster: its title (0x9c08), a member's line (0x9c19), the
+    # unpaid wages (0x9c1a) and next payday (0x9c1b) lines, dismissed (0x9c1c)
+    # and "only when docked" (0x9c1d).
+    + [0x9C08, 0x9C19, 0x9C1A, 0x9C1B, 0x9C1C, 0x9C1D]
+)
 
 GENERATOR_NAMES = {
     "FUNC_000639": "Goods",

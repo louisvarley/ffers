@@ -112,6 +112,9 @@ fn the_ports_fixed_texts_are_the_executables() {
         done: false,
         side: 1,
         overdue_noticed: false,
+        photo_class: None,
+        place: String::new(),
+        depart_day: 0,
     };
     for (code, strike, side) in [
         (0x9c1f, 0x9857, 1),

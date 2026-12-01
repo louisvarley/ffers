@@ -29,6 +29,7 @@ planet_offset, machine_position}`, `Screen::draw_mining_list`.
 Port choices: a deployed machine's position is kept in its planet's own frame
 (the source keeps the object's position and re-creates the object on system
 entry). The machine is drawn through the effect path with its model. The
-Vaccine machine's model 0x6f is used for code 0x12; its Thargoid mission use
-(collecting vaccine from a bunker) is not ported. Mining at a starport is
+Vaccine machine's model 0x6f is used for code 0x12; F247's Vaccine branch
+loads up to 5 t of Hypermycoid Vaccine when a breached bunker (model 0x69) is in
+the system (gap-26). Mining at a starport is
 allowed and is not recorded as F236's "Illegal Mining".

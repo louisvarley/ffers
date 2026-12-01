@@ -132,10 +132,10 @@ witness/range test only.
   Every page draws F956's cabin for the ship's mass class, F288's turning
   ship (F284's view position, F293's angle rates) and, on the equipment and
   cargo pages, F310's `0x9c3b` block at its absolute tab stops. Ported pages:
-  equipment (F283), profile (F312) and cargo inventory (F294). The crew,
-  passenger, contract and mining pages (F313, F295, F316, F317) need state
-  the port does not keep yet, so their buttons stay hidden as F276 hides
-  them for an empty list. F294's buttons are live: Refuel (and 'r' on any
+  equipment (F283), profile (F312) and cargo inventory (F294); since then the
+  passenger (F295), contract (F316), mining (F317) and, on 2026-11-26, crew
+  (F313) pages are ported too; each button stays hidden, as F276 hides it,
+  while its list is empty. F294's buttons are live: Refuel (and 'r' on any
   status page) is F289, a tonne of hydrogen (military fuel from class 10)
   into the drive's tank (`DATA_005111`) with "Internal fuel tank full" at
   the limit; Jettison is F291, one tonne out as a drifting model-0x99

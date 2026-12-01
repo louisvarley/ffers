@@ -84,30 +84,35 @@ The full key tables are in [docs/CONTROLS.md](docs/CONTROLS.md).
 
 ## Enhancements
 
-Every enhancement is off by default, so the game plays like the original until you turn one on
-under **Settings > Enhancements**. They never change your own saves (the autosave writes only
-its own slot).
+Every enhancement is off by default, so the game plays like the original until you switch one
+on. They have their own **Enhancements** page in the launcher, sorted into categories with a
+search box, and each card says what it needs. They never change your own saves (the autosave writes only its own slot).
 
-| Group | Enhancement | What it does |
+| Category | Enhancement | What it does |
 |---|---|---|
-| Combat enhancements | Turrets turn while time is paused | Turrets keep tracking their target while time is paused. |
-| | Missiles ignore their launcher on launch | A missile no longer hits the ship that fired it. |
-| | Missiles use swept collision | A fast missile cannot step past a thin target. |
-| | ECM can disable NN500 missiles | The ECM stops NN500-series missiles as well as the standard models. |
-| | Fixed laser sight (first-person) | First-person views draw the laser as a clean line from the bottom of the view to the reticle. |
+| Combat | Combat Targeting Computer | A dashboard button listing every ship within 50 km; click one to target it. The selected ship's readout shows its registration and commander. |
 | | NPC relative speed | The selected ship's readout also shows its speed relative to you. |
-| | Combat Targeting Computer | A dashboard button listing every ship within 50 km; click one to target it. |
 | | Edge target indicator | An arrow at the screen edge points to an off-screen target. |
+| | Fixed laser sight | First-person views draw the laser as a clean line from the bottom of the view to the reticle. |
+| | Turrets turn while paused | Turrets keep tracking their target while time is paused. |
+| | Missiles ignore their launcher | A missile no longer hits the ship that fired it. |
+| | Missiles use swept collision | A fast missile cannot step past a thin target. |
+| | ECM stops NN500 missiles | The ECM stops NN500-series missiles as well as the standard models. |
 | Flight | Velocity markers | The velocity marker shows in every first-person view, with an amber ring and cross opposite it to aim at when braking. |
-| Autopilot | Autopilot offsets its waypoint | Adds a waypoint when the direct path would hit a nearby body. |
-| | Autopilot braking uses retro thrust and gravity | Approaches no longer crash. |
-| | Autopilot avoids every nearby body | Collisions are tested against every body in range. |
-| Missions | Mission fixes | Assassination kill credit, hitch-hiker completion, early medals, the hidden Alioth deadline, blocked docking bays, and dialogues under accelerated time. |
-| | Mission tracker | Your most urgent contract stays at the top of the flight view (destination, jumps, time left), and every contract's destination is marked on the enhanced galaxy map. |
-| Galaxy map | Enhanced galaxy map | Replaces the legacy galaxy map with a modern drop-in, clearer and easier to navigate, with multi-jump route planning, system information, and markers for the distance to Sol and your current location. **Recommended to use alongside Elite Dangerous Hyperspace.** |
-| Hyperspace | Elite Dangerous Hyperspace | A modern hyperspace using streaking stars and new sounds, inspired by Elite Dangerous. |
+| Autopilot | Route around planets | Adds a waypoint when the direct path would hit a nearby body. |
+| | Brake with retro thrust and gravity | Approaches no longer overshoot into the ground. |
+| | Collision test against every body | Collisions are tested against every body in range; a starport's pads always come first. |
+| Missions | Mission tracker | Your most urgent contract stays at the top of the flight view (destination, jumps, time left), and every contract's destination is marked on the enhanced galaxy map. |
+| | Mission fixes | Assassination kill credit, hitch-hiker completion, early medals, the hidden Alioth deadline, blocked docking bays, and dialogues under accelerated time. |
+| Navigation | Enhanced galaxy map | A clearer, modern galaxy map with multi-jump route planning, system information, and markers for Sol and your current location. **Best with Elite Dangerous hyperspace.** |
+| | Elite Dangerous hyperspace | Hyperspace with streaking stars, a countdown and new sounds, inspired by Elite Dangerous. |
 | Stations | Market price guide | Each market price gets a green down arrow when it is cheap against the galactic average, an orange up arrow when it is dear, and a dash within 10%. |
 | | Autosave on docking | Saves automatically to its own Autosave slot each time you dock or land at a starport. |
+| | No crew requirement | Larger ships can launch without their full crew. |
+| Living galaxy | Living galaxy | Named NPCs with jobs and real journeys between systems, added on top of the original's traffic. The page also sets its traffic density and the most living ships near you at once. |
+| | Persistent NPCs | Each save remembers every NPC's identity and journey in a `.galaxy.json` file beside it. Needs Living galaxy. |
+| | NPC conflict | Pirates, police, bounty hunters and navies act on their own; ships flee, dump cargo and remember you. Needs Living galaxy. |
+| | Radio chatter | Radio messages from things that actually happened, rate limited. Needs Living galaxy. |
 
 The full definitions are in [docs/notes/enhancements.md](docs/notes/enhancements.md). Every
 starting location now comes with a navigation computer and an automatic pilot (the original

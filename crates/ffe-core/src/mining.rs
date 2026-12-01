@@ -37,6 +37,13 @@ pub const MB4_MODEL: u32 = 0x6e;
 pub const VACCINE_MODEL: u32 = 0x6f;
 /// The Vaccine machine's equipment code (`FUNC_000248`'s `cmp ...,0x12`).
 pub const VACCINE_CODE: u8 = 0x12;
+/// F247's breached bunker: the object model (`cmp dword [ecx],0x69`) it
+/// looks for, from slot 0x72 down, before the Vaccine machine loads.
+pub const BREACHED_BUNKER_MODEL: u32 = 0x69;
+/// F247's Vaccine load: at most five tonnes a call.
+pub const VACCINE_LOAD: u16 = 5;
+/// The Hypermycoid Vaccine's cargo word (`DATA_008905`, message 0x8e23).
+pub const VACCINE_CARGO: usize = 0x23;
 /// F246's temperature limits on the planet's `+0xe0` word (kelvin).
 pub const TOO_HOT: i16 = 0x1d9;
 pub const TOO_COLD: i16 = 0x32;

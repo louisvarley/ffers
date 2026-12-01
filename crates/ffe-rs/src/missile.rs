@@ -30,6 +30,10 @@ pub struct Decoy {
     pub id: u32,
     pub position: [i64; 3],
     pub radius: i64,
+    /// `+0x56`: the launcher's frame, which F1533's clone gives the object. It
+    /// has no controller, so F606 never moves it to another frame.
+    #[serde(default)]
+    pub frame: u8,
 }
 
 impl Decoy {
@@ -336,6 +340,8 @@ mod tests {
 
     fn ship(id: u32, position: [i64; 3]) -> NpcShip {
         NpcShip {
+            life: None,
+            last_hit_by: None,
             id,
             slot: 0,
             model: 23,
@@ -383,6 +389,8 @@ mod tests {
             waypoint: [0; 3],
             pursuit: ffe_core::npc::Pursuit::default(),
             placed: false,
+            called_escorts: false,
+            detonated: false,
             turned: false,
             missile_target: None,
             ecm_attempted: false,
@@ -409,6 +417,8 @@ mod tests {
             dock_retry: 0.0,
             dock_wait: 0.0,
             seed: 0,
+            ai_type: 0,
+            registration: String::new(),
             script_target: 0,
             ai_code: None,
             class_flags: 0,
@@ -675,6 +685,7 @@ mod tests {
             id: ffe_core::missile::DECOY_BASE,
             position: [0, 0, 100_000],
             radius: 2_000,
+            frame: 0,
         };
         field.launch(
             spec,

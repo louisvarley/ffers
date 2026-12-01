@@ -161,6 +161,9 @@ struct Options {
     /// `--prepare-music`: render `<root>/music.bin` from the game's music (when it is missing) and
     /// exit, without opening a window. A host launcher runs it once before the first start.
     prepare_music: bool,
+    /// `--living-dump`: print the living galaxy's roster and recent events to
+    /// stderr on every system entry (the debug inspector's file form).
+    living_dump: bool,
 }
 
 fn options() -> Result<Options, String> {
@@ -185,6 +188,7 @@ fn options() -> Result<Options, String> {
     let mut replay = None;
     let mut replay_exit = false;
     let mut prepare_music = false;
+    let mut living_dump = false;
     let mut game: Option<PathBuf> = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -281,6 +285,8 @@ fn options() -> Result<Options, String> {
             capture_save = Some(PathBuf::from(
                 args.next().ok_or("--capture-save requires a directory")?,
             ));
+        } else if arg == "--living-dump" && !living_dump {
+            living_dump = true;
         } else if arg == "--prepare-music" && !prepare_music {
             prepare_music = true;
         } else if arg == "--smoke-frames" && smoke_frames.is_none() {
@@ -351,6 +357,7 @@ fn options() -> Result<Options, String> {
         replay,
         replay_exit,
         prepare_music,
+        living_dump,
     })
 }
 
@@ -394,13 +401,120 @@ fn build_save(
     save
 }
 
+/// A DOS commander file (F170's body, read by `saves::legacy_import`, which
+/// never writes it) as a native game: a new game moved to the commander's
+/// system (`+0x10a`, docked at its first place), with the name, cash
+/// (`DATA_008888`, tenths), the 33 cargo words from `+0x134` (fuel and chaff
+/// among them), the game clock, the shared pair, and the player object's
+/// model, general equipment (`+0xc8`), drive (`+0xd0`), missile pylons
+/// (`+0xd6`) and shield generators (`+0xe2`). Missions, the legal record and
+/// the rest of the file are not decoded (recorded).
+fn import_dos_save(
+    cache: &ffe_content::VerifiedCache,
+    bytes: &[u8],
+) -> Result<saves::SaveGame, String> {
+    let legacy = saves::legacy_import(bytes)?;
+    let player = &legacy.player;
+    let word = |at: usize| -> u32 {
+        player
+            .raw
+            .get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0, u32::from_le_bytes)
+    };
+    let mut nav = Navigator::new_game(cache, ffe_rs::navigation::DEFAULT_START_TYPE)?;
+    if player.clock_days != 0 {
+        nav.clock = f64::from(player.clock_days) * 86_400.0
+            + f64::from(player.clock_tics) / 4_294_967_296.0 * 86_400.0;
+    }
+    nav.relocate_docked(cache, word(DOS_SYSTEM))?;
+    nav.random = ffe_core::npc::Random::new(player.random_a, player.random_b);
+    let (mut state, _) = ffe_rs::boot::new_commander(cache, &nav)?;
+    state.credits = player.credits;
+    for (index, slot) in state.hold.iter_mut().enumerate().take(DOS_CARGO_WORDS) {
+        let at = DOS_CARGO + 2 * index;
+        *slot = player
+            .raw
+            .get(at..at + 2)
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    }
+    let object = usize::try_from(player.player_object)
+        .ok()
+        .and_then(|index| index.checked_mul(0x152))
+        .map(|at| 0x74 + at)
+        .and_then(|at| legacy.objects.get(at..at + 0x152));
+    if let Some(object) = object {
+        let model = player.ship_model;
+        if model != state.ship && ffe_rs::boot::ship_stats(cache, model).is_ok() {
+            state.ship = model;
+            if let Some(start) = nav.new_game.as_mut() {
+                start.bought = true;
+            }
+            state.hull = [0, 0];
+            state.shields = [0, 0];
+        }
+        let drive = object[0xd0];
+        state.loadout.general =
+            u32::from_le_bytes([object[0xc8], object[0xc9], object[0xca], object[0xcb]]);
+        state.loadout.drive = drive;
+        state.install_hull_combat(drive);
+        for (slot, code) in state.loadout.missiles.iter_mut().zip(&object[0xd6..]) {
+            *slot = *code;
+        }
+        for (slot, code) in state.combat.missiles.iter_mut().zip(&object[0xd6..]) {
+            *slot = *code;
+        }
+        state.loadout.shield_generators = object[0xe2];
+    }
+    let commander = saves::Commander {
+        name: player.name.clone(),
+        ..saves::Commander::default()
+    };
+    Ok(build_save(&commander, &state, Some(&nav), true, 0))
+}
+
+/// enhancement-21: the living galaxy's sidecar beside a save just written, when
+/// the galaxy is running and its NPCs persist (`ffe_rs::living::sidecar`).
+fn living_saved(
+    living: Option<&ffe_rs::living::bridge::Living>,
+    config: &settings::Config,
+    path: &Path,
+    nav: Option<&Navigator>,
+) {
+    let settings = ffe_rs::living::Settings::from_config(config);
+    if let (Some(living), Some(nav), true, true) =
+        (living, nav, settings.enabled, settings.persistent)
+    {
+        if let Err(error) = ffe_rs::living::sidecar::write(path, &living.director, nav.clock) {
+            eprintln!("living galaxy: {error}");
+        }
+    }
+}
+
+/// `DATA_008885` (`+0x10a`): the current system code in the DOS player block.
+const DOS_SYSTEM: usize = 0x10a;
+/// `DATA_008896` (`+0x134`): the cargo words, 33 of them up to the chaff.
+const DOS_CARGO: usize = 0x134;
+const DOS_CARGO_WORDS: usize = 33;
+
 /// The persisted view of the live preference pages. The remap table is not
 /// edited by this build, so it is carried through unchanged.
 /// The Military Cameras' general-equipment bit (`ship+0xc8 & 4`, F1122's
 /// camera test; equipment record "Military Cameras", code 0x12).
 const MILITARY_CAMERAS: u32 = 1 << 2;
+/// The general-equipment bits `(code ^ 0x10) & 0x1f` of the Cargo Bay Life
+/// Support (F1034), the Radar Mapper (F1099/F942), the Hyperspace Cloud
+/// Analyser (F1099) and the Energy Bomb (F937).
+const LIFE_SUPPORT_BIT: u32 = 1 << 17;
+const RADAR_MAPPER_BIT: u32 = 1 << 22;
+const CLOUD_ANALYSER_BIT: u32 = 1 << 24;
+const ENERGY_BOMB_BIT: u32 = 1 << 26;
 /// How close the ship must be to a military base to photograph it.
 const PHOTO_RANGE: f64 = 10.0e6;
+/// F1014's altitude test (`player+0xdc <= 0x1312d00`, 20 km).
+const ATMOSPHERE_ALTITUDE: i32 = 0x0131_2d00;
+/// F1014's wind test on the parent's `+0xe0` word (`cmp ...,0x116; jnl`).
+const WIND_TEMPERATURE: i16 = 0x116;
 
 /// How close the ship must stand to a machine for F247 to load from it.
 const MINING_REACH: f64 = 1.0e6;
@@ -427,7 +541,34 @@ fn mining_action(
                 .and_then(|tables| tables.name(commodity).map(str::to_owned))
                 .unwrap_or_else(|| format!("goods {commodity}"))
         };
-        return match mining::load(&mut state.mining[index], free) {
+        let mut lines = Vec::new();
+        let mut free = free;
+        // F247's Vaccine branch: with the Thargoid machine (model 0x6f) and a
+        // breached bunker (an object of model 0x69 whose `+0x118` type is
+        // below 8, signed) anywhere in the system, up to five tonnes of
+        // Hypermycoid Vaccine (cargo 0x23) go aboard (0xa20f), before the
+        // hopper's own load.
+        if state.mining[index].code == mining::VACCINE_CODE {
+            let breached = nav.ships.iter().any(|ship| {
+                ship.alive()
+                    && ship.model == mining::BREACHED_BUNKER_MODEL
+                    && (ship.ai_type as i8) < 8
+            });
+            if breached && free > 0 {
+                let tonnes = free.min(mining::VACCINE_LOAD);
+                let commodity = mining::VACCINE_CARGO;
+                if state.hold.len() <= commodity {
+                    state.hold.resize(commodity + 1, 0);
+                }
+                state.hold[commodity] = state.hold[commodity].saturating_add(tonnes);
+                free -= tonnes;
+                lines.push(format!(
+                    "Loading {tonnes}t of {}",
+                    commodity_name(commodity)
+                ));
+            }
+        }
+        lines.extend(match mining::load(&mut state.mining[index], free) {
             mining::Load::Cargo {
                 commodity,
                 tonnes,
@@ -449,8 +590,10 @@ fn mining_action(
                 state.loadout.add_mining(machine.code);
                 vec![mining::string(0xa20d).to_owned()]
             }
+            mining::Load::NoRoom if !lines.is_empty() => Vec::new(),
             mining::Load::NoRoom => vec!["Your cargo hold is full.".to_owned()],
-        };
+        });
+        return lines;
     }
     let Some(planet) = nav.landed_planet() else {
         return vec!["There is nowhere here to mine.".to_owned()];
@@ -510,11 +653,14 @@ fn config_from_prefs(prefs: &Prefs, previous: &settings::Config) -> settings::Co
         others: prefs.others,
         maps: prefs.maps,
         sound: prefs.sound,
+        songs: prefs.songs,
         station_approach: prefs.station_approach,
         starport_approach: prefs.starport_approach,
         // The launcher's optional enhancements; the game never edits them, so
         // saving its own options must not clear them.
         enhancements: previous.enhancements,
+        living_density: previous.living_density,
+        living_max_ships: previous.living_max_ships,
         remap: previous.remap.clone(),
     }
 }
@@ -542,6 +688,14 @@ fn apply_save(
     };
     *state = loaded.state;
     *nav = new_nav;
+    // A save from before the crew and registration words gets the start's seed and
+    // registration and its hull's crew requirement.
+    ffe_rs::ship_identity::ensure(
+        state,
+        cache,
+        nav.as_ref()
+            .and_then(|nav| nav.new_game.map(|game| game.start_type)),
+    );
     *commander = loaded.commander;
     *acceleration = loaded.acceleration;
     *original = Some(ffe_rs::boot::resume_model(
@@ -818,7 +972,8 @@ fn run_load_picker(
     session: &mut Session,
     tics: u32,
 ) -> Result<Option<PathBuf>, String> {
-    let paths = saves::all_saves(save_dir).unwrap_or_default();
+    // Native saves, then any DOS commander files (imported on load, read only).
+    let paths = saves::load_list(save_dir).unwrap_or_default();
     let mut selected = 0usize;
     // The first save on the page: kept apart from the selection so that pointing
     // at a row does not scroll the list under the pointer.
@@ -1351,7 +1506,8 @@ fn write_save_capture(cache: &ffe_content::VerifiedCache, dir: &Path) -> Result<
         .map_err(|error| format!("Cannot write save evidence: {error}"))
 }
 
-/// F1094's exit speed along the system's z axis (`+0x94` = 0x71b7, about 2.8 km/s).
+/// F1094's exit speed (`+0x94` = 0x71b7, about 2.8 km/s). The original puts it on
+/// the system's z axis; the port puts it along the ship's nose (EXP-065).
 const HYPERSPACE_EXIT_SPEED: i32 = 0x71b7;
 
 /// `--prepare-music`: render the music pack the game plays, once.
@@ -1490,6 +1646,7 @@ fn run() -> Result<(), String> {
     prefs.others = config.others;
     prefs.maps = config.maps;
     prefs.sound = config.sound;
+    prefs.songs = config.songs;
     prefs.station_approach = config.station_approach;
     prefs.starport_approach = config.starport_approach;
     // The `bind.*` entries of config.cfg (the file is the remapping screen).
@@ -1499,6 +1656,12 @@ fn run() -> Result<(), String> {
     // frame/input/render boundary; the defaults leave the original path.
     let enhancements = config.enhancements;
     let mut stored_config = config;
+    // enhancement-21's running state (`ffe_rs::living`), made on first use.
+    let mut living: Option<ffe_rs::living::bridge::Living> = None;
+    let mut living_illegal: u32 = 0;
+    let mut living_dumped: Option<u32> = None;
+    // The save the next living galaxy is read from (its sidecar), after a load.
+    let mut living_source: Option<PathBuf> = None;
     let mut request = display::window_request(&prefs.display, prefs.fullscreen);
     let mut window = display::open_window(WINDOW_TITLE, request)?;
     let mut presenter = Presenter::new();
@@ -1619,6 +1782,12 @@ fn run() -> Result<(), String> {
     let new_hyperspace_sound = streak_sound.ready();
     // F2's status/equipment page (`F1120`, `DATA_008871 & 8`).
     let mut status_page = false;
+    // F343's in-flight comms list (F4 or the phone icon away from a dock or pad).
+    let mut comms_menu: Option<ffe_rs::comms::Menu> = None;
+    // `DATA_008887`: the last ship that answered (F372), for F380.
+    let mut last_sender: Option<u32> = None;
+    // `+0xe9 & 0x40`: F1056's `/` shows the Hyperspace Cloud Analyser's reading.
+    let mut analyser_display = false;
     // F5's console icon (action 0xf5): the parked ship's engines/equipment page. Off by
     // default; the engine and wing clicks work while it is up.
     let mut engines_page = false;
@@ -1982,6 +2151,7 @@ fn run() -> Result<(), String> {
             &mut commander,
             &mut message,
         )?;
+        living_source = load_path.clone();
     }
     let mut last_mode = state.mode;
     // The scripted capture of the new game starts on the pad: the launch block
@@ -2168,6 +2338,8 @@ fn run() -> Result<(), String> {
                         // A new commander after GAME OVER starts as the first
                         // boot does (PAR-24): no ranks or slots carry over.
                         commander = saves::Commander::default();
+                        living = None;
+                        living_source = None;
                         views = ViewState::default();
                         dock = DockState::default();
                         acceleration = 0;
@@ -2175,6 +2347,8 @@ fn run() -> Result<(), String> {
                     }
                     IntroExit::Load(path) => {
                         let loaded = saves::load_game(&path)?;
+                        living = None;
+                        living_source = Some(path.clone());
                         apply_save(
                             &cache,
                             scene.as_ref(),
@@ -2457,6 +2631,9 @@ fn run() -> Result<(), String> {
                 // enhancement-7: the mission fixes are read at the frame
                 // boundary; off, every path below is the original one.
                 nav.mission_fixes = enhancements.mission_fixes;
+                // enhancement-21: living ships give way to the player at
+                // traffic control.
+                nav.living_gives_way = enhancements.living_galaxy;
                 // Docking Options: the approach distances, for both autopilot
                 // paths (index 0 keeps F741's own offset words).
                 nav.station_approach_km = (prefs.station_approach > 0)
@@ -2493,7 +2670,7 @@ fn run() -> Result<(), String> {
                     // launch also ask; `spawn_traffic` runs once per system.
                     let at = ship_position(&original, &state);
                     let forward = ship_axes(&state)[2];
-                    nav.spawn_traffic(&cache, at, forward);
+                    nav.spawn_system_traffic(&cache, at, forward, thargoid_limit(&state));
                 }
                 // The mission scripts and journals: F59/F90 on every new day,
                 // F90's docking message when the ship has just docked.
@@ -2677,7 +2854,7 @@ fn run() -> Result<(), String> {
                 .map(|transit| transit.real_seconds()),
         );
         // F1094: the jump time has run out. Mode 0 again at 1x (F217), the ship
-        // moving at 0x71b7 along the system's z axis; the system's traffic
+        // moving at 0x71b7 (along its nose, EXP-065); the system's traffic
         // arrives with it, and F1094 leaves the exit cloud (model 0x9a, AI
         // state 0x1e) at the arrival point.
         if transit_over {
@@ -2686,12 +2863,19 @@ fn run() -> Result<(), String> {
                 acceleration = 0;
                 if let Some(model) = original.as_mut() {
                     model.set_time_acceleration(0);
-                    model.leave_hyperspace([0, 0, HYPERSPACE_EXIT_SPEED]);
+                    // EXP-065: F1094 writes 0x71b7 to the system's z word
+                    // whatever the heading, so a ship that jumped facing away
+                    // from +z slid out of the cloud tail first. The same speed
+                    // goes along the ship's nose (its Q31 forward row).
+                    let forward = model.player().motion.orientation[2];
+                    model.leave_hyperspace(forward.map(|component| {
+                        ((i64::from(component) * i64::from(HYPERSPACE_EXIT_SPEED)) >> 31) as i32
+                    }));
                     model.apply(&mut state);
                 }
                 let at = ship_position(&original, &state);
                 let forward = ship_axes(&state)[2];
-                nav.spawn_traffic(&cache, at, forward);
+                nav.spawn_system_traffic(&cache, at, forward, thargoid_limit(&state));
                 // F1094: the exit cloud at the arrival point. It copies the player's
                 // game time into the cloud and adds 0xff9e8e tics (about 337 game
                 // seconds): F763 deletes it only then, so it stays behind the ship.
@@ -2789,8 +2973,33 @@ fn run() -> Result<(), String> {
         // preference pages, and Escape in the pages returns to the game with
         // the clock still stopped. This is the DOS order (the port used to open
         // the pages on the first press).
+        // F213: while the commander's name is being typed the keys are the
+        // entry's; Escape cancels it rather than closing the pages.
+        let was_naming = prefs.naming.is_some();
+        if prefs.open && was_naming && active {
+            let shift = inp.is_key_down(Key::LeftShift) || inp.is_key_down(Key::RightShift);
+            for key in inp.get_keys_pressed(KeyRepeat::Yes) {
+                let entry = match key {
+                    Key::Escape => Some(ffe_rs::prefs::NameKey::Cancel),
+                    Key::Backspace => Some(ffe_rs::prefs::NameKey::Backspace),
+                    Key::Enter | Key::NumPadEnter => Some(ffe_rs::prefs::NameKey::Enter),
+                    key => input::save_name_char(key, shift).map(ffe_rs::prefs::NameKey::Char),
+                };
+                if let Some(entry) = entry {
+                    if let Some(name) = prefs.name_key(entry) {
+                        // F211 keeps the name; the next save carries it.
+                        commander.name = name;
+                        message = format!("Commander {}.", commander.name);
+                        sound.play(Cue::UiBeep);
+                    }
+                }
+            }
+        } else if prefs.open {
+            prefs.commander.clone_from(&commander.name);
+        }
         if active
             && !death_control
+            && prefs.naming.is_none()
             && (pressed(Key::Escape) || (capture_start && matches!(frames, 10 | 20 | 30)))
         {
             match ffe_rs::prefs::escape_action(prefs.open, paused) {
@@ -2819,7 +3028,7 @@ fn run() -> Result<(), String> {
         if prefs.open {
             let before = prefs.clone();
             let mut menu_action = Activate::None;
-            if active {
+            if active && !was_naming {
                 let key = [
                     (Key::Up, PrefsKey::Up),
                     (Key::Down, PrefsKey::Down),
@@ -2864,6 +3073,7 @@ fn run() -> Result<(), String> {
                         );
                         match saves::save_named(&save_dir, &name, &save) {
                             Ok(path) => {
+                                living_saved(living.as_ref(), &stored_config, &path, nav.as_ref());
                                 message = format!(
                                     "Saved {}.",
                                     path.file_name().unwrap_or_default().to_string_lossy()
@@ -2885,7 +3095,15 @@ fn run() -> Result<(), String> {
                         &mut session,
                         frame.tics,
                     )? {
-                        match saves::load_game(&path).and_then(|loaded| {
+                        // A DOS commander file is imported (read-only) into a
+                        // native game; anything else loads as a native save.
+                        let loaded = saves::load_game(&path).or_else(|error| {
+                            fs::read(&path)
+                                .ok()
+                                .filter(|bytes| saves::legacy_import(bytes).is_ok())
+                                .map_or(Err(error), |bytes| import_dos_save(&cache, &bytes))
+                        });
+                        match loaded.and_then(|loaded| {
                             apply_save(
                                 &cache,
                                 scene.as_ref(),
@@ -2900,6 +3118,8 @@ fn run() -> Result<(), String> {
                             )
                         }) {
                             Ok(()) => {
+                                living = None;
+                                living_source = Some(path.clone());
                                 prefs.open = false;
                                 views = ViewState::default();
                                 gameover = None;
@@ -2955,6 +3175,8 @@ fn run() -> Result<(), String> {
                         nav = Some(new_nav);
                         original = Some(model);
                         commander = saves::Commander::default();
+                        living = None;
+                        living_source = None;
                         views = ViewState::default();
                         dock = DockState::default();
                         acceleration = 0;
@@ -3305,6 +3527,45 @@ fn run() -> Result<(), String> {
                 let (_, _, last) = ffe_rs::screen::equipment_rows(count);
                 equipment_scroll = (equipment_scroll as i32 + step).clamp(0, last as i32) as usize;
             }
+            // F313's actions 0x80 + i: dismiss a crew member, only docked (0x2a) or
+            // on a starport pad (0x30); otherwise 0x9c1d.
+            let crew_count = state.crew.as_ref().map_or(0, |crew| crew.members.len());
+            if let Some(index) = click_point
+                .filter(|_| status_page && status_section == 2)
+                .and_then(|(x, y)| ffe_rs::screen::crew_click(x, y, crew_count))
+            {
+                let docked = nav
+                    .as_ref()
+                    .is_some_and(|nav| nav.docked.is_some() || nav.on_pad());
+                let world = ffe_core::bulletin::World {
+                    code: 0,
+                    name: "",
+                    population: 0,
+                    danger: 0,
+                    allegiance: 0,
+                    station_name: "",
+                    destinations: &[],
+                    names: None,
+                };
+                if !docked {
+                    pending_log.add(
+                        Source::Ship,
+                        ffe_core::crew::page(ffe_core::crew::NOT_DOCKED, 0, 0, &world),
+                    );
+                } else if let Some(crew) = state.crew.as_mut() {
+                    if crew.dismiss(index).is_some() {
+                        pending_log.add(
+                            Source::Ship,
+                            ffe_core::crew::page(ffe_core::crew::DISMISSED, 0, 0, &world),
+                        );
+                        sound.play(Cue::Message);
+                        // F313 redraws; with nobody left F286 drops the page.
+                        if crew.members.is_empty() {
+                            status_section = 0;
+                        }
+                    }
+                }
+            }
             // F292: 'r' (action 0x72) refuels from any page; F294's buttons
             // refuel and jettison on the cargo page.
             let items = cargo_inventory(&cache, &state);
@@ -3356,6 +3617,10 @@ fn run() -> Result<(), String> {
                             .add(Source::Trade, format!("Jettisoning {name} from cargo bay."));
                         if let Some(nav) = nav.as_mut() {
                             jettison_canister(nav, &original, &state, scene.as_ref(), commodity);
+                        }
+                        // A living pirate's demand is met by what the player drops.
+                        if let Some(bridge) = living.as_mut() {
+                            bridge.director.player_jettison += 1;
                         }
                         sound.play(Cue::Launch);
                     }
@@ -3451,13 +3716,109 @@ fn run() -> Result<(), String> {
                     message = station::SERVICES_HINT.to_owned();
                 }
                 ffe_rs::flight::Mode::Flight => {
-                    message = "No station services here.".to_owned();
+                    // F343 away from a dock or pad: the comms list (F340's layout 9).
+                    // A second press shows the root again, as F343 always rebuilds it.
+                    if let Some(nav) = nav.as_ref() {
+                        let ship = ship_position(&original, &state);
+                        comms_menu = Some(ffe_rs::comms::root(&comms_context(
+                            nav,
+                            ship,
+                            last_sender.is_some(),
+                        )));
+                        status_page = false;
+                        message = "Communications.".to_owned();
+                    }
                 }
             }
         }
+        // The list goes when the player docks, lands or opens another page.
+        if state.mode != ffe_rs::flight::Mode::Flight || pad_board || status_page {
+            comms_menu = None;
+        }
+        // `DATA_008887` is cleared when its ship is removed (`ffe.asm:81403`).
+        if let Some(id) = last_sender {
+            if !nav.as_ref().is_some_and(|nav| {
+                nav.ships
+                    .iter()
+                    .any(|other| other.id == id && other.alive())
+            }) {
+                last_sender = None;
+            }
+        }
+        if comms_menu.is_some() && (pressed(Key::F1) || console_click == Some(Click::CycleView)) {
+            comms_menu = None;
+        }
+        // F354/F328: a digit or the row's button picks a row of the list.
+        let comms_pick = comms_menu.as_ref().and_then(|menu| {
+            let rows: Vec<(String, bool)> = menu
+                .rows
+                .iter()
+                .map(|(row, text)| (text.clone(), row.selectable()))
+                .collect();
+            let tops = ffe_rs::comms::row_tops(&screen.comms_line_counts(&rows));
+            let keyed = [
+                Key::Key1,
+                Key::Key2,
+                Key::Key3,
+                Key::Key4,
+                Key::Key5,
+                Key::Key6,
+                Key::Key7,
+                Key::Key8,
+                Key::Key9,
+            ]
+            .iter()
+            .position(|key| pressed(*key));
+            let clicked = click_point.and_then(|(x, y)| ffe_rs::comms::click(x, y, &tops));
+            keyed
+                .filter(|index| *index < tops.len())
+                .or(clicked)
+                .filter(|index| rows.get(*index).is_some_and(|(_, button)| *button))
+        });
+        if let Some(index) = comms_pick {
+            let row = comms_menu
+                .as_ref()
+                .and_then(|menu| menu.rows.get(index))
+                .map(|(row, _)| row.clone());
+            if let (Some(row), Some(current), Some(nav)) = (row, comms_menu.take(), nav.as_mut()) {
+                comms_menu = comms_action(
+                    row,
+                    current,
+                    nav,
+                    &cache,
+                    &mut state,
+                    &mut last_sender,
+                    &mut pending_log,
+                    &mut sound,
+                    living.as_mut(),
+                );
+            }
+        }
+        // A click that picked a row is the list's, not a target pick in the view.
+        let click_point = click_point.filter(|_| comms_pick.is_none());
+        // F1056 through `DATA_007258`: a click on the F5 page's ship diagram is
+        // the action of the area under it (E.C.M., bomb, analyser display,
+        // camera/mining, target, chaff or a missile pylon).
+        let f5_click = click_point
+            .filter(|_| engines_page)
+            .and_then(|(x, y)| ffe_rs::combat::f5_action(x, y));
         if active && !death_control {
             let shift_down = inp.is_key_down(Key::LeftShift) || inp.is_key_down(Key::RightShift);
             let ctrl_down = inp.is_key_down(Key::LeftCtrl) || inp.is_key_down(Key::RightCtrl);
+            // enhancement-21's debug inspector (`--dev`, Ctrl+I): the locked
+            // ship's identity, journey, cargo, morale, record and why it is here.
+            if options.dev && ctrl_down && pressed(Key::I) {
+                if let (Some(bridge), Some(nav)) = (living.as_mut(), nav.as_ref()) {
+                    let lines = match nav.ship_lock {
+                        Some(id) => bridge.inspect(nav, &cache, id),
+                        None => vec!["Living galaxy: lock a ship first.".to_owned()],
+                    };
+                    for line in &lines {
+                        eprintln!("living: {line}");
+                    }
+                    message = lines.join(" | ");
+                }
+            }
             // Developer-only commands. A player build binds none of these:
             // `--dev` (or `FFE_DEV=1`) enables Ctrl+F11 screenshot,
             // Ctrl+F12 model viewer, Ctrl+Shift+F12 model lab and O prototype
@@ -3610,6 +3971,10 @@ fn run() -> Result<(), String> {
                                     }
                                     _ => Some(GalaxyMap::new(home, nav.reach().unwrap_or(0))),
                                 };
+                                // F216's Map Options are `DATA_008949`'s bits.
+                                if let Some(map) = galaxy.as_mut() {
+                                    map.flags = ffe_rs::galaxy_map::flags_from_options(prefs.maps);
+                                }
                             }
                             // F834: a fresh map page with the map icon lit.
                             if fresh {
@@ -3685,6 +4050,9 @@ fn run() -> Result<(), String> {
                                         scene.as_ref()?.model_distance_exponent(body.model)
                                     })
                                     .map_or(0, |floor| floor as i16);
+                                // Map Options "Names text" and "Orbits".
+                                opened.names = prefs.maps[3];
+                                opened.orbits = prefs.maps[4];
                                 system_map = Some(opened);
                                 system_map_source = source;
                                 // The pages (description, economy, sky) are left.
@@ -4728,6 +5096,7 @@ fn run() -> Result<(), String> {
                         }
                     }
                     if pressed(Key::T)
+                        || f5_click == Some(0x74)
                         || (console_click == Some(Click::Target) && (engines_page || status_page))
                     {
                         let back =
@@ -4792,6 +5161,7 @@ fn run() -> Result<(), String> {
                     if (pressed(Key::E) && !prefs.custom)
                         || pressed(Key::Semicolon)
                         || pressed(Key::Insert)
+                        || f5_click == Some(0x65)
                     {
                         match state.loadout.ecm() {
                             Some(ecm) => {
@@ -4812,13 +5182,70 @@ fn run() -> Result<(), String> {
                             None => message = "No E.C.M. system fitted.".to_owned(),
                         }
                     }
+                    // F1056's '/' (0x2f): `+0xe9 ^= 0x40`, the Cloud Analyser's display.
+                    if pressed(Key::Slash) || f5_click == Some(0x2f) {
+                        analyser_display = !analyser_display;
+                        sound.play(Cue::Chaff);
+                    }
+                    // F1056's 'b' (0x62): F937 sets off the Energy Bomb (general bit
+                    // 26): F936 hits every ship within distance class 0x11 with 0x105,
+                    // and the bit is cleared (its 4 t are freed). The port's Classic
+                    // keys keep B (it is the brake otherwise); Ctrl+B works in any scheme.
+                    let ctrl = inp.is_key_down(Key::LeftCtrl) || inp.is_key_down(Key::RightCtrl);
+                    if ((pressed(Key::B) && (ctrl || !prefs.modern)) || f5_click == Some(0x62))
+                        && state.loadout.general & ENERGY_BOMB_BIT != 0
+                        && nav.sequence.is_none()
+                    {
+                        state.loadout.general &= !ENERGY_BOMB_BIT;
+                        let at = ship_position(&original, &state);
+                        let hits = nav.energy_bomb(at);
+                        // F937 plays sample 0x1b, the ship explosion.
+                        sound.play(Cue::ShipExplosion);
+                        let destroyed = hits
+                            .iter()
+                            .filter(|(_, attack)| {
+                                attack.damage == ffe_core::laser::Damage::Destroyed
+                            })
+                            .count();
+                        for (name, attack) in &hits {
+                            if attack.damage == ffe_core::laser::Damage::Destroyed {
+                                let bounty = if state.loadout.general & RADAR_MAPPER_BIT != 0 {
+                                    attack.bounty
+                                } else {
+                                    0
+                                };
+                                state.credits =
+                                    state.credits.saturating_add(bounty.saturating_mul(10));
+                                pending_log.add(
+                                    Source::Combat,
+                                    if bounty > 0 {
+                                        format!("{name} destroyed. Message from Elite Federation: Well done Commander! A bounty of ${bounty}.0 has been paid.")
+                                    } else if attack.crime {
+                                        format!("{name} destroyed. You are wanted for murder.")
+                                    } else {
+                                        format!("{name} destroyed.")
+                                    },
+                                );
+                                // F942's 0x98cf when the Elite score's high word moves.
+                                if attack.rating_changed {
+                                    pending_log
+                                        .add(Source::Combat, ffe_core::status::ELITE_MESSAGE);
+                                }
+                            }
+                        }
+                        message = format!(
+                            "Energy bomb: {} ship{} hit, {destroyed} destroyed.",
+                            hits.len(),
+                            if hits.len() == 1 { "" } else { "s" }
+                        );
+                    }
                     // F1054's 'c' (0x63): F1054 tests the Chaff Dispenser
                     // (general bit 11) and the chaff cargo word (`player+0x174`,
                     // the cargo array's commodity 32), spawns the model-0xa4
                     // object (`DATA_007253`) and calls F1057 once for every
                     // missile. The source never decrements the cargo word, so
                     // the port keeps the same free-launch behaviour (reported).
-                    if pressed(Key::C) {
+                    if pressed(Key::C) || f5_click == Some(0x63) {
                         let fitted = state.loadout.chaff_dispenser();
                         let chaff = state
                             .hold
@@ -4996,11 +5423,20 @@ fn run() -> Result<(), String> {
                             }
                         }
                     }
-                    if pressed(Key::M) {
+                    // F1056's actions 0x10-0x19: a click on a pylon of the F5
+                    // page's diagram picks that pylon (`+0xc4`); an empty pylon
+                    // does nothing.
+                    let pylon_click = f5_click.and_then(ffe_rs::combat::f5_pylon);
+                    if pressed(Key::M) || pylon_click.is_some() {
                         // F1054's 'm': the first non-zero pylon in
                         // ship+0xd6..+0xdf; F1096 requires DATA_008875 (the
                         // combat target) and calls F941.
-                        match (state.combat.first_missile(), nav.missile_lock) {
+                        let pick = match pylon_click {
+                            Some(pylon) => state.combat.missile_at(pylon),
+                            None => state.combat.first_missile(),
+                        };
+                        match (pick, nav.missile_lock) {
+                            (None, _) if pylon_click.is_some() => {}
                             (None, _) => {
                                 pending_log.add(Source::Combat, "No missiles left.");
                             }
@@ -5268,10 +5704,29 @@ fn run() -> Result<(), String> {
                     } else {
                         None
                     };
-                    let launch = pressed(Key::L)
+                    let mut launch = pressed(Key::L)
                         || pressed(Key::Tab)
                         || systems_click == Some(ffe_rs::console::SystemsClick::EnginesOn)
                         || (capture_start && frames == 70);
+                    // F1056's launch at a starport pad (state 0x30) refuses with 0x9938
+                    // unless the crew count equals the requirement; a rough landing has
+                    // no crew test (`ffe.asm:78637-78656`).
+                    let at_starport_pad = pad_landed
+                        || (landed.is_some()
+                            && nav.as_ref().is_some_and(|nav| {
+                                nav.landed_body()
+                                    .and_then(|index| nav.bodies.get(index))
+                                    .is_some_and(|body| body.kind == NavKind::Starport)
+                            }));
+                    if launch && at_starport_pad {
+                        if let Some(why) =
+                            ffe_rs::ship_identity::launch_refusal(&state, enhancements.no_crew)
+                        {
+                            message = why.to_owned();
+                            pending_log.add(Source::Launch, why.to_owned());
+                            launch = false;
+                        }
+                    }
                     if launch {
                         eprintln!(
                             "LAUNCH t={frames} landed={} pad_landed={} mode={:?} on_pad={} takeoff={} seq={}",
@@ -5988,9 +6443,7 @@ fn run() -> Result<(), String> {
                         StationScreen::Script => script_entries,
                         // F521's page: the suggested responses the conversation
                         // still offers (F522).
-                        StationScreen::Reply => {
-                            dock.reply.as_ref().map_or(0, |reply| reply.codes().len())
-                        }
+                        StationScreen::Reply => dock.reply_rows(),
                         _ => bulletin_rows,
                     };
                     let library = state
@@ -6068,6 +6521,12 @@ fn run() -> Result<(), String> {
                         comms_rows,
                         military_rows,
                     );
+                    // F552's conversation rows.
+                    let rows = if dock.screen == StationScreen::Police {
+                        dock.police.as_ref().map_or(1, |desk| desk.codes().len())
+                    } else {
+                        rows
+                    };
                     // F327/F329: a ten-pixel response row whose text wraps is
                     // `10 * lines` tall and moves every row below it, so the
                     // scroll window and the button hit areas must use the same
@@ -6075,16 +6534,12 @@ fn run() -> Result<(), String> {
                     // (F521/F460/F331) can hold rows long enough to wrap; the
                     // station lists keep the source pitch.
                     let dock_row_texts: Option<Vec<String>> = match dock.screen {
-                        StationScreen::Reply => dock.reply.as_ref().map(|reply| {
+                        StationScreen::Reply => {
                             let (code, system) = nav.as_ref().map_or((0, String::new()), |nav| {
                                 (nav.current_system_code(), nav.system_name().to_owned())
                             });
-                            reply
-                                .rows(code, &system)
-                                .into_iter()
-                                .map(|row| row.text)
-                                .collect()
-                        }),
+                            dock.reply_texts(code, &system)
+                        }
                         StationScreen::Briefing => dock.briefing.as_ref().map(|briefing| {
                             briefing.rows().into_iter().map(|row| row.text).collect()
                         }),
@@ -6199,7 +6654,7 @@ fn run() -> Result<(), String> {
                                     // F354's digit action is the left (Buy) button.
                                     dock_action = Some(StationAction::BuyShip { row: index });
                                 } else if dock.screen == StationScreen::Police {
-                                    dock_action = Some(police_action(nav.as_ref()));
+                                    dock_action = Some(StationAction::Reply { row: index });
                                 } else if matches!(
                                     dock.screen,
                                     StationScreen::Bulletin
@@ -6263,7 +6718,7 @@ fn run() -> Result<(), String> {
                         } else if dock.screen == StationScreen::Briefing {
                             dock_action = Some(StationAction::MilitaryReply { row: dock.selected });
                         } else if dock.screen == StationScreen::Police {
-                            dock_action = Some(police_action(nav.as_ref()));
+                            dock_action = Some(StationAction::Reply { row: dock.selected });
                         } else if let Some(entry) =
                             station::menu_entry(dock.screen, dock.selected, 0)
                         {
@@ -6289,7 +6744,7 @@ fn run() -> Result<(), String> {
                                     if dock.screen == StationScreen::Repairs {
                                         dock_action = Some(StationAction::Repair { row: index });
                                     } else if dock.screen == StationScreen::Police {
-                                        dock_action = Some(police_action(nav.as_ref()));
+                                        dock_action = Some(StationAction::Reply { row: index });
                                     } else if matches!(
                                         dock.screen,
                                         StationScreen::Bulletin
@@ -6502,7 +6957,15 @@ fn run() -> Result<(), String> {
                                     }
                                 }
                                 let surface = nav.landed_body();
-                                let launch = if surface.is_some() {
+                                // F381's Launch Request refuses with 0x9938 unless the crew
+                                // count equals the requirement (`ffe.asm:28353`).
+                                let crew_refusal = ffe_rs::ship_identity::launch_refusal(
+                                    &state,
+                                    enhancements.no_crew,
+                                );
+                                let launch = if let Some(why) = crew_refusal {
+                                    Err(why.to_owned())
+                                } else if surface.is_some() {
                                     if ffe_rs::scripts::permits(
                                         &mut state,
                                         nav,
@@ -6580,10 +7043,15 @@ fn run() -> Result<(), String> {
                             let (bbs, hulls) =
                                 station_offer_counts(nav.as_mut(), &cache, state.ship);
                             message = if screen == StationScreen::Police {
-                                police_message(nav.as_ref())
+                                // F552: the sergeant's greeting, or 0x9953 with nothing owed.
+                                dock.police = nav.as_ref().and_then(Navigator::police_desk);
+                                police_page(nav.as_ref(), &cache, dock.police.as_ref(), None)
                             } else {
                                 station::hint(screen, bbs, hulls).to_owned()
                             };
+                            if screen == StationScreen::Police {
+                                pending_log.add(Source::Legal, message.clone());
+                            }
                         }
                         StationAction::Back
                             if dock.screen == StationScreen::Journal && dock.journal.is_some() =>
@@ -6647,7 +7115,9 @@ fn run() -> Result<(), String> {
                                     let list = ffe_core::fmv_select::ship_bought();
                                     if let Some(library) = fmv_library.as_ref() {
                                         let name = list.pick(&mut nav.random);
-                                        if let Ok(video) = library.load(name) {
+                                        if let Some(video) =
+                                            library.load(name).ok().filter(|_| prefs.others[9])
+                                        {
                                             let player = ffe_rs::fmv::Player::new(name, video);
                                             if let Some(pcm) = player.sound() {
                                                 sound.audio_mut().play_stream(pcm, 63);
@@ -6709,6 +7179,44 @@ fn run() -> Result<(), String> {
                                 } else {
                                     message =
                                         ffe_core::status::fine_refused_message(payment.amount);
+                                }
+                            }
+                        }
+                        StationAction::Reply { row } if dock.screen == StationScreen::Police => {
+                            // F544-F551: the desk's answers; "Hang up." goes back.
+                            if let (Some(mut desk), Some(nav)) = (dock.police.take(), nav.as_mut())
+                            {
+                                let code = desk.codes().get(row).copied().unwrap_or(0);
+                                let mut cash = state.credits;
+                                match desk.respond(code, &mut nav.legal, &mut cash) {
+                                    ffe_core::police_desk::Step::Say {
+                                        code,
+                                        money,
+                                        offence,
+                                    } => {
+                                        state.credits = cash;
+                                        message = police_page(
+                                            Some(&*nav),
+                                            &cache,
+                                            Some(&desk),
+                                            Some((code, money)),
+                                        );
+                                        pending_log.add(Source::Legal, message.clone());
+                                        if let Some(text) =
+                                            offence.and_then(|offence| nav.offence_here(offence))
+                                        {
+                                            pending_log.add(Source::Legal, text);
+                                        }
+                                        dock.police = Some(desk);
+                                        let rows =
+                                            dock.police.as_ref().map_or(1, |d| d.codes().len());
+                                        dock.selected = dock.selected.min(rows.saturating_sub(1));
+                                        dock.scroll = 0;
+                                    }
+                                    ffe_core::police_desk::Step::HangUp => {
+                                        dock.back();
+                                        message = station::hint(dock.screen, 0, 0).to_owned();
+                                    }
                                 }
                             }
                         }
@@ -6882,6 +7390,16 @@ fn run() -> Result<(), String> {
                                                 message =
                                                     station::hint(StationScreen::Military, rows, 0)
                                                         .to_owned();
+                                            } else if let Some((talk, text)) = open_board_talk(
+                                                &post, row, nav, &cache, station, &state,
+                                            ) {
+                                                // F471-F474 (crew), F483 (missing person),
+                                                // F457 (donations) and F518 (a wanted
+                                                // commodity) open their conversations.
+                                                dock.open_talk(talk);
+                                                pending_log.add(Source::Mission, text.clone());
+                                                sound.play(Cue::Message);
+                                                message = text;
                                             } else if let Some(text) = open_bulletin_post(
                                                 nav, &cache, station, row, &mut dock,
                                             ) {
@@ -6898,7 +7416,41 @@ fn run() -> Result<(), String> {
                             // F533/F524-F532 answer, F527 hangs up (back to
                             // F453's board) and F534 accepts.
                             let mut keep = true;
-                            if let Some(mut reply) = dock.reply.take() {
+                            let station_here = nav.as_ref().and_then(|nav| nav.docked);
+                            if let (Some(talk), Some(nav_ref), Some(station_here)) =
+                                (dock.talk.take(), nav.as_mut(), station_here)
+                            {
+                                let (kept, said) = talk_reply(
+                                    talk,
+                                    row,
+                                    nav_ref,
+                                    &cache,
+                                    station_here,
+                                    &mut state,
+                                );
+                                if let Some(text) = said {
+                                    message = text.clone();
+                                    pending_log.add(Source::Mission, text);
+                                    sound.play(Cue::Message);
+                                }
+                                match kept {
+                                    Some(talk) => {
+                                        dock.talk = Some(talk);
+                                        let rows = dock.reply_rows();
+                                        dock.selected = dock.selected.min(rows.saturating_sub(1));
+                                        dock.scroll = 0;
+                                    }
+                                    None => {
+                                        dock.open(StationScreen::Bulletin);
+                                        reopen_board = true;
+                                        let (bbs, hulls) =
+                                            station_offer_counts(nav.as_mut(), &cache, state.ship);
+                                        message =
+                                            station::hint(StationScreen::Bulletin, bbs, hulls)
+                                                .to_owned();
+                                    }
+                                }
+                            } else if let Some(mut reply) = dock.reply.take() {
                                 let (day, system_code, system) = match nav.as_ref() {
                                     Some(nav) => (
                                         nav.day(),
@@ -7005,6 +7557,18 @@ fn run() -> Result<(), String> {
                                     // action is F542/F543, not F555/F556.
                                     let report = trade::police_sting(nav, station);
                                     pending_log.add(Source::Legal, report.message);
+                                    // F542 then opens F543's desk conversation with the
+                                    // fine (the police video and the sergeant's greeting).
+                                    let desk = nav.police_desk();
+                                    dock.open(StationScreen::Police);
+                                    dock.police = desk;
+                                    message = police_page(
+                                        Some(&*nav),
+                                        &cache,
+                                        dock.police.as_ref(),
+                                        None,
+                                    );
+                                    pending_log.add(Source::Legal, message.clone());
                                 } else if let Some(good) = trade::listing_with(
                                     nav,
                                     &cache,
@@ -7224,6 +7788,21 @@ fn run() -> Result<(), String> {
                                             };
                                             match accepted {
                                                 Ok(accepted) => {
+                                                    // F467: the contract keeps
+                                                    // F466's starport and F469's
+                                                    // departure day (the advert's
+                                                    // absolute date).
+                                                    let depart = briefing
+                                                        .date
+                                                        .checked_sub(
+                                                            ffe_core::bulletin::ABSOLUTE_EPOCH,
+                                                        )
+                                                        .unwrap_or(briefing.date);
+                                                    state.missions.brief(
+                                                        accepted.id,
+                                                        &briefing.place,
+                                                        depart,
+                                                    );
                                                     if removal {
                                                         // F535: clear the
                                                         // advertisement this
@@ -7315,9 +7894,14 @@ fn run() -> Result<(), String> {
                             }
                         }
                     }
+                    // F381: the crew test before the launch request.
+                    let crew_refusal =
+                        ffe_rs::ship_identity::launch_refusal(&state, enhancements.no_crew);
                     match nav.as_mut() {
                         Some(nav) if state.mode == ffe_rs::flight::Mode::Docked => {
-                            match if ffe_rs::scripts::permits(
+                            match if let Some(why) = crew_refusal {
+                                Err(why.to_owned())
+                            } else if ffe_rs::scripts::permits(
                                 &mut state,
                                 nav,
                                 &cache,
@@ -7352,7 +7936,9 @@ fn run() -> Result<(), String> {
                         }
                         _ => Some(state.launch()),
                     }
-                } else if pressed(Key::D) && nav.as_ref().is_some_and(|nav| nav.landed.is_some()) {
+                } else if (pressed(Key::D) || f5_click == Some(0x64))
+                    && nav.as_ref().is_some_and(|nav| nav.landed.is_some())
+                {
                     // F1122/F246/F247: `d` landed loads from a machine beside
                     // the ship, else drops one from the hold.
                     if let Some(nav) = nav.as_mut() {
@@ -7363,7 +7949,7 @@ fn run() -> Result<(), String> {
                         sound.play(Cue::UiBeep);
                     }
                     None
-                } else if pressed(Key::D)
+                } else if (pressed(Key::D) || f5_click == Some(0x64))
                     && state.loadout.general & MILITARY_CAMERAS != 0
                     && state.mode == ffe_rs::flight::Mode::Flight
                     && nav.as_ref().is_some_and(|nav| {
@@ -7384,6 +7970,14 @@ fn run() -> Result<(), String> {
                         .and_then(|nav| nav.strike_base_near(at, PHOTO_RANGE))
                     {
                         let day = nav.as_ref().map_or(0, |nav| nav.day());
+                        // F1125 keeps the base's best F1680 distance class.
+                        if let Some(base) = nav
+                            .as_ref()
+                            .and_then(|nav| nav.ships.iter().find(|ship| ship.contract == Some(id)))
+                        {
+                            let class = ffe_core::dust::distance_class(base.position, at, 0);
+                            state.missions.photographed(id, class.clamp(0, 0xff) as u8);
+                        }
                         if let Some(text) = state.missions.strike_done(id, day) {
                             pending_log.add(Source::Mission, text);
                         }
@@ -7461,6 +8055,13 @@ fn run() -> Result<(), String> {
                             if dock.fake_market {
                                 let report = trade::police_sting(nav, station);
                                 pending_log.add(Source::Legal, report.message);
+                                // F542: F543's desk conversation with the fine.
+                                let desk = nav.police_desk();
+                                dock.open(StationScreen::Police);
+                                dock.police = desk;
+                                let page =
+                                    police_page(Some(&*nav), &cache, dock.police.as_ref(), None);
+                                pending_log.add(Source::Legal, page);
                                 None
                             } else {
                                 let rows = trade::listing_with(
@@ -7533,6 +8134,8 @@ fn run() -> Result<(), String> {
                         .map(|()| path)
                     }) {
                         Ok(path) => {
+                            living = None;
+                            living_source = Some(path.clone());
                             last_mode = state.mode;
                             launch_grace = None;
                             gameover = None;
@@ -7594,6 +8197,9 @@ fn run() -> Result<(), String> {
                         } else {
                             saves::save_quick(&save_dir, &save)
                         };
+                        if let Ok(path) = &result {
+                            living_saved(living.as_ref(), &stored_config, path, nav.as_ref());
+                        }
                         message = match result {
                             Ok(path) => format!(
                                 "Saved {}.{}",
@@ -7671,6 +8277,8 @@ fn run() -> Result<(), String> {
                     mouse_steer.held,
                     reverse,
                 );
+                // "Elite control method in space" (`DATA_009023`): F1038's roll.
+                keys.mouse_roll = prefs.others[5];
                 // Reproduce the ordinary 1x launch before adding forward speed.
                 // Do not turn the pad capture into a 10000x launch stress test.
                 if capture_start
@@ -7738,6 +8346,21 @@ fn run() -> Result<(), String> {
                         .then(|| ffe_rs::prefs::STATION_APPROACH_KM[prefs.station_approach]);
                     nav.starport_approach_km = (prefs.starport_approach > 0)
                         .then(|| ffe_rs::prefs::STARPORT_APPROACH_KM[prefs.starport_approach]);
+                    // The ship rides its frame body before anything reads positions:
+                    // the bodies were placed for this frame's clock in `advance`, and
+                    // the autopilot aiming at a body that has moved while the ship
+                    // has not yet would steer after a phantom offset of one frame's
+                    // orbital motion (it slid the ship off a station's docking axis
+                    // into the station's face).
+                    let moved = nav.follow(model.absolute_position());
+                    // The pad world is planet-relative; its bodies are moved below
+                    // instead, because shifting the relative position by an
+                    // absolute drift would double the planet's motion.
+                    if !model.on_pad() {
+                        if let Some(moved) = moved {
+                            model.shift(moved);
+                        }
+                    }
                     let flying = nav.autopilot_engaged()
                         && nav.sequence.is_none()
                         && !nav.landed_view()
@@ -7758,17 +8381,23 @@ fn run() -> Result<(), String> {
                     }
                     if std::mem::take(&mut nav.clearance_granted) {
                         sound.clearance_music();
+                        // F656 → F349 → F217: the clearance drops time to 1x at
+                        // once, whether or not its message line is a repeat, so
+                        // the next autopilot event flies the final leg at 1x.
+                        if in_transit.is_none() && acceleration != 0 {
+                            acceleration = 0;
+                            model.set_time_acceleration(0);
+                        }
                     }
                     if let Some(notice) = nav.notice.take() {
                         // F654/F655's traffic-control refusal (`0x98b7..0x98b9`).
                         pending_log.add(Source::Docking, notice);
                     }
-                    let moved = nav.follow(model.absolute_position());
-                    // The pad world is planet-relative; its bodies are moved below
-                    // instead, because shifting the relative position by an
-                    // absolute drift would double the planet's motion.
-                    if !model.on_pad() {
-                        if let Some(moved) = moved {
+                    // The frame choice for the next placement, after this frame's
+                    // autopilot (a docking it began puts the ship in the station's
+                    // frame). The drift was already applied above.
+                    if let Some(moved) = nav.follow(model.absolute_position()) {
+                        if !model.on_pad() {
                             model.shift(moved);
                         }
                     }
@@ -8464,9 +9093,75 @@ fn run() -> Result<(), String> {
                             // system-entry point.
                             let player = ship_position(&original, &state);
                             let forward = ship_axes(&state)[2];
-                            nav.spawn_traffic(&cache, player, forward);
+                            nav.spawn_system_traffic(
+                                &cache,
+                                player,
+                                forward,
+                                thargoid_limit(&state),
+                            );
                         }
                     }
+                }
+            }
+        }
+        // enhancement-21: the living galaxy. Its director keeps its own stream and
+        // only touches ships it made (`NpcShip::life`); off, nothing here runs.
+        let living_settings = ffe_rs::living::Settings::from_config(&stored_config);
+        if !living_settings.enabled {
+            living = None;
+        } else if active
+            && !death_control
+            && !paused
+            && model_lab.is_none()
+            && model_viewer.is_none()
+        {
+            if let Some(nav) = nav.as_mut() {
+                // After a load the galaxy comes from the save's sidecar when it
+                // is this save's (its stamp is the save's clock); else it is
+                // reseeded.
+                let bridge = living.get_or_insert_with(|| {
+                    living_source
+                        .take()
+                        .filter(|_| living_settings.persistent)
+                        .and_then(|path| ffe_rs::living::sidecar::read(&path, nav.clock))
+                        .map_or_else(
+                            || ffe_rs::living::bridge::Living::seeded(nav),
+                            ffe_rs::living::bridge::Living::new,
+                        )
+                });
+                // F233's event-5 sum of illegal tonnes, refreshed every second or so.
+                if frames % 60 == 0 {
+                    living_illegal = nav.stock_flags(&cache).map_or(0, |flags| {
+                        ffe_core::market::illegal_tonnes(&state.hold, &flags).max(0) as u32
+                    });
+                }
+                let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
+                let view = ffe_rs::living::bridge::PlayerView {
+                    position: ship_position(&original, &state),
+                    speed: state
+                        .velocity
+                        .iter()
+                        .map(|v| (v * unit) * (v * unit))
+                        .sum::<f64>()
+                        .sqrt()
+                        / 1000.0,
+                    cargo_tonnes: state
+                        .hold
+                        .iter()
+                        .take(ffe_core::market::GOODS)
+                        .map(|t| u32::from(*t))
+                        .sum(),
+                    illegal_tonnes: living_illegal,
+                    sheltered: state.mode != ffe_rs::flight::Mode::Flight
+                        || nav.sequence.is_some()
+                        || nav.landed_view(),
+                };
+                for line in bridge.frame(nav, &cache, living_settings, real_dt, view) {
+                    pending_log.add(Source::Radio, line);
+                }
+                if options.living_dump && living_dumped != Some(nav.current_system_code()) {
+                    living_dumped = Some(nav.current_system_code());
+                    eprintln!("{}", bridge.dump(&cache));
                 }
             }
         }
@@ -8899,12 +9594,14 @@ fn run() -> Result<(), String> {
             page
         });
         screen.profile = if status_shown && status_section == 1 {
-            nav.as_ref().map(|nav| nav.profile(death::COMMANDER_NAME))
+            nav.as_ref().map(|nav| nav.profile(&commander.name))
         } else {
             None
         };
         screen.cargo_inventory =
             (status_shown && status_section == 3).then(|| cargo_inventory(&cache, &state));
+        screen.crew_roster = (status_shown && status_section == 2)
+            .then(|| crew_roster(&cache, &state, nav.as_ref()));
         screen.roster = (status_shown && status_section == 4).then(|| mission_roster(&state));
         screen.contracts = (status_shown && status_section == 5).then(|| {
             let mut rows = mission_contracts(&state);
@@ -9179,9 +9876,9 @@ fn run() -> Result<(), String> {
                                     .copied()
                                     .unwrap_or(0),
                                 tech_level,
-                                // The port keeps one military points count
-                                // (`player+0x1a0`/`+0x1a4` in the original).
-                                points: [state.missions.military_points; 2],
+                                // `player+0x1a0`/`+0x1a4`: `DATA_008912`
+                                // (Federal) and `DATA_008913` (Imperial).
+                                points: [nav.career.federal, nav.career.imperial],
                                 station_model: nav
                                     .docked
                                     .and_then(|index| nav.bodies.get(index))
@@ -9197,14 +9894,17 @@ fn run() -> Result<(), String> {
                     };
                     if let (Some(list), Some(library)) = (list, fmv_library.as_ref()) {
                         let name = list.pick(&mut nav.random);
+                        // The player routine plays nothing with the "Video"
+                        // option (`DATA_009027`) off.
                         match library.load(name) {
-                            Ok(video) => {
+                            Ok(video) if prefs.others[9] => {
                                 let player = ffe_rs::fmv::Player::new(name, video);
                                 if let Some(pcm) = player.sound() {
                                     sound.audio_mut().play_stream(pcm, 63);
                                 }
                                 fmv_player = Some(player);
                             }
+                            Ok(_) => {}
                             Err(error) => eprintln!("CD video {name}: {error}"),
                         }
                     }
@@ -9265,6 +9965,16 @@ fn run() -> Result<(), String> {
                     }
                     ffe_rs::damage::Heat::Burnt => state.burn_up(),
                 }
+            }
+            // F1033 -> F1034 in free flight: without the Cargo Bay Life Support
+            // (bit 17) a tonne of slaves becomes fertiliser and a tonne of live
+            // animals animal meat, each frame the step runs.
+            if state.loadout.general & LIFE_SUPPORT_BIT == 0
+                && nav
+                    .as_ref()
+                    .is_some_and(|nav| nav.sequence.is_none() && !nav.landed_view())
+            {
+                ffe_rs::cargo_life::spoil(&mut state.hold);
             }
             // F1033: a star contact heats the hull. Over 0xffff it burns up.
             if let Some(nav) = nav
@@ -9502,8 +10212,16 @@ fn run() -> Result<(), String> {
                                         shot.damage,
                                     );
                                     let outcome = nav.damage_ship_at(id, damage, Some(hit.point));
-                                    if let Some(attack) = outcome {
-                                        state.credits = state.credits.saturating_add(attack.bounty);
+                                    if let Some(mut attack) = outcome {
+                                        // F942 pays a pirate's bounty (whole credits, so
+                                        // times ten into the cash's tenths) only when
+                                        // the player has the Radar Mapper (bit 22).
+                                        if state.loadout.general & RADAR_MAPPER_BIT == 0 {
+                                            attack.bounty = 0;
+                                        }
+                                        state.credits = state
+                                            .credits
+                                            .saturating_add(attack.bounty.saturating_mul(10));
                                         let mut text = match attack.damage {
                                             ffe_core::laser::Damage::Shields => format!(
                                                 "{name}: shields absorb the hit{}.",
@@ -9516,7 +10234,7 @@ fn run() -> Result<(), String> {
                                             ffe_core::laser::Damage::Destroyed => {
                                                 if attack.bounty > 0 {
                                                     format!(
-                                                        "{name} destroyed. Bounty {} CR.",
+                                                        "{name} destroyed. Message from Elite Federation: Well done Commander! A bounty of ${}.0 has been paid.",
                                                         attack.bounty
                                                     )
                                                 } else if attack.crime {
@@ -9933,8 +10651,13 @@ fn run() -> Result<(), String> {
                 screen
                     .labels
                     .extend(nav.ships.iter().filter(|ship| ship.visible()).map(|ship| {
+                        // F1108 prints the ship's `+0x124`: F703's registration.
                         ffe_rs::screen::BodyLabel {
-                            name: ship.name.clone(),
+                            name: if ship.registration.is_empty() {
+                                ship.name.clone()
+                            } else {
+                                ship.registration.clone()
+                            },
                             centre: ship.position.map(|v| v as f64 / unit),
                         }
                     }));
@@ -9971,6 +10694,25 @@ fn run() -> Result<(), String> {
                     .unwrap_or(0);
                 let raw = strongest - 0x221;
                 sound.engine_noise(if raw >= 0 { raw } else { 1 });
+            }
+            // F1014 (atmospheric flight, contact flag bit 0, at or below
+            // 0x1312d00 mm): with "Sound effects on" and "Wind noise" set and
+            // the parent's `+0xe0` word under 0x116 it plays sample 0x0e every
+            // call; F1908 leaves a playing wind voice alone.
+            if let (Some(model), Some(nav)) = (original.as_ref(), nav.as_ref()) {
+                let in_air =
+                    model.player().contact_flags & 1 != 0 && nav.altitude <= ATMOSPHERE_ALTITUDE;
+                let parent = nav.frame().and_then(|index| {
+                    let body = nav.bodies.get(index)?;
+                    if body.kind == ffe_rs::navigation::Kind::Starport {
+                        body.parent.and_then(|parent| nav.bodies.get(parent))
+                    } else {
+                        Some(body)
+                    }
+                });
+                if in_air && parent.is_some_and(|body| body.temperature < WIND_TEMPERATURE) {
+                    sound.play(Cue::Wind);
+                }
             }
         }
         // The lift scenes of the docking and launching stages (the front view).
@@ -10119,14 +10861,27 @@ fn run() -> Result<(), String> {
             for machine in &mut state.mining {
                 machine.dig(day);
             }
+            // F59/F296: every seventh day of `DATA_008807` the crew's wages come out
+            // of the cash; what the cash cannot cover is owed.
+            if let Some(crew) = state.crew.as_mut() {
+                let today = ffe_core::bulletin::ABSOLUTE_EPOCH + day;
+                let mut cash = i64::from(state.credits);
+                if crew.weekly(today, &mut cash) > 0 {
+                    state.credits = u32::try_from(cash.max(0)).unwrap_or(u32::MAX);
+                }
+            }
             // F291: an assassination's target is in its system once per visit.
-            let targets = state.missions.targets_in(code);
-            for name in nav.place_contract_targets(&cache, &targets) {
+            // F467: it leaves the briefed starport on the briefed day.
+            let targets = state.missions.targets_due(code, day);
+            for name in nav.place_briefed_targets(&cache, &targets) {
                 pending_log.add(
                     Source::Mission,
                     format!("Your contract's target, the {name}, is leaving port."),
                 );
             }
+            // F703: every ship carries its registration (`+0x124`); a contract's target
+            // carries the one its briefing named (F470's F791 kind 0x12 of the seed).
+            name_ships(nav, &cache, &state.missions);
             // A photograph or bombing job's base, once per visit.
             let bases: Vec<(u32, String)> = state
                 .missions
@@ -10154,11 +10909,19 @@ fn run() -> Result<(), String> {
                     if let Some(text) = state.missions.strike_done(contract, day) {
                         pending_log.add(Source::Mission, text);
                     }
-                } else if let Ok(outcome) = state.missions.target_destroyed(contract, day, code) {
-                    outcomes.push(outcome);
+                } else if let Ok(text) = state.missions.target_destroyed(contract, day) {
+                    pending_log.add(Source::Mission, text);
                 }
             }
+            // F300 pays a target killed in this same system at once.
+            outcomes.extend(state.missions.removal_pass(day, code));
             for outcome in outcomes {
+                // F300's civilian removal moves the Elite score, clamped to
+                // 0..=0xfffffff.
+                if outcome.elite != 0 {
+                    let elite = i64::from(nav.career.elite) + i64::from(outcome.elite);
+                    nav.career.elite = elite.clamp(0, 0x0fff_ffff) as u32;
+                }
                 if outcome.reward > 0 {
                     state.credits = state
                         .credits
@@ -10166,10 +10929,58 @@ fn run() -> Result<(), String> {
                 }
                 pending_log.add(Source::Mission, outcome.journal.text.clone());
                 message = outcome.journal.text.clone();
-                // F306's rank page carries song 7. A failed or expired
-                // military contract is F302's 0x9c37 and only rings F349's
-                // bell, so the page decides, not the contract kind.
-                if outcome.page.kind == ffe_core::missions::PageKind::Rank {
+                // F303's military branch: F307's medal (once per bit) and then
+                // F306's two points, whose page shows only when the rank word
+                // changes (F304 Federal, F305 Imperial).
+                let mut military_page = false;
+                if let Some(award) = outcome.military {
+                    let mut notices = Vec::new();
+                    if let Some(medal) = award.medal.map(usize::from) {
+                        if nav.career.award_medal(medal) {
+                            if let Some(name) = ffe_core::status::medal(medal) {
+                                notices.push((
+                                    ffe_core::missions::PageKind::Medal,
+                                    ffe_core::status::medal_message(name),
+                                ));
+                            }
+                        }
+                    }
+                    let change = if award.imperial {
+                        nav.career.award_imperial(award.points)
+                    } else {
+                        nav.career.award_federal(award.points)
+                    };
+                    if let Some(change) = change {
+                        let rank = if award.imperial {
+                            nav.career.imperial_title()
+                        } else {
+                            nav.career.federal_rank()
+                        };
+                        notices.push((
+                            ffe_core::missions::PageKind::Rank,
+                            if change.promoted() {
+                                ffe_core::status::promotion_message(rank)
+                            } else {
+                                ffe_core::status::demotion_message(rank)
+                            },
+                        ));
+                    }
+                    let points = if award.imperial {
+                        nav.career.imperial
+                    } else {
+                        nav.career.federal
+                    };
+                    state.missions.military_points = points;
+                    for (kind, text) in notices {
+                        pending_log.add(Source::Mission, text.clone());
+                        state.missions.military_notice(day, kind, text, points);
+                        military_page = true;
+                    }
+                }
+                // F306's rank page carries song 7 and F307's medal page song
+                // 10. A failed or expired military contract is F302's 0x9c37
+                // and only rings F349's bell, so the page decides.
+                if military_page || outcome.page.kind == ffe_core::missions::PageKind::Rank {
                     // F304/F305/F306: the rank page's song 7. A package
                     // delivery has no medal code, so F307 (song 10) is
                     // skipped; `ReadPage` still plays it for a medal page.
@@ -10375,13 +11186,7 @@ fn run() -> Result<(), String> {
                         let code = nav.current_system_code();
                         let system = nav.system_name().to_owned();
                         let texts: Vec<String> =
-                            dock.reply.as_ref().map_or_else(Vec::new, |reply| {
-                                reply
-                                    .rows(code, &system)
-                                    .into_iter()
-                                    .map(|row| row.text)
-                                    .collect()
-                            });
+                            dock.reply_texts(code, &system).unwrap_or_default();
                         // F329: a wrapped ten-pixel row is taller, so the
                         // scroll window follows the drawn heights.
                         let heights = station::row_heights(
@@ -10747,33 +11552,29 @@ fn run() -> Result<(), String> {
                             total: hulls.len(),
                         });
                     } else if dock.screen == StationScreen::Police {
-                        let fine = nav.fine_here();
-                        let row = if fine > 0 {
-                            ffe_rs::station::DockRow {
-                                main: "Pay fine".to_owned(),
-                                detail: Some(format!(
-                                    "${} fine",
-                                    crate::trade::credits(fine.min(i32::MAX as u32) as i32)
-                                )),
-                                columns: Vec::new(),
-                                fitted: false,
-                            }
-                        } else {
-                            ffe_rs::station::DockRow {
-                                main: "Hang up.".to_owned(),
+                        // F552/F543: the desk's replies (or only "Hang up.").
+                        let codes = dock.police.as_ref().map_or_else(
+                            || vec![ffe_core::police_desk::HANG_UP],
+                            |desk| desk.codes(),
+                        );
+                        let rows: Vec<ffe_rs::station::DockRow> = codes
+                            .iter()
+                            .map(|code| ffe_rs::station::DockRow {
+                                main: ffe_core::police_desk::row_text(*code),
                                 detail: None,
                                 columns: Vec::new(),
                                 fitted: false,
-                            }
-                        };
+                            })
+                            .collect();
+                        let total = rows.len();
                         screen.dock = Some(ffe_rs::station::DockView {
                             screen: dock.screen,
                             title: station::title(dock.screen, &station_name),
-                            rows: vec![row],
+                            rows: rows.into_iter().skip(dock.scroll).collect(),
                             status,
-                            scroll: 0,
-                            selected: 0,
-                            total: 1,
+                            scroll: dock.scroll,
+                            selected: dock.selected,
+                            total,
                         });
                     } else {
                         let entries: &[station::Entry] = match dock.screen {
@@ -10831,7 +11632,10 @@ fn run() -> Result<(), String> {
                 acceleration,
             );
             match saves::save_auto(&save_dir, &save) {
-                Ok(_) => pending_log.add(Source::Docking, "Game saved automatically."),
+                Ok(path) => {
+                    living_saved(living.as_ref(), &stored_config, &path, nav.as_ref());
+                    pending_log.add(Source::Docking, "Game saved automatically.")
+                }
                 Err(error) => {
                     pending_log.add(Source::Docking, format!("Automatic save failed: {error}"))
                 }
@@ -11006,9 +11810,21 @@ fn run() -> Result<(), String> {
         // and takes the fixed (50,50) text, as F1100 does.
         screen.target_hud = None;
         screen.target_damage = None;
+        screen.target_info.clear();
+        screen.target_notes.clear();
         screen.target_speed = None;
         screen.edge_indicator = None;
         screen.tunnels = None;
+        // F343's comms list over the flight view.
+        screen.comms = comms_menu
+            .as_ref()
+            .filter(|_| state.mode == ffe_rs::flight::Mode::Flight)
+            .map(|menu| {
+                menu.rows
+                    .iter()
+                    .map(|(row, text)| (text.clone(), row.selectable()))
+                    .collect()
+            });
         // enhancement-17: the most urgent contract's destination, jumps and time left.
         screen.mission_tracker = None;
         if enhancements.mission_tracker && state.mode == ffe_rs::flight::Mode::Flight {
@@ -11157,7 +11973,67 @@ fn run() -> Result<(), String> {
                         });
                     }
                 }
-                if let Some(ship) = ship.filter(|_| !missile_view) {
+                // F1099: a hyperspace cloud's lines need the Cloud Analyser and its
+                // display bit (`/`, `+0xe9 & 0x40`); a ship's 0x8625/0x8626 need the
+                // F5 page (`+0xe9 & 8`) and the Radar Mapper (`enhancement-9` shows
+                // them whenever it is on).
+                let cloud = ship.is_some_and(|ship| {
+                    matches!(
+                        ship.state,
+                        ffe_core::npc::State::Flee | ffe_core::npc::State::Jump
+                    )
+                });
+                if let (Some(ship), Some(navigator)) =
+                    (ship.filter(|_| cloud && !missile_view), nav.as_ref())
+                {
+                    if analyser_display && state.loadout.general & CLOUD_ANALYSER_BIT != 0 {
+                        screen.target_info = cloud_lines(navigator, ship);
+                    }
+                }
+                let readout = (engines_page && state.loadout.general & RADAR_MAPPER_BIT != 0)
+                    || enhancements.npc_speed;
+                // enhancement-10: the Combat Targeting Computer names the
+                // selected ship, its registration and its commander, with or
+                // without the readout above.
+                if let Some(ship) =
+                    ship.filter(|_| !missile_view && !cloud && enhancements.npc_labels)
+                {
+                    let names = cache
+                        .asset("base:text/names")
+                        .and_then(|bytes| ffe_core::names::Names::new(bytes).ok());
+                    let living_name = living.as_ref().and_then(|living| living.commander(ship));
+                    let lines = ffe_rs::combat_computer::identity_lines(
+                        ffe_rs::combat_computer::registration(names.as_ref(), ship),
+                        ffe_rs::combat_computer::commander(names.as_ref(), ship, living_name),
+                    );
+                    if !readout {
+                        // Without the readout the panel still needs its type line.
+                        screen.target_info = vec![if ship.type_name.is_empty() {
+                            ship.name.clone()
+                        } else {
+                            ship.type_name.clone()
+                        }];
+                    }
+                    screen.target_notes.extend(lines);
+                }
+                if let Some(ship) = ship.filter(|_| !missile_view && !cloud && readout) {
+                    let drive = ffe_rs::ship_view::drive_name(ship.drive as i8);
+                    screen.target_info = vec![
+                        if ship.type_name.is_empty() {
+                            ship.name.clone()
+                        } else {
+                            ship.type_name.clone()
+                        },
+                        String::from_utf8_lossy(&drive).into_owned(),
+                    ];
+                    if ship.general & CLOUD_ANALYSER_BIT != 0 {
+                        screen.target_notes.push("Hyp.Analyser".to_owned());
+                    }
+                    if ship.role == ffe_core::npc::Role::Pirate && ship.bounty > 0 {
+                        screen
+                            .target_notes
+                            .push(format!("Bounty: ${}", ship.bounty));
+                    }
                     screen.target_damage = Some(ffe_rs::screen::TargetDamage {
                         hull: ship.hull_per_mille(),
                         shields: (ship.damage.shields_max > 0).then(|| ship.shield_percent()),
@@ -11394,11 +12270,15 @@ fn run() -> Result<(), String> {
                 }
             }
         }
-        // F273's idle timer runs on DATA_008799, the accelerated game tics.
-        // TIME_ACCELERATION is DATA_009122's tics per 1/50 s frame (994 at 1x).
+        // F273's idle timer runs on DATA_008799, the accelerated game tics, so at
+        // 100x a message that does not reset the acceleration (radio chatter,
+        // F352's navigation lines, the journal notice) folded away before it had
+        // slid into view: the bong played and nothing showed. EXP-066 (owner
+        // report): the timer counts the 1x rate, so every new entry stays for five
+        // real seconds at any time acceleration. TIME_ACCELERATION is
+        // DATA_009122's tics per 1/50 s frame (994 at 1x).
         let log_tics =
-            (elapsed * 50.0 * f64::from(ffe_rs::console::TIME_ACCELERATION[acceleration])).max(0.0)
-                as u32;
+            (elapsed * 50.0 * f64::from(ffe_rs::console::TIME_ACCELERATION[0])).max(0.0) as u32;
         screen.tick_messages(log_tics);
         // F273's Page Up/Down scroll the message log while flying (the original's
         // keyboard map: "PgUp/Dn Scroll the Message Log").
@@ -11825,6 +12705,605 @@ fn jettison_canister(
     nav.random = rng;
 }
 
+/// F1099's 0x8630/0x8631: a hyperspace cloud's lines. A departing ship's cloud
+/// (F738's entrance cloud) is bound for its `+0xf2`; a ship waiting to arrive came
+/// from the system before this one. Due is the object time `+0xa8`/`+0xac`.
+fn cloud_lines(nav: &Navigator, ship: &ffe_core::npc::NpcShip) -> Vec<String> {
+    let departing = ship.state == ffe_core::npc::State::Flee;
+    let system = if departing {
+        ship.jump.destination
+    } else {
+        nav.recent_systems[0]
+    };
+    let name = nav.system_name_for(system).unwrap_or("Unknown").to_owned();
+    let [fraction, days] = ship.jump_clock;
+    let seconds = (u64::from(fraction) * 86_400) >> 32;
+    let mut lines = vec![
+        if departing {
+            "Departure Cloud".to_owned()
+        } else {
+            "Arrival Cloud".to_owned()
+        },
+        format!("{} {name}", if departing { "To:" } else { "From:" }),
+    ];
+    if ship.jump.jump_time != 0 {
+        lines.push(format!("Due: {}", ffe_core::bulletin::date_day_text(days)));
+        lines.push(format!(
+            "{:02}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds % 3600) / 60,
+            seconds % 60
+        ));
+    }
+    lines.push(format!("Mass: {}t", ship.damage.mass));
+    lines
+}
+
+/// A board page `code` with `vars`, expanded against station `station`'s board.
+fn board_text(
+    nav: &Navigator,
+    cache: &ffe_content::VerifiedCache,
+    station: usize,
+    code: u16,
+    vars: [ffe_core::bulletin::Var; 5],
+) -> String {
+    nav.with_world(cache, station, |world| {
+        ffe_core::bulletin::render_code(code, &vars, world).unwrap_or_default()
+    })
+    .unwrap_or_default()
+    .trim_start_matches('\r')
+    .replace('\r', " ")
+}
+
+/// A board conversation's response rows.
+fn talk_rows(
+    kind: &station::TalkKind,
+    nav: &Navigator,
+    cache: &ffe_content::VerifiedCache,
+    station: usize,
+    state: &Flight,
+) -> Vec<String> {
+    use ffe_core::bulletin::Var;
+    use station::TalkKind;
+    let hang_up = ffe_core::crew::row_text(0x983f);
+    match kind {
+        TalkKind::Crew(interview) => interview
+            .codes()
+            .into_iter()
+            .map(ffe_core::crew::row_text)
+            .collect(),
+        TalkKind::Missing(inquiry) => inquiry
+            .rows()
+            .into_iter()
+            .map(|answer| {
+                nav.with_world(cache, station, |world| {
+                    inquiry.text(answer.code(), Some(answer), world)
+                })
+                .unwrap_or_default()
+            })
+            .collect(),
+        TalkKind::Donation { .. } => ffe_core::adverts::DONATIONS
+            .iter()
+            .map(|amount| {
+                board_text(
+                    nav,
+                    cache,
+                    station,
+                    0x986e,
+                    [
+                        Var::Int(0),
+                        Var::Int(0),
+                        Var::Int(i64::from(*amount)),
+                        Var::Int(0),
+                        Var::Int(0),
+                    ],
+                )
+            })
+            .chain(std::iter::once(hang_up))
+            .collect(),
+        TalkKind::Wanted {
+            good, name, price, ..
+        } => {
+            let held = state.hold.get(*good).copied().unwrap_or(0);
+            vec![
+                board_text(
+                    nav,
+                    cache,
+                    station,
+                    0x9840,
+                    [
+                        Var::Int(i64::from(held)),
+                        Var::Text(name.clone()),
+                        Var::Int(i64::from(*price)),
+                        Var::Int(0),
+                        Var::Int(0),
+                    ],
+                ),
+                hang_up,
+            ]
+        }
+    }
+}
+
+/// F471-F474, F483, F457 and F518: the conversation an advertisement opens, with
+/// its first page. `None` for an advertisement that has none.
+fn open_board_talk(
+    post: &ffe_core::bulletin::Post,
+    row: usize,
+    nav: &Navigator,
+    cache: &ffe_content::VerifiedCache,
+    station: usize,
+    state: &Flight,
+) -> Option<(station::Talk, String)> {
+    use ffe_core::bulletin::Var;
+    use station::TalkKind;
+    let int = |index: usize| match post.vars.get(index) {
+        Some(Var::Int(value)) => *value,
+        _ => 0,
+    };
+    let text_at = |index: usize| match post.vars.get(index) {
+        Some(Var::Text(value)) => value.clone(),
+        _ => String::new(),
+    };
+    let seed = ffe_core::bulletin::post_seed(post).unwrap_or(0);
+    let reputation = state.missions.reputation;
+    let (kind, intro) = match post.code {
+        0x9823..=0x9826 => {
+            let interview = ffe_core::crew::Interview::open(post.code, seed, row, reputation);
+            let code = interview.intro();
+            let intro = nav
+                .with_world(cache, station, |world| interview.text(code, 0, world))
+                .unwrap_or_default();
+            (TalkKind::Crew(interview), intro)
+        }
+        0x981d | 0x981e => {
+            let inquiry = ffe_core::missing_person::Inquiry::open(
+                row,
+                u32::try_from(int(0)).unwrap_or(0),
+                u32::try_from(int(1)).unwrap_or(0),
+                seed,
+                reputation,
+                nav.recent_systems,
+                nav.remembered(),
+            );
+            let intro = nav
+                .with_world(cache, station, |world| {
+                    inquiry.text(inquiry.intro, None, world)
+                })
+                .unwrap_or_default();
+            (TalkKind::Missing(inquiry), intro)
+        }
+        0x982c | 0x982d => {
+            let charity = text_at(1);
+            let intro = board_text(
+                nav,
+                cache,
+                station,
+                0x99df,
+                [
+                    Var::Int(0),
+                    Var::Text(charity.clone()),
+                    Var::Int(0),
+                    Var::Int(0),
+                    Var::Int(0),
+                ],
+            );
+            (TalkKind::Donation { row, charity }, intro)
+        }
+        0x982a => {
+            let name = text_at(1);
+            let price = u32::try_from(int(2)).unwrap_or(0);
+            let tables = nav.market_tables()?;
+            let good = (0..ffe_core::market::GOODS)
+                .find(|good| tables.name(*good) == Some(name.as_str()))?;
+            let intro = board_text(
+                nav,
+                cache,
+                station,
+                0x992e,
+                [
+                    Var::Int(0),
+                    Var::Text(name.clone()),
+                    Var::Int(i64::from(price)),
+                    Var::Seed(seed),
+                    Var::Int(0),
+                ],
+            );
+            (
+                TalkKind::Wanted {
+                    row,
+                    good,
+                    name,
+                    price,
+                },
+                intro,
+            )
+        }
+        _ => return None,
+    };
+    let rows = talk_rows(&kind, nav, cache, station, state);
+    Some((
+        station::Talk {
+            kind,
+            rows,
+            closed: false,
+        },
+        intro,
+    ))
+}
+
+/// One response of a board conversation: the conversation to keep showing
+/// (`None` to go back to the board) and the page it prints.
+fn talk_reply(
+    mut talk: station::Talk,
+    row: usize,
+    nav: &mut Navigator,
+    cache: &ffe_content::VerifiedCache,
+    station: usize,
+    state: &mut Flight,
+) -> (Option<station::Talk>, Option<String>) {
+    use ffe_core::bulletin::Var;
+    use station::TalkKind;
+    let said = match &mut talk.kind {
+        TalkKind::Crew(interview) => {
+            let code = interview.codes().get(row).copied().unwrap_or(0);
+            let crew = state.crew.get_or_insert_with(Default::default);
+            match interview.respond(crew, code) {
+                ffe_core::crew::Step::Say { code, wage } => nav
+                    .with_world(cache, station, |world| interview.text(code, wage, world))
+                    .ok(),
+                ffe_core::crew::Step::Hired { member } => {
+                    let text = nav
+                        .with_world(cache, station, |world| {
+                            interview.text(ffe_core::crew::HIRED, member.wage, world)
+                        })
+                        .ok();
+                    // F482's F535: the advertisement is cleared.
+                    let _ = nav.clear_post(cache, station, interview.row);
+                    text
+                }
+                ffe_core::crew::Step::HangUp => return (None, None),
+            }
+        }
+        TalkKind::Missing(inquiry) => {
+            let answer = inquiry
+                .rows()
+                .get(row)
+                .copied()
+                .unwrap_or(ffe_core::missing_person::Answer::HangUp);
+            let aboard = state.missions.active().any(|mission| {
+                mission.kind == ffe_core::missions::Kind::Passenger && mission.seed == inquiry.seed
+            });
+            let step = inquiry.respond(answer, aboard);
+            if step.hang_up {
+                return (None, None);
+            }
+            state.missions.reputation = state.missions.reputation.saturating_add(step.reputation);
+            if step.hand_over {
+                state.missions.hand_over(inquiry.seed, nav.day());
+            }
+            if let Some(reward) = step.reward {
+                // F488: the reward (whole credits) and F535's cleared advert.
+                state.credits = state.credits.saturating_add(reward.saturating_mul(10));
+                let _ = nav.clear_post(cache, station, inquiry.row);
+            }
+            step.page.and_then(|page| {
+                nav.with_world(cache, station, |world| inquiry.text(page, None, world))
+                    .ok()
+            })
+        }
+        TalkKind::Donation { .. } => match ffe_core::adverts::DONATIONS.get(row) {
+            Some(&amount) => {
+                let page = ffe_core::adverts::donate(
+                    amount,
+                    &mut state.credits,
+                    &mut state.missions.reputation,
+                );
+                Some(board_text(
+                    nav,
+                    cache,
+                    station,
+                    page,
+                    [
+                        Var::Int(0),
+                        Var::Int(0),
+                        Var::Int(i64::from(amount)),
+                        Var::Int(0),
+                        Var::Int(0),
+                    ],
+                ))
+            }
+            None => return (None, None),
+        },
+        TalkKind::Wanted {
+            good, name, price, ..
+        } => {
+            if row != 0 {
+                return (None, None);
+            }
+            let page = if ffe_core::adverts::sell_tonne(
+                *good,
+                *price,
+                &mut state.hold,
+                &mut state.credits,
+            ) {
+                0x98e7
+            } else {
+                0x98e5
+            };
+            Some(board_text(
+                nav,
+                cache,
+                station,
+                page,
+                [
+                    Var::Text(name.clone()),
+                    Var::Int(0),
+                    Var::Int(0),
+                    Var::Int(0),
+                    Var::Int(0),
+                ],
+            ))
+        }
+    };
+    talk.rows = talk_rows(&talk.kind, nav, cache, station, state);
+    (Some(talk), said)
+}
+
+/// F343's surroundings: the combat target when it is a ship (model 0xf..0x3f)
+/// or a station, the stations clearance may be asked of, this jurisdiction's
+/// fine and whether a ship has replied.
+fn comms_context(nav: &Navigator, ship: [i64; 3], last_sender: bool) -> ffe_rs::comms::Context {
+    use ffe_rs::comms::Recipient;
+    let locked = nav
+        .ship_lock
+        .and_then(|id| {
+            nav.ships
+                .iter()
+                .find(|other| other.id == id && other.visible())
+        })
+        .filter(|other| (0x0f..=0x3f).contains(&other.model))
+        .map(|other| {
+            let name = if other.registration.is_empty() {
+                other.name.clone()
+            } else {
+                other.registration.clone()
+            };
+            (Recipient::Ship(other.id), name)
+        });
+    let target = locked.or_else(|| {
+        nav.target
+            .and_then(|index| nav.bodies.get(index).map(|body| (index, body)))
+            .filter(|(_, body)| matches!(body.kind, NavKind::Station | NavKind::Starport))
+            .map(|(index, body)| (Recipient::Station(index), body.name.clone()))
+    });
+    ffe_rs::comms::Context {
+        target,
+        stations: nav.stations_in_range(ship),
+        fine: nav.fine_here(),
+        last_sender,
+    }
+}
+
+/// F364-F380 for one row of the comms list; returns the list to show next
+/// (`None` where the source closes it with F359).
+#[allow(clippy::too_many_arguments)]
+fn comms_action(
+    row: ffe_rs::comms::Row,
+    current: ffe_rs::comms::Menu,
+    nav: &mut Navigator,
+    cache: &ffe_content::VerifiedCache,
+    state: &mut Flight,
+    last_sender: &mut Option<u32>,
+    pending_log: &mut PendingLog,
+    sound: &mut GameAudio,
+    living: Option<&mut ffe_rs::living::bridge::Living>,
+) -> Option<ffe_rs::comms::Menu> {
+    use ffe_rs::comms::{self, Recipient, Reply as Answer, Row};
+    match row {
+        Row::Broadcast => Some(comms::broadcast_menu()),
+        Row::MessageTo(to) => Some(comms::message_menu(to)),
+        Row::Clearance { station, .. } => {
+            // F364/F365: F655 at the named station, then F359 closes the list.
+            let name = nav
+                .bodies
+                .get(station)
+                .map_or_else(String::new, |body| body.name.clone());
+            let reply = if nav.sequence.is_some() {
+                "Docking or launching is under way.".to_owned()
+            } else {
+                match nav.request_clearance_at(station) {
+                    Reply::Granted(bay) => format!(
+                        "{name}: Clearance {} Proceed to bay {}.",
+                        if bay.fresh {
+                            "granted."
+                        } else {
+                            "already granted."
+                        },
+                        bay.index + 1
+                    ),
+                    other => format!("{name}: {}", refusal(other)),
+                }
+            };
+            pending_log.add(Source::Docking, reply);
+            sound.play(Cue::UiBeep);
+            None
+        }
+        Row::PayFine { .. } => {
+            // F366: all of the fine or nothing (0x9951 / 0x9950), then F359.
+            let payment = nav.pay_fine(state.credits);
+            if payment.ok() {
+                state.credits = state.credits.saturating_sub(payment.paid);
+                pending_log.add(Source::Comms, comms::text(0x9951, "", 0));
+            } else {
+                pending_log.add(Source::Comms, comms::text(0x9950, "", 0));
+            }
+            None
+        }
+        Row::LastSender => {
+            // F380: the combat target becomes `DATA_008887`'s ship (sample 0x15).
+            if let Some(id) = *last_sender {
+                nav.lock_ship(id);
+            }
+            sound.play(Cue::UiBeep);
+            Some(current)
+        }
+        Row::Listing => Some(current),
+        Row::Say { code, to } => {
+            match to {
+                // enhancement-21: "Surrender or die" to a living ship is its
+                // identity's choice (it may cut its drive and dump its cargo).
+                Recipient::Ship(id)
+                    if code == 0x9806
+                        && nav
+                            .ships
+                            .iter()
+                            .any(|other| other.id == id && other.life.is_some())
+                        && living.is_some() =>
+                {
+                    if let Some(reply) = living.and_then(|bridge| bridge.surrender(nav, id)) {
+                        pending_log.add(Source::Comms, reply);
+                        *last_sender = Some(id);
+                    }
+                    sound.play(Cue::Message);
+                    Some(current)
+                }
+                Recipient::Ship(id) => {
+                    let destination = nav
+                        .ships
+                        .iter()
+                        .find(|other| other.id == id)
+                        .and_then(|other| other.station)
+                        .and_then(|index| nav.bodies.get(index))
+                        .map(|body| body.name.clone());
+                    if let Some(other) = nav.ships.iter_mut().find(|other| other.id == id) {
+                        match comms::reply(other, code, destination.as_deref()) {
+                            Answer::Say { code: page, name } => {
+                                // F372: the reply is a F349 message from the ship, and
+                                // `DATA_008887` remembers it.
+                                let sender = if other.registration.is_empty() {
+                                    other.name.clone()
+                                } else {
+                                    other.registration.clone()
+                                };
+                                pending_log.add(
+                                    Source::Comms,
+                                    format!("{sender}: {}", comms::text(page, &name, 0)),
+                                );
+                                *last_sender = Some(id);
+                            }
+                            Answer::None => {}
+                        }
+                        // F377: an idle trader turns to intercept the player (state 4).
+                        if code == 0x9806 && comms::threat_provokes(other) {
+                            other.hostile = true;
+                            other.state = ffe_core::npc::State::Attack;
+                            other.attack_phase = 0;
+                            other.waypoint = [0; 3];
+                            other.npc_target = None;
+                        }
+                    }
+                    sound.play(Cue::Message);
+                    Some(current)
+                }
+                Recipient::Station(index) if code == 0x9831 => {
+                    // F378: a dollar for the station's stockmarket listing.
+                    if state.credits < 10 {
+                        pending_log.add(Source::Comms, comms::text(0x9950, "", 0));
+                        return Some(current);
+                    }
+                    state.credits -= 10;
+                    let lines = trade::listing(nav, cache, index, state)
+                        .map(|rows| {
+                            rows.into_iter()
+                                .map(|row| format!("{}  ${}", row.name, trade::credits(row.price)))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    sound.play(Cue::Message);
+                    Some(comms::listing_menu(lines))
+                }
+                Recipient::Station(_) => {
+                    // F377 at a station: F237's offence 0xa.
+                    if let Some(text) = nav.threaten_station() {
+                        pending_log.add(Source::Legal, text);
+                    }
+                    sound.play(Cue::Message);
+                    Some(current)
+                }
+                // F379: the calls for help only play the sample.
+                Recipient::All => {
+                    sound.play(Cue::Message);
+                    Some(current)
+                }
+            }
+        }
+    }
+}
+
+/// F703 for every ship still without a registration: F791 of its type's kind and
+/// its seed, or, for a contract's target, the registration its briefing gave.
+fn name_ships(
+    nav: &mut Navigator,
+    cache: &ffe_content::VerifiedCache,
+    missions: &ffe_core::missions::State,
+) {
+    if !nav.ships.iter().any(|ship| ship.needs_registration()) {
+        return;
+    }
+    let Some(names) = cache
+        .asset("base:text/names")
+        .and_then(|bytes| ffe_core::names::Names::new(bytes).ok())
+    else {
+        return;
+    };
+    for ship in nav
+        .ships
+        .iter_mut()
+        .filter(|ship| ship.needs_registration())
+    {
+        let briefed = ship
+            .contract
+            .and_then(|id| missions.active().find(|mission| mission.id == id))
+            .map(|mission| ffe_core::missions::registration_name(Some(&names), mission.seed))
+            .filter(|text| !text.is_empty());
+        ship.registration = briefed.unwrap_or_else(|| ship.make_registration(&names));
+    }
+}
+
+/// F313's page: each member's F791 name (kind 3 from the seed) and salary, the
+/// money owed, the next payday and the requirement.
+fn crew_roster(
+    cache: &ffe_content::VerifiedCache,
+    state: &Flight,
+    nav: Option<&Navigator>,
+) -> ffe_rs::screen::CrewRoster {
+    let names = cache
+        .asset("base:text/names")
+        .and_then(|bytes| ffe_core::names::Names::new(bytes).ok());
+    let money = |tenths: u32| format!("${}.{}", tenths / 10, tenths % 10);
+    let crew = state.crew.clone().unwrap_or_default();
+    let rows = crew
+        .members
+        .iter()
+        .map(|member| {
+            let name = names
+                .as_ref()
+                .and_then(|names| names.generate(3, member.seed))
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_else(|| "???".to_owned());
+            (name, money(u32::from(member.wage)))
+        })
+        .collect();
+    let today = ffe_core::bulletin::ABSOLUTE_EPOCH + nav.map_or(0, Navigator::day);
+    ffe_rs::screen::CrewRoster {
+        rows,
+        owed: (crew.owed > 0).then(|| money(crew.owed)),
+        next_due: ffe_core::bulletin::date_day_text(ffe_core::crew::Crew::next_payday(today)),
+        needed: crew.required,
+    }
+}
+
 /// F295's rows: every active passenger, parcel and military package.
 fn mission_roster(state: &Flight) -> Vec<ffe_rs::screen::RosterRow> {
     use ffe_core::missions::Kind;
@@ -11866,6 +13345,15 @@ fn mission_roster(state: &Flight) -> Vec<ffe_rs::screen::RosterRow> {
 /// F316's rows: every active removal job.
 /// F317's rows: each machine aboard ("In Cargo Bay") and each deployed one
 /// with its find, system, planet and hopper.
+/// `F35(0x16)`: the mission scripts' global 22, F690's Thargoid limit.
+fn thargoid_limit(state: &Flight) -> i32 {
+    state
+        .scripts
+        .as_ref()
+        .and_then(|scripts| scripts.engine.globals.get(0x16).copied())
+        .unwrap_or(0)
+}
+
 fn mining_rows(state: &Flight) -> Vec<ffe_rs::screen::MiningRow> {
     let aboard = state
         .loadout
@@ -11969,8 +13457,9 @@ fn status_hold(
 
 /// F308/F292's page conditions: the equipment and profile pages always, the
 /// cargo page while anything is carried (F276 shows its button for
-/// `DATA_008891`, the tonnes used). The crew, passenger, contract and mining
-/// pages need state the port does not keep yet, so they never appear.
+/// `DATA_008891`, the tonnes used), the crew roster while anyone is hired
+/// (F286/F308 test `+0x5030`), and the passenger, contract and mining pages
+/// while they have something to list.
 fn status_sections(
     cache: &ffe_content::VerifiedCache,
     state: &Flight,
@@ -11986,7 +13475,12 @@ fn status_sections(
         || !state.missions.script_contracts.is_empty();
     // F286: page 6 needs DATA_009104's machine list.
     let mining = state.loadout.mining_count() > 0 || !state.mining.is_empty();
-    [true, true, false, cargo, roster, contracts, mining]
+    // F286: page 2 needs `+0x5030`, the crew hired.
+    let crew = state
+        .crew
+        .as_ref()
+        .is_some_and(|crew| !crew.members.is_empty());
+    [true, true, crew, cargo, roster, contracts, mining]
 }
 
 /// F294's list: each commodity in the hold (`DATA_008896` order) and its tonnes.
@@ -12297,14 +13791,15 @@ fn open_bulletin_post(
     index: usize,
     dock: &mut DockState,
 ) -> Option<String> {
-    let illegal = trade::illegal_available(nav, cache).unwrap_or(false);
     let post = nav
         .station_offers(cache, station)
         .ok()?
         .posts
         .get(index)?
         .clone();
-    if post.code == 0x9829 && illegal {
+    // F454: the smuggler advertisement always opens F537 with the 0x80 mask
+    // (F639/F640 only post it where the stock string marks something illegal).
+    if post.code == 0x9829 {
         dock.open_black_market(post.fake, ffe_core::bulletin::post_seed(&post));
         Some(station::MARKET_HINT.to_owned())
     } else {
@@ -12312,24 +13807,24 @@ fn open_bulletin_post(
     }
 }
 
-fn police_action(nav: Option<&Navigator>) -> StationAction {
-    if nav.is_some_and(|nav| nav.fine_here() > 0) {
-        StationAction::PayFine
-    } else {
-        StationAction::Back
-    }
-}
-
-fn police_message(nav: Option<&Navigator>) -> String {
-    let Some(nav) = nav else {
+/// F552/F543-F551's page: `page` (a code and its money), or the desk's greeting,
+/// with the sergeant's name and the station's.
+fn police_page(
+    nav: Option<&Navigator>,
+    cache: &ffe_content::VerifiedCache,
+    desk: Option<&ffe_core::police_desk::Desk>,
+    page: Option<(u16, u32)>,
+) -> String {
+    let (Some(nav), Some(desk), Some(station)) = (nav, desk, nav.and_then(|nav| nav.docked)) else {
         return station::POLICE_HINT.to_owned();
     };
-    let fine = nav.fine_here();
-    if fine > 0 {
-        ffe_core::status::police_greeting(nav.system_name(), fine)
-    } else {
-        "You have no outstanding fine in this jurisdiction.".to_owned()
-    }
+    let (code, money) = page.unwrap_or_else(|| desk.intro(&nav.legal));
+    let name = nav
+        .bodies
+        .get(station)
+        .map_or_else(String::new, |body| body.name.clone());
+    nav.with_world(cache, station, |world| desk.text(code, money, &name, world))
+        .unwrap_or_default()
 }
 
 fn station_offer_counts(
@@ -12392,6 +13887,9 @@ fn buy_ship(
             }
             state.hull = [0, 0];
             state.shields = [0, 0];
+            // F441: the bought row's seed and registration, and the new hull's crew
+            // requirement (the members stay aboard).
+            ffe_rs::ship_identity::bought(state, cache, &purchase);
             "Congratulations on your purchase. Call our upgrade department for the latest in additional equipment.".to_owned()
         }
         Err(text) => text,

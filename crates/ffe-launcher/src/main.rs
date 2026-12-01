@@ -31,6 +31,9 @@ const FAILED: Color32 = Color32::from_rgb(255, 96, 80);
 /// Corner radii of the sidebar panel and of its items.
 const SIDEBAR_RADIUS: f32 = 18.0;
 const ITEM_RADIUS: f32 = 12.0;
+/// The sidebar items' label size: one size for all, which "Enhancements" (the
+/// longest label) fits.
+const SIDEBAR_LABEL_SIZE: f32 = 23.0;
 
 /// The project's home on GitHub.
 const GITHUB_URL: &str = "https://github.com/louisvarley/ffers";
@@ -89,6 +92,7 @@ fn report_fatal(message: &str) {
 enum Page {
     Play,
     Settings,
+    Enhancements,
     About,
 }
 
@@ -97,7 +101,6 @@ enum Tab {
     Display,
     Game,
     Controls,
-    Enhancements,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,6 +145,11 @@ struct App {
     control_filter: String,
     /// "Reset all" is waiting for a yes.
     confirm_reset: bool,
+    /// The Enhancements page's chosen category ([`ENHANCEMENT_GROUPS`] index;
+    /// `None` shows every group).
+    enhancement_group: Option<usize>,
+    /// The Enhancements page's search text.
+    enhancement_search: String,
 }
 
 impl App {
@@ -177,6 +185,8 @@ impl App {
             pads: None,
             control_filter: String::new(),
             confirm_reset: false,
+            enhancement_group: None,
+            enhancement_search: String::new(),
         };
         update::remove_leftovers(&app.install_dir);
         app.start(Job::Game);
@@ -566,6 +576,9 @@ impl eframe::App for App {
                 match self.page {
                     Page::Play => self.play(ui, &rect),
                     Page::Settings => self.settings(ui, rect(309.0, 372.0, 1515.0, 932.0)),
+                    Page::Enhancements => {
+                        self.enhancements(ui, rect(309.0, 372.0, 1515.0, 932.0));
+                    }
                     Page::About => self.about(ui, rect(309.0, 372.0, 1515.0, 932.0)),
                 }
                 self.footer(ui, &at);
@@ -600,7 +613,13 @@ impl App {
         let entries = [
             (Some(Page::Play), "Play", Icon::Play, 388.0),
             (Some(Page::Settings), "Settings", Icon::Settings, 448.0),
-            (Some(Page::About), "About", Icon::Info, 508.0),
+            (
+                Some(Page::Enhancements),
+                "Enhancements",
+                Icon::Sparkle,
+                508.0,
+            ),
+            (Some(Page::About), "About", Icon::Info, 568.0),
             // A link, not a page: pinned to the bottom of the panel.
             (None, "GitHub", Icon::Code, 877.0),
         ];
@@ -647,11 +666,13 @@ impl App {
                 Rect::from_center_size(centre, Vec2::splat(34.0)),
                 CREAM,
             );
+            // One size for every item, small enough for "Enhancements",
+            // the longest label, to sit inside its item.
             painter.text(
                 pos2(item.left() + 76.0, item.center().y),
                 Align2::LEFT_CENTER,
                 label,
-                draw::font(26.0, draw::BOLD),
+                draw::font(SIDEBAR_LABEL_SIZE, draw::BOLD),
                 CREAM,
             );
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -757,7 +778,6 @@ impl App {
                     (Tab::Display, "Display"),
                     (Tab::Game, "Game options"),
                     (Tab::Controls, "Controls"),
-                    (Tab::Enhancements, "Enhancements"),
                 ] {
                     if ui.add(pill(label, self.tab == tab)).clicked() {
                         self.tab = tab;
@@ -784,7 +804,6 @@ impl App {
                         Tab::Display => self.display_tab(ui),
                         Tab::Game => self.game_tab(ui),
                         Tab::Controls => self.controls_tab(ui),
-                        Tab::Enhancements => self.enhancements_tab(ui),
                     });
                     {
                         ui.add_space(10.0);
@@ -805,9 +824,6 @@ impl App {
                                     self.config.custom = defaults.custom;
                                     self.config.custom_controls = defaults.custom_controls;
                                     self.listening = None;
-                                }
-                                Tab::Enhancements => {
-                                    self.config.enhancements = defaults.enhancements;
                                 }
                             }
                         }
@@ -915,35 +931,6 @@ impl App {
         toggle_grid(ui, "maps", &mut config.maps, &prefs::MAP_LABELS);
     }
 
-    /// One toggle per optional enhancement, grouped under a header
-    /// (`docs/notes/enhancements.md`). The settings page saves `config.cfg`
-    /// whenever a toggle changes, so these keys go to the file the game reads.
-    fn enhancements_tab(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Optional enhancements");
-        ui.label(
-            RichText::new(
-                "Each improvement is off unless switched on. They are saved as \
-                 enhancement.<name>=on|off in config.cfg and never in a commander save, \
-                 so a toggle can be changed between games without affecting one.",
-            )
-            .color(DIM)
-            .italics(),
-        );
-        for group in ENHANCEMENT_GROUPS {
-            section(ui, group.heading);
-            for item in group.items {
-                let value = self
-                    .config
-                    .enhancements
-                    .slot(item.slot)
-                    .expect("one toggle per listed enhancement");
-                noted_option_row(ui, item.title, item.about, item.note, |ui| {
-                    toggle(ui, value);
-                });
-            }
-        }
-    }
-
     /// Where the videos are, with a way to pick another folder and to go back
     /// to the game folder's own `DATA` folder.
     fn videos_section(&mut self, ui: &mut egui::Ui) {
@@ -981,94 +968,374 @@ impl App {
     }
 }
 
+// --- Enhancements --------------------------------------------------------
+
+impl App {
+    /// The Enhancements page: every optional enhancement
+    /// (`docs/notes/enhancements.md`) as a card, by category, with a search.
+    /// Like Settings it saves `config.cfg` whenever something changes, so the
+    /// keys go to the file the game reads.
+    fn enhancements(&mut self, ui: &mut egui::Ui, panel: Rect) {
+        draw::rounded_panel(
+            ui.painter(),
+            panel,
+            16.0,
+            Color32::from_rgba_unmultiplied(7, 18, 15, 236),
+            Stroke::new(1.5_f32, Color32::from_rgb(215, 222, 210)),
+        );
+        let inner = panel.shrink2(vec2(30.0, 22.0));
+        let running = self.child.is_some();
+        let before = self.config.clone();
+        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            let total = settings::Enhancements::KEYS.len();
+            let on = (0..total).filter(|slot| self.enhancement_on(*slot)).count();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Enhancements")
+                        .font(draw::font(30.0, draw::BOLD))
+                        .color(CREAM),
+                );
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new(format!("{on} of {total} on"))
+                        .font(draw::font(18.0, draw::BOLD))
+                        .color(if on > 0 { VERIFIED } else { DIM }),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!running && on > 0, egui::Button::new("Turn all off"))
+                        .on_hover_text("Every enhancement off: the original game.")
+                        .clicked()
+                    {
+                        self.config.enhancements = Config::default().enhancements;
+                    }
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.enhancement_search)
+                            .hint_text("Search enhancements")
+                            .desired_width(250.0),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(if running {
+                    "The game is running: it saves its own options when it closes."
+                } else {
+                    "Optional changes to the original game, all off unless switched on. \
+                     Saved in saves/config.cfg, never in a commander save."
+                })
+                .italics()
+                .color(if running { WARNING } else { DIM }),
+            );
+            ui.add_space(10.0);
+            let height = ui.available_height();
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(220.0, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| self.enhancement_categories(ui),
+                );
+                ui.add_space(18.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("enhancement_cards")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add_enabled_ui(!running, |ui| self.enhancement_cards(ui));
+                            });
+                    },
+                );
+            });
+        });
+        if self.config != before {
+            self.save_config();
+        }
+    }
+
+    fn enhancement_on(&mut self, slot: usize) -> bool {
+        self.config.enhancements.slot(slot).is_some_and(|on| *on)
+    }
+
+    /// The category column: every group with its on/total badge, "All" first.
+    fn enhancement_categories(&mut self, ui: &mut egui::Ui) {
+        let total = settings::Enhancements::KEYS.len();
+        let on = (0..total).filter(|slot| self.enhancement_on(*slot)).count();
+        let searching = !self.enhancement_search.trim().is_empty();
+        if category_row(
+            ui,
+            "All",
+            on,
+            total,
+            self.enhancement_group.is_none() && !searching,
+        ) {
+            self.enhancement_group = None;
+            self.enhancement_search.clear();
+        }
+        ui.add_space(6.0);
+        for (index, group) in ENHANCEMENT_GROUPS.iter().enumerate() {
+            let on = group
+                .items
+                .iter()
+                .filter(|item| self.enhancement_on(item.slot))
+                .count();
+            let selected = self.enhancement_group == Some(index) && !searching;
+            if category_row(ui, group.heading, on, group.items.len(), selected) {
+                self.enhancement_group = Some(index);
+                self.enhancement_search.clear();
+            }
+        }
+    }
+
+    /// The cards of the chosen category, or of every group matching the search.
+    fn enhancement_cards(&mut self, ui: &mut egui::Ui) {
+        let query = self.enhancement_search.trim().to_lowercase();
+        let searching = !query.is_empty();
+        let mut shown = 0;
+        for (index, group) in ENHANCEMENT_GROUPS.iter().enumerate() {
+            if !searching && self.enhancement_group.is_some_and(|chosen| chosen != index) {
+                continue;
+            }
+            let items: Vec<&Enhancement> = group
+                .items
+                .iter()
+                .filter(|item| !searching || item.matches(&query))
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            shown += items.len();
+            self.group_header(ui, group, !searching);
+            for item in items {
+                let needs = item.needs.map(|slot| (slot, self.enhancement_on(slot)));
+                let value = self
+                    .config
+                    .enhancements
+                    .slot(item.slot)
+                    .expect("one toggle per listed enhancement");
+                enhancement_card(ui, item, value, needs);
+            }
+            if group.living_settings {
+                self.living_settings_card(ui);
+            }
+            ui.add_space(6.0);
+        }
+        if shown == 0 {
+            ui.add_space(20.0);
+            ui.label(
+                RichText::new(format!(
+                    "No enhancement matches \"{}\".",
+                    self.enhancement_search.trim()
+                ))
+                .color(DIM)
+                .italics(),
+            );
+        }
+    }
+
+    /// A group's title and blurb, with All on / All off for the whole group.
+    fn group_header(&mut self, ui: &mut egui::Ui, group: &EnhancementGroup, buttons: bool) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(group.heading.to_uppercase())
+                    .font(draw::font(17.0, draw::BOLD))
+                    .color(CYAN)
+                    .extra_letter_spacing(1.5),
+            );
+            ui.add_space(10.0);
+            ui.label(RichText::new(group.blurb).color(DIM).italics());
+            if buttons {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut set = None;
+                    if ui.small_button("All off").clicked() {
+                        set = Some(false);
+                    }
+                    if ui.small_button("All on").clicked() {
+                        set = Some(true);
+                    }
+                    if let Some(on) = set {
+                        for item in group.items {
+                            if let Some(value) = self.config.enhancements.slot(item.slot) {
+                                *value = on;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 169, 230, 90));
+        ui.add_space(8.0);
+    }
+
+    /// The Living galaxy's two numbers (`living.density`, `living.max_ships`).
+    fn living_settings_card(&mut self, ui: &mut egui::Ui) {
+        let living = self.enhancement_on(LIVING_GALAXY_SLOT);
+        let config = &mut self.config;
+        card(ui, false, |ui| {
+            ui.label(
+                RichText::new("Living galaxy traffic")
+                    .font(draw::font(19.0, draw::BOLD))
+                    .color(CREAM),
+            );
+            ui.label(
+                RichText::new(
+                    "How many living ships each system holds, and the most of them flying \
+                     near you at once.",
+                )
+                .color(DIM)
+                .italics(),
+            );
+            if !living {
+                needs_line(ui, "Living galaxy");
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Traffic density").color(CREAM));
+                ui.add_space(12.0);
+                for (value, label) in [(0u8, "Quiet"), (1, "Normal"), (2, "Busy")] {
+                    if ui
+                        .add(pill(label, config.living_density == value))
+                        .clicked()
+                    {
+                        config.living_density = value;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Most living ships at once").color(CREAM));
+                ui.add_space(12.0);
+                ui.add(egui::Slider::new(&mut config.living_max_ships, 4..=100));
+            });
+        });
+    }
+}
+
 /// What the control keys are, as the Settings row says it for each preset.
 const CLASSIC_CONTROLS: &str = "The original's keys. Hold the right mouse button and drag to steer; \
 Enter and right Shift raise and lower the speed; A and Z pitch, comma and full stop yaw, [ and ] roll.";
 const MODERN_CONTROLS: &str = "W and S raise and lower the speed, the arrow keys pitch and yaw, \
 Q and E roll. The mouse does not steer.";
 
-/// One Enhancement toggle row: `slot` is its position in
+/// One enhancement card: `slot` is its position in
 /// `ffe_rs::settings::Enhancements::KEYS`, with the title and description the
 /// launcher shows.
 struct Enhancement {
     slot: usize,
     title: &'static str,
     about: &'static str,
-    /// A line shown in bold under the description.
+    /// A tip shown under the description.
     note: Option<&'static str>,
+    /// The slot of an enhancement this one has no effect without.
+    needs: Option<usize>,
 }
 
-/// A titled group of related enhancements, in display order; the headers follow
+impl Enhancement {
+    /// Whether the lower-case search `query` is in the title, description or note.
+    fn matches(&self, query: &str) -> bool {
+        [Some(self.title), Some(self.about), self.note]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(query))
+    }
+}
+
+/// A category of related enhancements, in display order; the headers follow
 /// `docs/notes/enhancements.md`.
 struct EnhancementGroup {
     heading: &'static str,
+    /// One line under the heading.
+    blurb: &'static str,
     items: &'static [Enhancement],
+    /// The group ends with the Living galaxy's density and ship-cap card.
+    living_settings: bool,
 }
+
+/// `Living galaxy`'s slot, which its companions and the traffic card need.
+const LIVING_GALAXY_SLOT: usize = 19;
 
 const ENHANCEMENT_GROUPS: [EnhancementGroup; 7] = [
     EnhancementGroup {
-        heading: "Combat enhancements",
+        heading: "Combat",
+        blurb: "Weapons, missiles and targeting.",
+        living_settings: false,
         items: &[
             Enhancement {
-                slot: 0,
-                title: "Turrets turn while time is paused",
-                about: "Turrets keep tracking their target while time is paused.",
+                slot: 9,
+                title: "Combat Targeting Computer",
+                about: "A dashboard button lists the ships around you, coloured by threat; \
+                        click one to target it. The selected ship's readout shows its \
+                        registration and commander.",
                 note: None,
-            },
-            Enhancement {
-                slot: 1,
-                title: "Missiles ignore their launcher on launch",
-                about: "A missile's collision ray ignores the ship that fired it, so it never \
-                        hits its own launcher as it leaves.",
-                note: None,
-            },
-            Enhancement {
-                slot: 5,
-                title: "Missiles use swept collision",
-                about: "A missile's collision is tested along its whole path for the frame, so \
-                        a fast missile cannot step past a thin target between two checks.",
-                note: None,
-            },
-            Enhancement {
-                slot: 7,
-                title: "ECM can disable NN500 missiles",
-                about: "The ECM can stop NN500-series missiles as well as the standard models.",
-                note: None,
-            },
-            Enhancement {
-                slot: 12,
-                title: "Fixed laser sight (first-person)",
-                about: "First-person views (front, rear and turrets) draw the laser as a \
-                        clean line from the bottom of the view to the reticle, like the \
-                        default Saker, instead of the beam from the gun mount. Third-person \
-                        is unchanged.",
-                note: None,
+                needs: None,
             },
             Enhancement {
                 slot: 8,
                 title: "NPC relative speed",
-                about: "The selected NPC's hull and shield display also shows its speed relative \
-                        to the player.",
+                about: "The selected ship's hull and shield readout also shows its speed \
+                        relative to yours.",
                 note: None,
-            },
-            Enhancement {
-                slot: 9,
-                title: "Combat Targeting Computer",
-                about: "Adds new dashboard button for seeing local ships and auto targeting \
-                        them.",
-                note: None,
+                needs: None,
             },
             Enhancement {
                 slot: 10,
                 title: "Edge target indicator",
-                about: "An arrow or bar shows the direction to the selected target when it is \
-                        out of view.",
+                about: "An arrow at the edge of the view points to the selected target when \
+                        it is off screen.",
                 note: None,
+                needs: None,
+            },
+            Enhancement {
+                slot: 12,
+                title: "Fixed laser sight",
+                about: "In first-person views (front, rear and turrets) the laser is drawn as \
+                        a clean line from the bottom of the view to the reticle instead of from \
+                        the gun mount. External views are unchanged.",
+                note: None,
+                needs: None,
+            },
+            Enhancement {
+                slot: 0,
+                title: "Turrets turn while paused",
+                about: "Turrets keep tracking their target while time is paused.",
+                note: None,
+                needs: None,
+            },
+            Enhancement {
+                slot: 1,
+                title: "Missiles ignore their launcher",
+                about: "A missile's collision test ignores the ship that fired it, so it never \
+                        hits its own launcher as it leaves.",
+                note: None,
+                needs: None,
+            },
+            Enhancement {
+                slot: 5,
+                title: "Missiles use swept collision",
+                about: "A missile is tested along its whole path each frame, so a fast missile \
+                        cannot step past a thin target between two checks.",
+                note: None,
+                needs: None,
+            },
+            Enhancement {
+                slot: 7,
+                title: "ECM stops NN500 missiles",
+                about: "The ECM can disable NN500-series missiles as well as the standard ones.",
+                note: None,
+                needs: None,
             },
         ],
     },
     EnhancementGroup {
         heading: "Flight",
+        blurb: "What the cockpit shows while you fly.",
+        living_settings: false,
         items: &[Enhancement {
             slot: 14,
             title: "Velocity markers",
@@ -1076,100 +1343,313 @@ const ENHANCEMENT_GROUPS: [EnhancementGroup; 7] = [
                     view, not just the front, and an amber ring and cross marks the opposite \
                     direction: point the nose at it to brake.",
             note: None,
+            needs: None,
         }],
     },
     EnhancementGroup {
         heading: "Autopilot",
+        blurb: "How the autopilot plans, brakes and avoids collisions.",
+        living_settings: false,
         items: &[
             Enhancement {
                 slot: 2,
-                title: "Autopilot offsets its waypoint",
-                about: "Before each leg the autopilot tests the path against nearby bodies and \
-                        adds an offset waypoint when the direct path would hit one.",
+                title: "Route around planets",
+                about: "Before each leg the autopilot checks the path against nearby bodies and \
+                        adds a waypoint when the direct line would hit one, such as a trip \
+                        between two ports on the same planet.",
                 note: None,
+                needs: None,
             },
             Enhancement {
                 slot: 3,
-                title: "Autopilot braking uses retro thrust and gravity",
-                about: "The braking point is calculated from the weaker retro thrust minus the \
-                        local gravity, independently of the time step, so approaches do not \
-                        crash.",
+                title: "Brake with retro thrust and gravity",
+                about: "The braking point is worked out from the ship's weaker retro thrust and \
+                        the local gravity, whatever the time acceleration, so approaches do not \
+                        overshoot into the ground.",
                 note: None,
+                needs: None,
             },
             Enhancement {
                 slot: 4,
-                title: "Autopilot avoids every nearby body",
-                about: "The autopilot tests collisions against every body in range, not just the \
-                        current reference body.",
+                title: "Collision test against every body",
+                about: "Collisions are tested against every body in range, not just the one the \
+                        ship is flying relative to. A starport's own pads always come first.",
                 note: None,
+                needs: None,
             },
         ],
     },
     EnhancementGroup {
         heading: "Missions",
+        blurb: "Contract fixes and tracking.",
+        living_settings: false,
         items: &[
-            Enhancement {
-                slot: 6,
-                title: "Mission fixes",
-                about: "Mission corrections from the known-issues list: assassination kill \
-                        credit, hitch-hiker completion, early medals, the hidden Alioth deadline, \
-                        blocked docking bays, and mission dialogues under accelerated time.",
-                note: None,
-            },
             Enhancement {
                 slot: 15,
                 title: "Mission tracker",
                 about: "Your most urgent contract stays at the top of the flight view: where to \
                         go, how many jumps and how long is left. Every contract's destination is \
-                        marked on the enhanced galaxy map; click it to plot a course.",
+                        marked on the galaxy map; click it to plot a course.",
                 note: Some("The map markers need the Enhanced galaxy map."),
+                needs: None,
+            },
+            Enhancement {
+                slot: 6,
+                title: "Mission fixes",
+                about: "Corrections from the known-issues list: assassination kill credit, \
+                        hitch-hiker completion, early medals, the hidden Alioth deadline, \
+                        blocked docking bays, and mission dialogues under accelerated time.",
+                note: None,
+                needs: None,
             },
         ],
     },
     EnhancementGroup {
-        heading: "Galaxy map",
-        items: &[Enhancement {
-            slot: 11,
-            title: "Enhanced galaxy map",
-            about: "Replaces the legacy galaxy map with a modern drop-in, clearer and easier to \
-                    navigate, with multi-jump route planning, system information, and markers \
-                    for the distance to Sol and your current location.",
-            note: Some("Recommended to use alongside Elite Dangerous Hyperspace."),
-        }],
-    },
-    EnhancementGroup {
-        heading: "Hyperspace",
-        items: &[Enhancement {
-            slot: 13,
-            title: "Elite Dangerous Hyperspace",
-            about: "A modern hyperspace using streaking stars and new sounds, inspired by \
-                    Elite Dangerous.",
-            note: None,
-        }],
+        heading: "Navigation",
+        blurb: "The galaxy map and hyperspace.",
+        living_settings: false,
+        items: &[
+            Enhancement {
+                slot: 11,
+                title: "Enhanced galaxy map",
+                about: "A clearer, modern galaxy map with multi-jump route planning, system \
+                        information, and markers for Sol and your current location.",
+                note: Some("Best with Elite Dangerous hyperspace."),
+                needs: None,
+            },
+            Enhancement {
+                slot: 13,
+                title: "Elite Dangerous hyperspace",
+                about: "Hyperspace with streaking stars, a countdown and new sounds, inspired by \
+                        Elite Dangerous.",
+                note: None,
+                needs: None,
+            },
+        ],
     },
     EnhancementGroup {
         heading: "Stations",
+        blurb: "Markets, saving and crew.",
+        living_settings: false,
         items: &[
             Enhancement {
                 slot: 17,
                 title: "Market price guide",
-                about: "The market marks each price against the galactic average: a green down \
+                about: "Each market price is marked against the galactic average: a green down \
                         arrow when it is cheap here, an orange up arrow when it is dear, a dash \
-                        when it is within 10%. The selected commodity's average and difference \
-                        show at the lower left.",
+                        when it is within 10%. The selected commodity's average shows at the \
+                        lower left.",
                 note: None,
+                needs: None,
             },
             Enhancement {
                 slot: 16,
                 title: "Autosave on docking",
-                about: "Saves the game automatically to its own Autosave slot every time you \
-                        dock at a station or land at a starport. Your own saves are never \
-                        touched.",
+                about: "Saves to its own Autosave slot every time you dock at a station or land \
+                        at a starport. Your own saves are never touched.",
                 note: None,
+                needs: None,
+            },
+            Enhancement {
+                slot: 18,
+                title: "No crew requirement",
+                about: "Larger ships can launch without their full crew. In the original you \
+                        must hire exactly the crew the ship needs from the bulletin board before \
+                        you may launch.",
+                note: None,
+                needs: None,
+            },
+        ],
+    },
+    EnhancementGroup {
+        heading: "Living galaxy",
+        blurb: "Named ships with their own journeys, fights and radio.",
+        living_settings: true,
+        items: &[
+            Enhancement {
+                slot: LIVING_GALAXY_SLOT,
+                title: "Living galaxy",
+                about: "Ships become people with names, jobs and journeys. Traders fly real \
+                        routes between systems and move on whether or not you are there; \
+                        liners, freighter convoys, miners, patrols and smugglers have their own \
+                        business. Added on top of the original's traffic, never replacing it, \
+                        and never touching mission ships.",
+                note: Some("Uses its own random numbers: the original's traffic is unchanged."),
+                needs: None,
+            },
+            Enhancement {
+                slot: 20,
+                title: "Persistent NPCs",
+                about: "Saves remember every ship's identity and journey in a .galaxy.json file \
+                        beside the save, so a trader you met is found again where its journey \
+                        took it. Off, the galaxy starts afresh each session.",
+                note: None,
+                needs: Some(LIVING_GALAXY_SLOT),
+            },
+            Enhancement {
+                slot: 21,
+                title: "NPC conflict",
+                about: "Pirates attack traders, police answer distress calls and call for help \
+                        when outnumbered, bounty hunters chase wanted ships and navies clash at \
+                        borders. Ships value their lives: they dump cargo, flee, eject and \
+                        remember who helped or hurt them.",
+                note: None,
+                needs: Some(LIVING_GALAXY_SLOT),
+            },
+            Enhancement {
+                slot: 22,
+                title: "Radio chatter",
+                about: "Radio messages in the message area: clearance requests, maydays, police \
+                        warnings, pirate demands, thanks. Every message comes from something \
+                        that actually happened, and chatter is rate limited.",
+                note: None,
+                needs: Some(LIVING_GALAXY_SLOT),
             },
         ],
     },
 ];
+
+/// The title of the enhancement in `slot`, for "needs" lines.
+fn enhancement_title(slot: usize) -> &'static str {
+    ENHANCEMENT_GROUPS
+        .iter()
+        .flat_map(|group| group.items)
+        .find(|item| item.slot == slot)
+        .map_or("another enhancement", |item| item.title)
+}
+
+/// One row of the Enhancements page's category column: its name and an
+/// on/total badge. `true` when clicked.
+fn category_row(ui: &mut egui::Ui, label: &str, on: usize, of: usize, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let painter = ui.painter().clone();
+    if selected {
+        draw::chamfer_gradient(
+            &painter,
+            rect,
+            ITEM_RADIUS,
+            &[
+                (0.0, Color32::from_rgb(150, 164, 20)),
+                (0.5, Color32::from_rgb(98, 112, 6)),
+                (1.0, Color32::from_rgb(44, 54, 2)),
+            ],
+        );
+        painter.rect_stroke(
+            rect,
+            ITEM_RADIUS,
+            Stroke::new(1.2_f32, CREAM),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(
+            rect,
+            ITEM_RADIUS,
+            Color32::from_rgba_unmultiplied(120, 130, 30, 55),
+        );
+    }
+    painter.text(
+        pos2(rect.left() + 16.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        draw::font(19.0, if selected { draw::BOLD } else { draw::REGULAR }),
+        CREAM,
+    );
+    let badge =
+        Rect::from_center_size(pos2(rect.right() - 32.0, rect.center().y), vec2(46.0, 24.0));
+    painter.rect_filled(
+        badge,
+        12.0,
+        if on > 0 {
+            Color32::from_rgba_unmultiplied(141, 255, 0, 38)
+        } else {
+            Color32::from_rgba_unmultiplied(215, 222, 210, 22)
+        },
+    );
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        format!("{on}/{of}"),
+        draw::font(15.0, draw::BOLD),
+        if on > 0 { VERIFIED } else { DIM },
+    );
+    ui.add_space(4.0);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// A rounded card on the Enhancements page, lit (olive) when `lit`.
+fn card<R>(ui: &mut egui::Ui, lit: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let inner = egui::Frame::new()
+        .fill(if lit {
+            Color32::from_rgba_unmultiplied(62, 74, 8, 120)
+        } else {
+            Color32::from_rgba_unmultiplied(14, 28, 22, 215)
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if lit {
+                Color32::from_rgba_unmultiplied(200, 214, 120, 160)
+            } else {
+                Color32::from_rgba_unmultiplied(215, 222, 210, 45)
+            },
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(18, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    ui.add_space(8.0);
+    inner
+}
+
+/// "Needs X": the line a card shows while the enhancement it depends on is off.
+fn needs_line(ui: &mut egui::Ui, title: &str) {
+    ui.label(
+        RichText::new(format!("Needs {title}: no effect until it is on."))
+            .font(draw::font(15.0, draw::BOLD))
+            .color(WARNING),
+    );
+}
+
+/// One enhancement's card: its title, description, tip and dependency, with
+/// the switch on the right. `needs` is the depended-on slot and whether it is on.
+fn enhancement_card(
+    ui: &mut egui::Ui,
+    item: &Enhancement,
+    value: &mut bool,
+    needs: Option<(usize, bool)>,
+) {
+    let lit = *value;
+    card(ui, lit, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 80.0).max(200.0));
+                ui.label(
+                    RichText::new(item.title)
+                        .font(draw::font(20.0, draw::BOLD))
+                        .color(CREAM),
+                );
+                ui.label(RichText::new(item.about).color(DIM));
+                if let Some(note) = item.note {
+                    ui.label(
+                        RichText::new(note)
+                            .font(draw::font(15.0, draw::ITALIC))
+                            .color(CYAN),
+                    );
+                }
+                if let Some((slot, false)) = needs {
+                    needs_line(ui, enhancement_title(slot));
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                toggle(ui, value);
+            });
+        });
+    });
+}
 
 /// Every video filter the game offers, with what each does.
 const FILTERS: [(Filter, &str, &str); 4] = [

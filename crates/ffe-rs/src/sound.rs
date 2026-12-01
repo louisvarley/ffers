@@ -333,12 +333,24 @@ impl GameAudio {
         flags.music_in_battles = prefs.sound[7];
         flags.icon_beeps = prefs.sound[8];
         flags.continuous_music = prefs.sound[9];
+        // F215: the music list's choices; turning off the song that is playing
+        // stops it.
+        for (index, on) in prefs.songs.iter().enumerate() {
+            flags.set_song_enabled(index, *on);
+        }
+        let stopped = self
+            .audio
+            .current_song()
+            .is_some_and(|song| previous.song_enabled(song) && !flags.song_enabled(song));
 
         let mut settings = self.audio.settings();
         settings.effects_on = prefs.sound[0];
         settings.music_on = prefs.sound[1];
         self.audio.set_sound_flags(flags);
         self.audio.set_settings(settings.clamped());
+        if stopped {
+            self.audio.stop_song();
+        }
 
         // F216's action 0x8a: turning continuous music on chooses a song.
         if !previous.continuous_music && flags.continuous_music {

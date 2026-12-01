@@ -16,7 +16,7 @@
 window.FFE_BURNDOWN = {
   project: "ffe-rs",
   unit: "work items",
-  updated: "2026-11-23",
+  updated: "2026-11-26",
   milestones: [
     {
       id: "parity-audit",
@@ -369,7 +369,53 @@ window.FFE_BURNDOWN = {
         { id: "enhancement-16", title: "Velocity markers (F1112's marker in every first-person view, retrograde marker)", status: "done" },
         { id: "enhancement-17", title: "Mission tracker (most urgent contract on the flight view, destinations on the enhanced map)", status: "done" },
         { id: "enhancement-18", title: "Autosave on docking and starport landing (own slot)", status: "done" },
-        { id: "enhancement-19", title: "Market price guide (arrows against the galactic average)", status: "done" }
+        { id: "enhancement-19", title: "Market price guide (arrows against the galactic average)", status: "done" },
+        { id: "enhancement-20", title: "No crew requirement (launch with any crew count)", status: "done" },
+        { id: "enhancement-21a", title: "Living galaxy: persistent identities, roster and director with its own stream", status: "done" },
+        { id: "enhancement-21b", title: "Living galaxy: cross-system journeys and the off-screen event queue (trade, scooping, piracy, arrests, bounties)", status: "done" },
+        { id: "enhancement-21c", title: "Living galaxy: linked ships in the player's system (docked, arrivals, patrols, convoys) and the .galaxy.json sidecar", status: "done" },
+        { id: "enhancement-21d", title: "Living galaxy: NPC conflict, morale, distress, police escalation, hunters, navies, smugglers, abandonment", status: "done" },
+        { id: "enhancement-21e", title: "Living galaxy: event-driven radio, pirate demands, inspections, surrender, reputation, debug inspector", status: "done" }
+      ]
+    },
+    {
+      id: "gap-audit",
+      title: "Original feature gaps - 2026-11-26 audit",
+      status: "planned",
+      tasks: [
+        { id: "gap-01", title: "In-flight comms menu F343 (F4/phone icon): clearance, messages to ships, broadcasts, remote fine, last sender, stockmarket listing (F364-F380)", status: "done", version: "f343-2026-11-27" },
+        { id: "gap-02", title: "Crew: bulletin-board interview and hiring (F471-F482), roster and dismissal (F313), weekly wages and debt (F296), launch crew check (F381/F1056)", status: "done", version: "crew-2026-11-26" },
+        { id: "gap-03", title: "Ship registrations: F703's +0x124 for every NPC (DATA_006267 kinds), contract targets match their briefing, the player's own (F996/F441)", status: "done", version: "f703-2026-11-26" },
+        { id: "gap-04", title: "Police desk: pay later, 'I didn't do it', 'didn't realise' and the $10/$50/$250 bribes (F545-F551)", status: "done", version: "board-2026-11-27" },
+        { id: "gap-05", title: "Missing-person and reward adverts and their answers (F483, F485-F489)", status: "done", version: "board-2026-11-27" },
+        { id: "gap-06", title: "Commodity-wanted advert and its 'Sell 1 tonne' trade (F518/F519)", status: "done", version: "board-2026-11-27" },
+        { id: "gap-07", title: "Donation adverts and their reputation (F457/F458)", status: "done", version: "board-2026-11-27" },
+        { id: "gap-08", title: "Black-market advert always opens F537 with the 0x80 mask (F454)", status: "done", version: "board-2026-11-27" },
+        { id: "gap-09", title: "Board generators that never post: recent-systems wanted (F636), missing persons (F637), special offers (F641) and their goods trade", status: "done", version: "board-2026-11-27" },
+        { id: "gap-10", title: "Abandon a contract (F485's page, -8 reputation)", status: "done", version: "board-2026-11-27" },
+        { id: "gap-11", title: "Police officer's name in the desk greeting", status: "done", version: "board-2026-11-27" },
+        { id: "gap-12", title: "Permit and advance negotiation pages (F524-F532) and F542's fine page", status: "done", version: "board-2026-11-27" },
+        { id: "gap-13", title: "Energy Bomb for the player (b) and NPCs (F937)", status: "done" },
+        { id: "gap-14", title: "Hyperspace Cloud Analyser: cloud destination, arrival time and mass (F1099, '/' key, cloud targeting)", status: "done" },
+        { id: "gap-15", title: "Radar Mapper: F1099's full readout gated on it and F942's bounty only with it fitted (0x8635)", status: "done" },
+        { id: "gap-16", title: "Cargo Bay Life Support: live cargo dies without it (F1034)", status: "done" },
+        { id: "gap-17", title: "Missile pylon selection (F1056 0x10-0x19, F1096) and the F5 page's ECM/bomb/analyser/camera/chaff/pylon clicks", status: "done" },
+        { id: "gap-18", title: "NPC hyperspace arrivals mid-system (F740)", status: "done" },
+        { id: "gap-19", title: "F942's destruction messages and NPC escape pods", status: "done" },
+        { id: "gap-20", title: "Background Thargoid traffic (F690's limit)", status: "done" },
+        { id: "gap-21", title: "Pirates' system-wide F702 orbit", status: "done" },
+        { id: "gap-22", title: "Ground traffic at surface bases (F1035/F1036): F1015-F1017 are empty; F1036 is the asteroid spawner", status: "done" },
+        { id: "gap-23", title: "Stations' orbital velocity (F595)", status: "done" },
+        { id: "gap-24", title: "Legal-status badge in the flight HUD (not in the original)", status: "done" },
+        { id: "gap-25", title: "Military medals (F307)", status: "done" },
+        { id: "gap-26", title: "Vaccine collection mission", status: "done" },
+        { id: "gap-27", title: "F300/F304/F305's stand-in pages; the removal contract's F467 list and starport choice", status: "done" },
+        { id: "gap-28", title: "Escape-menu options drawn grey (shape detail, map options, Elite control method, targeting tunnels, filename extensions, video, music list)", status: "done" },
+        { id: "gap-29", title: "Rename the commander (always 'Jameson')", status: "done" },
+        { id: "gap-30", title: "Galaxy map: F908's jump scene, hover-pick and string templates", status: "done" },
+        { id: "gap-31", title: "Atmospheric wind cue", status: "done" },
+        { id: "gap-32", title: "Play an imported DOS save (legacy_import has no game caller)", status: "done" },
+        { id: "gap-33", title: "Correct the docs the audit found stale (legal, EXP-006/007/014/015, equipment, sound cues, cockpit, player, rank-and-fines, CONTROLS)", status: "done" }
       ]
     }
   ],
@@ -1800,6 +1846,46 @@ window.FFE_BURNDOWN = {
       date: "2026-11-26",
       remaining: 0,
       note: "Owner requests: added enhancements 16-19, done on arrival: velocity markers in every first-person view with a retrograde marker (EXP-057), the mission tracker (EXP-058), autosave on docking (EXP-059) and the market price guide (EXP-060). Owner report of too few pirate attacks: F597's accelerated placement is now ported for hunting ships and their escorts, so pirates reach a player travelling at accelerated time (parity-11 narrowed to the player's own autopilot branch). Total 249; done 249, remaining 0."
+    },
+    {
+      date: "2026-11-26",
+      remaining: 31,
+      note: "Owner asked for an audit of original features missing from the port. The 0x98xx station/comms rows, F1056's flight actions, every equipment item and every recorded gap were checked: 37 of 108 clickable rows are missing and 3 partial, plus equipment and world gaps. A new milestone, gap-audit, records 33 items (the burndown no longer reports 0 open). Done on arrival: gap-02 crew (F471-F482 interview, F313 roster and dismissal, F296's weekly wages and debt, F381/F1056's launch check) and gap-03 registrations (F703 for every NPC, briefed contract targets, the player's F996/F441). Added enhancement-20, no crew requirement (EXP-062). Also the pirate audit: F750/F751's escort hand-off, F729's formation lock, F695's offsets, F753 on F750's step, F785 and F789 damage responses, F724-only firing, F782's leader loss. Total 283; done 252, remaining 31."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 30,
+      note: "gap-01 done: F343's in-flight comms list (F4 or the phone icon away from a dock or pad, F340's layout 9 over the view). Broadcast (F367's two calls for help, sample only), messages to the combat target (F368: a ship answers by type and state through F372, F375 names its destination, F377's 'Surrender or die' turns an idle trader on the player; to a station it is F237's offence 0xa, and the $1 stockmarket listing F378), docking/landing clearance from each station in range (F364/F365), the remote fine (F366) and the last sender as target (F380). Total 283; done 253, remaining 30."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 21,
+      note: "Station and bulletin board gaps done (gap-04..gap-12): F552's police desk conversation with pay, pay later, denial (+$250), ignorance and F551's three bribes (F921 of the station's seed; $2000 and attempted bribery on refusal; the sergeant's F791 name, gap-11); F483's missing-person inquiry (F485's passenger hand-over at -8, which is the 'abandon' gap-10 recorded; F486's sightings from the last three systems with F638's remembered seeds; F487/F489) with F648's per-entry shift of DATA_009006..9 and the recent-systems words; F457/F458 donations and reputation; F518/F519's one-tonne sale; F454 always opening F537's 0x80 mask; F637 in the per-station fallback (F636/F641 already ran on the shared-pair boards); F542 opening the desk after the sting. F524-F532's negotiation was already ported (the record was stale). Total 283; done 262, remaining 21."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 16,
+      note: "Equipment gaps done (gap-13..gap-17): F937's Energy Bomb for the player (B in Classic, Ctrl+B in any scheme; 0x105 to every ship within F936's distance class, the bit cleared) and for NPCs (F941 with no missile chosen); F1099's Hyperspace Cloud Analyser lines toggled by '/'; the Radar Mapper gating F1099's full readout and F942's bounty (paid x10 with 0x8635); F1034's live cargo spoiling without the Cargo Bay Life Support; DATA_007258's F5 page areas (E.C.M., bomb, analyser, camera/mining, target, chaff and the ten pylons, F1056 0x10-0x19 picking the pylon F1096 launches). Total 283; done 267, remaining 16."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 9,
+      note: "NPC and world gaps done (gap-18..gap-24): F678/F680/F683 carry a departing ship's cloud bound for the player's destination and bring the ship out there (F684 near / F685 far through F702, F700's station, F740's exit at its own arrival time); F942's 0x98cf rating notice now also follows Energy Bomb kills (F942 makes no NPC escape capsule: its pods are F926's canisters, already ported); F690's Thargoid limit read from the scripts' global 22; F694-F696's F702 orbit (0x5000:0x33) for pirate leaders from the shared pair, with F1507's velocity; F1035's ground branch (F1015-F1017) is empty in the source, and F1036's asteroid spawner is ported (DATA_007268 models, F907's DATA_009103 limit, F711's tumble, F765's cull at class 0x10); F595's orbital-station velocity (the look-ahead shifted by ten) for the frame switches; the flight HUD has no legal badge in the source. Total 283; done 274, remaining 9."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 6,
+      note: "Mission gaps done (gap-25..gap-27): F303's military completion now gives F304/F305's two points to the Federal or Imperial word (F509's 0x4000 bit, now set for an Imperial military) and F307's medal by tier (DATA_005115/DATA_005116), with F306's rank page only when the rank changes (the port added 500 points and always showed a rank page); F247's Vaccine branch loads up to 5 t of Hypermycoid Vaccine when a breached bunker (model 0x69) is in the system; F300's removal/military pass replaces the 0x9c29 stand-in: assassinations and strikes settle in the issuing system with 0x9c2a/0x9c2d/0x9c2e/0x9c2c/0x9c29, F1125's photograph class, the Elite score for civilian kills and DATA_005119/DATA_005120's points and medals (failures through F305, as the source); F467 keeps F466's starport and F469's departure day, and the target leaves that starport on that day in F470's ship. Total 283; done 277, remaining 6."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 0,
+      note: "UI, audio, save and doc gaps done (gap-28..gap-33): the Escape menu applies shape detail (F228), the Elite control method (F1038's mouse roll), both targeting-tunnel switches, Video (the clip player's DATA_009027 test), the five Map Options (DATA_008949's galaxy-map bits and DATA_008982's system-map names/orbits) and the music list (F215's DATA_009038 enables), leaving only Use filename extensions grey; F213/F211's commander name box renames the commander (seven letters, the save and tombstone use it); gap-30 rechecked: F1066 draws the jump, the fuel line uses the template engine, F840 has no hover pick and its +0x299 branch is unreachable; F1014's wind (sample 0x0e) plays in an atmosphere; a DOS commander file in the save folder loads as a native game (EXP-063); the stale notes (legal, equipment, sound cues, cockpit, player, CONTROLS, EXP-006/007/014/015) are corrected. The audit milestone is complete. Total 283; done 283, remaining 0."
+    },
+    {
+      date: "2026-11-27",
+      remaining: 0,
+      note: "Living galaxy (enhancement-21, the plan's phases 3-5) added and done: five items for the identities and director, the off-screen journeys, the linked ships and sidecar save, NPC conflict and the radio with the player's part (EXP-064). Off by default. Total 288; done 288, remaining 0."
     },
   ]
 };

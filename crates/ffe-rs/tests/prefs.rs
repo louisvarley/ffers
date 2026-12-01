@@ -123,8 +123,9 @@ fn others_page_applies_stars_and_reverse_and_keeps_the_rest_inert() {
     assert!(prefs.others[3]);
     prefs.click(34, 68);
     assert!(prefs.others[4]);
-    // Space dust (index 0) now gates F1035's spawn; elite control (5) and
-    // video (9) remain inert.
+    // Space dust (index 0) gates F1035's spawn; the Elite control method (5),
+    // the tunnels (6, 7) and Video (9) apply too; only "Use filename
+    // extensions" (8) stays inert.
     assert!(prefs.others[0]);
     prefs.click(34, 28);
     assert!(!prefs.others[0]);
@@ -133,22 +134,31 @@ fn others_page_applies_stars_and_reverse_and_keeps_the_rest_inert() {
     for (y, index) in [(78, 5), (118, 9)] {
         let before = prefs.others[index];
         prefs.click(34, y);
-        assert_eq!(prefs.others[index], before);
+        assert_eq!(prefs.others[index], !before);
     }
+    let before = prefs.others[8];
+    prefs.click(34, 108);
+    assert_eq!(prefs.others[8], before);
+    assert!(!prefs.rows()[8].applied);
 }
 
 #[test]
-fn maps_stay_inert_and_the_sound_rows_apply_the_originals_switches() {
+fn the_map_and_sound_rows_apply_the_originals_switches() {
     let mut prefs = Prefs::default();
     prefs.escape();
     prefs.page = MAPS;
     for (index, label) in prefs::MAP_LABELS.iter().enumerate() {
         assert_eq!(prefs.rows()[index].label, *label);
         assert!(prefs.rows()[index].mark == prefs::Mark::Toggle(true));
-        assert!(!prefs.rows()[index].applied);
+        assert!(prefs.rows()[index].applied);
     }
+    // F216 toggles "Stalks" (DATA_008949 bit 0x20).
     prefs.click(34, 28);
-    assert_eq!(prefs.maps, [true; 5]);
+    assert_eq!(prefs.maps, [false, true, true, true, true]);
+    assert_eq!(
+        ffe_rs::galaxy_map::flags_from_options(prefs.maps),
+        ffe_rs::galaxy_map::START_FLAGS ^ ffe_rs::galaxy_map::STALKS
+    );
     prefs.page = SOUND;
     for (index, label) in prefs::SOUND_LABELS.iter().enumerate() {
         assert_eq!(prefs.rows()[index].label, *label);

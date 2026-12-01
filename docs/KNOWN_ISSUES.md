@@ -210,10 +210,12 @@ rolls, agent behaviour) will not match the original roll for roll. Recorded in
 `docs/DEVIATIONS.md`.
 
 
-## Station velocity is not ported (frames)
+## Station velocity: ported, but the playable does not switch frames with it
 
-`ffe_core::frames` handles rotating frames (F1677, F572, F573) but not a
-station's own velocity (F595 through F1533/F866), which returns `None`.
+`ffe_core::frames` handles rotating frames (F1677, F572, F573) and, since
+2026-11-27 (gap-23), an orbital station's own velocity (F595 through
+F1533/F866: the look-ahead of `0x82c00` tics shifted right by ten), which the
+caller supplies in `Bodies::orbital` (`Navigator::station_velocity`).
 `ffe_core::collision` now covers every path of F569/F570: the distance and frame
 switching, complex shapes (`+0x14c` negative; F576, F579-F583), terrain
 (F581/F1876), F575's soft landing and crash/bounce tail (`DATA_008699`,
@@ -234,10 +236,43 @@ stream, so a soft touch in the station region (`0x20 | 0x40`) is F1021/F1024's
 docking or no-clearance case and a hull strike is F575's crash and bounce. The
 port's old corridor test and "pushed clear" teleport are gone. The scan uses the
 station's spun rows (F866) and the ship co-rotates with the station frame
-(F572). F595's station velocity itself is not ported: the navigator carries
-the ship with the station's orbital motion instead (its frame following), and
+(F572). The playable does not switch into the station's frame through
+F604/F605 with F595's velocity: the navigator carries the ship with the
+station's orbital motion instead (its frame following), and
 the launch starts at F1088's seat but waits for the door in the lift stages
 rather than parked at the seat (PAR-10).
+
+## Frames of reference: one gap left (2026-11-28, updated 2026-12-01)
+
+Since 2026-11-28 every ship, missile, chaff and effect object rides the frame
+F606 chooses for it (`+0x56`), and the bodies are placed on every frame
+(PORT_LOG, "Every object rides its F606 frame of reference"). Of the three
+differences from the source that were open then:
+
+- **Velocity conversion on a frame change: fixed (2026-12-01).** A ship or
+  missile that F606 moves into another frame now gains the old frame's velocity
+  and loses the new one's (F604/F605), so its true motion is kept
+  (`Navigator::frame_change`, `NpcShip::convert_velocity`). Frame velocities come
+  from the bodies' own motion between placements, a ship's or the player's
+  velocity in its frame plus its frame's. Not converted, by design: an object's
+  first frame (it is spawned relative to its frame), an effect (it never changes
+  frame after that), and a ship on the simple orbit model, which rebuilds its
+  velocity from its speed each tick.
+- **The autopilot's final leg being slow: not a difference.** From F741's point
+  about 4 km out the leg takes about 140 s at 1x, and the executed original takes
+  the same: its `--flight dock` capture runs from frame 1090 to the clearance at
+  frame 7660, 6,570 frames of 1,043 tics, 138 s, and the port follows that capture
+  frame by frame (`launch_replay.rs`, "the autopilot approach follows the original
+  frame by frame", worst difference 0.2% of the leg).
+- **The player's own frame still keeps the port's rule** (`Navigator::choose_frame`:
+  the landed body, the docking station, the world whose atmosphere it is in, the
+  autopilot target on its final leg, else a station within 200 km or a world
+  within 50 radii), which docking was tuned against, rather than F606. Switching
+  it means converting the player's velocity at every change as well and
+  re-tuning the docking approach, and the player's velocity is converted by
+  nothing today, so a frame the player enters carries it by that body's motion on
+  top of its own velocity. It stays open until it can be played against the
+  original.
 
 ## Laser beams: the port drew them at the wrong scale (found 2026-11-17, corrected 2026-11-19)
 

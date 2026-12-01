@@ -583,16 +583,21 @@ fn removal(rng: &mut Random, world: &World<'_>, day: u32) -> Option<Post> {
     Some(post)
 }
 
-/// F644: a crew vacancy/wanted notice (0x9823..0x9826).
+/// F644: a crew vacancy/wanted notice (0x9823..0x9826). F644 steps F1530 and
+/// reads `DATA_008820`, the pair's second word: bits 16-17 pick the code and
+/// the whole word is the entry's last dword, the applicant's seed (F474's
+/// `+0x24`: the name, history and price of F476-F482).
 fn crew(rng: &mut Random, world: &World<'_>, day: u32) -> Post {
+    rng.advance();
+    let seed = rng.b;
     post(
-        0x9823 + rng.bounded(4) as u16,
+        0x9823 + ((seed >> 16) & 3) as u16,
         day,
         [
             Var::Int(0),
             Var::Int(0),
             Var::System(world.code),
-            Var::Seed(0),
+            Var::Seed(seed),
             Var::Int(0),
         ],
         world,
@@ -702,11 +707,40 @@ pub fn generate_one(
         Generator::Removal => return removal(rng, world, day),
         Generator::Crew => crew(rng, world, day),
         Generator::Charity => charity(rng, world, day),
-        // F636 needs the four remembered systems (`DATA_009006..9`), which the
-        // port does not keep; F637/F641 read the market's hidden special-offer
-        // table. Both are left out rather than inventing advertisements.
-        Generator::HistoryWanted | Generator::MissingPerson | Generator::Commodity => return None,
+        Generator::MissingPerson => return missing(rng, world, day),
+        // The system-entry and shared-pair boards (`bbs::attempt`) run F636 with
+        // the navigator's remembered passengers and F641 with the station's
+        // market; this per-station fallback has neither, so it posts nothing
+        // for those two slots.
+        Generator::HistoryWanted | Generator::Commodity => return None,
     })
+}
+
+/// F637 in the per-station fallback: a fresh F1530 word, a neighbouring system,
+/// the reward `(word & 3) * 40 + 80` and the wording by the word's sign, with
+/// F646's `+4` flag 1 ("has an ad on this board" answers rightly).
+fn missing(rng: &mut Random, world: &World<'_>, day: u32) -> Option<Post> {
+    rng.advance();
+    let word = rng.b;
+    let system = world.neighbour(rng, 0)?.code;
+    let code = if word & 0x8000_0000 != 0 {
+        0x981e
+    } else {
+        0x981d
+    };
+    let reward = (word & 3) * 40 + 0x50;
+    Some(post(
+        code,
+        day,
+        [
+            Var::Int(i64::from(reward)),
+            Var::Int(1),
+            Var::System(system),
+            Var::Seed(word),
+            Var::Int(0),
+        ],
+        world,
+    ))
 }
 
 /// F622's BBS generation: `population * 4 + 1` attempts, stored up to the

@@ -171,8 +171,14 @@ pub struct Flight {
     #[serde(default)]
     pub script_seed: i32,
     /// The player's name (`+0x124`) as a script set it (statements 26/47).
+    /// F996 (new game) and F441 (a purchase) also write it: the ship's F791
+    /// registration from [`Self::script_seed`].
     #[serde(default)]
     pub script_name: Option<String>,
+    /// The crew words (`+0x502c`, `+0x5030`, `+0x5034`). `None` in a save from
+    /// before crew: the requirement is then taken from the hull on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<ffe_core::crew::Crew>,
     /// The integer flight model's own words (rates, sub-unit fractions, caps,
     /// thrust, drift, the scanner and the like) as `OriginalFlight::apply` last
     /// wrote them, so a resume continues the same integer state instead of one
@@ -236,6 +242,7 @@ impl Default for Flight {
             script_actions: Vec::new(),
             script_seed: 0,
             script_name: None,
+            crew: None,
             resume: None,
         }
     }

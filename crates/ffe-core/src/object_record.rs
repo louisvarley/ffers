@@ -1620,6 +1620,9 @@ mod tests {
             updates: 0,
             thrust: [0.0; 3],
             state: State::Flying,
+            frame: 0,
+            for_timeout: 0,
+            frame_due: false,
         };
         let record = missile_record(&missile, 0x70, 0x71, 0x72);
         assert_eq!(record.object, 0x70);

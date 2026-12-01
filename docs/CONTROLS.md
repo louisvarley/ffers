@@ -89,6 +89,9 @@ right button is the steering hold. The left button remains the console pointer
 | Launch a missile at the missile target | **M** |
 | Fire the E.C.M. (standard or Naval) | **E**, **;** or **Insert** (needs the fitted system) |
 | Deploy chaff | **C** (needs the Chaff Dispenser and Chaff in the hold) |
+| Set off the Energy Bomb | **B** in Classic, **Ctrl+B** in any scheme (needs the bomb fitted; it is used up) |
+| Show or hide the Cloud Analyser's lines in the target readout | **/** (needs the Hyperspace Cloud Analyser; the readout shows on the F5 page with a Radar Mapper) |
+| F5 engines page: E.C.M., bomb, analyser lines, camera/mining, target, chaff, or launch from one missile pylon | **click** that part of the ship diagram (a pylon launches its own missile at the missile target; an empty pylon does nothing) |
 | Lock next / previous body or ship | **T** / **Shift+T** (or click a body; Shift+T also toggles the combat/missile lock) |
 | Autopilot to the locked body (docks at a station) | **K** (or the AUTOPILOT button) |
 | Stop the autopilot | **Backspace** |
@@ -108,10 +111,18 @@ right button is the steering hold. The left button remains the console pointer
 | Views: cycle / front / rear / turret / external | **F1 / F6 / F7 / F8 / F9** |
 | Aim the turret | **A**/**Z** pitch, **,**/**.** yaw, or the held right mouse button |
 | External camera: turn / zoom | **arrows** / **+** **-** |
-| Status page | **F2** |
-| Combat computer (source F11; the port has no view 6 yet) | **F11** (shows the not-ported note) |
+| Status page | **F2** (each press shows the next page; on it F6..F12 pick a page: F8 is the crew roster, shown while anyone is hired) |
+| Communications in flight | **F4** or the console's phone icon (away from a dock or pad): a list over the view; pick a row with its button or **1**-**9**; **F4** again shows the first list, **F1** closes it |
+| Hire crew | open a bulletin board crew advert (WANTED / VACANCY / UNEMPLOYED CREW) and pick a wage offer |
+| Dismiss a crew member | click the marker left of the name on the crew roster (docked or on a starport pad only) |
+| Combat computer (source view 6) | **F11** |
 | Escape capsule or Stowmaster (if fitted) | **X** (the original's key) or **F12** |
 | Preference pages | **Escape** twice: the first press pauses, the second opens them; Escape again returns to the game with time still stopped (the original's `FUNC_000224` order) |
+| Rename the commander (the preference pages' main page) | **click** the "Commander" name, type up to seven characters, **Enter** keeps it, **Escape** cancels |
+| Choose the music (Sound Effects page) | **click** a song in the "Choose Music From" list to turn it on or off (grey is off) |
+| Living galaxy (enhancement): meet a pirate's cargo demand | jettison cargo from the F8 cargo page within the thirty seconds it gives |
+| Living galaxy, `--dev` only: inspect the locked ship's identity | **Ctrl+I** |
+| Load an original DOS commander file | put the file in the save folder; it appears at the end of the Load list and loads as a new native game (the file itself is never changed) |
 | Starport services at a pad | **F4** (or the console's phone icon), as `F343`; **F1** or **Backspace** returns to the landed view |
 | Save / load newest snapshot | **F5** / **Shift+F5** |
 | Load Commander list (L at the intro, or the preference pages' Load) | **click** a save to load it; pointing moves the yellow dot and the **mouse wheel** scrolls; **Up/Down** and **Enter** still work, **Escape** goes back |
@@ -213,7 +224,7 @@ Shift+F5, but the flight branch only sees them when no list, page or overlay is
 open, so these are context chords rather than preset leakage. `X`, Space, M, T,
 K, Backspace, D, L, Tab, N, G, C, F1-F10, F12, F5, Shift+F5, Page Up/Down, 6-0,
 P and the left-button pointer are intentionally shared. F11 is the source
-combat-computer key and has no action until view 6 is ported.
+combat-computer key (view 6).
 
 ## Tests
 

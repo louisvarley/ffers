@@ -66,8 +66,11 @@ array length literals (`[bool; N]`, `[&'static str; N]`) to match.
 
 ### 2. The launcher row — `crates/ffe-launcher/src/main.rs`
 
-Add an `Enhancement` entry to a group in `ENHANCEMENT_GROUPS` (or add a new
-group). `slot` is the index from step 1.
+Add an `Enhancement` entry to a category in `ENHANCEMENT_GROUPS` (or add a new
+category with a `heading`, a one-line `blurb` and `living_settings: false`).
+`slot` is the index from step 1. Each entry is a card on the launcher's
+Enhancements page; set `needs: Some(slot)` when it has no effect without
+another enhancement (the card then says so while that one is off), else `None`.
 
 ```rust
 Enhancement {
@@ -76,8 +79,10 @@ Enhancement {
     about: "Replaces the 3D star map with a flat, clearer map: multi-step X \
             routes, hover station info, SOL indicator, middle-mouse zoom and \
             right-drag pan.",
-    // An optional line shown in bold under the description, or `None`.
-    note: Some("Recommended to use alongside Elite Dangerous Hyperspace."),
+    // An optional tip shown under the description, or `None`.
+    note: Some("Best with Elite Dangerous hyperspace."),
+    // The slot this one needs to have any effect, or `None`.
+    needs: None,
 },
 ```
 

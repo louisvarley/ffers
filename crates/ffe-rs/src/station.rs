@@ -565,15 +565,19 @@ pub fn visible_rows(pitch: i32, heights: &[i32]) -> usize {
 
 pub fn layout(screen: Screen) -> Layout {
     match screen {
-        Screen::Services
-        | Screen::Shipyard
-        | Screen::Bulletin
-        | Screen::Police
-        | Screen::Military => Layout {
+        Screen::Services | Screen::Shipyard | Screen::Bulletin | Screen::Military => Layout {
             pitch: 33,
             entry_x: 140,
             buttons: 1,
-            back: matches!(screen, Screen::Bulletin | Screen::Police | Screen::Military),
+            back: matches!(screen, Screen::Bulletin | Screen::Military),
+        },
+        // F552's conversation: F543 lists its eight replies as ten-pixel rows
+        // (the reply page's layout); "Hang up." is the way out.
+        Screen::Police => Layout {
+            pitch: 10,
+            entry_x: 140,
+            buttons: 1,
+            back: false,
         },
         Screen::Market => Layout {
             pitch: 10,
@@ -801,6 +805,39 @@ pub struct DockState {
     /// F508/F495/F496/F506's military briefing: the offer being discussed and
     /// its console page. `None` outside the briefing page.
     pub briefing: Option<ffe_core::missions::Briefing>,
+    /// A bulletin-board conversation other than F521's, shown on the reply page
+    /// in place of [`Self::reply`].
+    pub talk: Option<Talk>,
+    /// F552's police desk conversation.
+    pub police: Option<ffe_core::police_desk::Desk>,
+}
+
+/// The board conversations the reply page shows besides F521's negotiation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TalkKind {
+    /// F474's crew interview.
+    Crew(ffe_core::crew::Interview),
+    /// F483's missing-person inquiry.
+    Missing(ffe_core::missing_person::Inquiry),
+    /// F457's donation list for board row `row`.
+    Donation { row: usize, charity: String },
+    /// F518's commodity sale: the good, its name and the price per tonne (tenths).
+    Wanted {
+        row: usize,
+        good: usize,
+        name: String,
+        price: u32,
+    },
+}
+
+/// One open conversation and its response rows' texts (expanded by the caller,
+/// which has the name table and the hold).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Talk {
+    pub kind: TalkKind,
+    pub rows: Vec<String>,
+    /// Only "Hang up." remains.
+    pub closed: bool,
 }
 
 /// F428's mounting choice: the Upgrades row, Fit or Remove, and which of the
@@ -852,6 +889,38 @@ impl DockState {
         self.view_ship = None;
         self.reply = None;
         self.briefing = None;
+        self.talk = None;
+        self.police = None;
+    }
+
+    /// Open a board conversation on the reply page.
+    pub fn open_talk(&mut self, talk: Talk) {
+        self.open(Screen::Reply);
+        self.talk = Some(talk);
+    }
+
+    /// The reply page's response texts: the conversation's when one is open,
+    /// else the negotiation's.
+    pub fn reply_texts(&self, origin: u32, origin_name: &str) -> Option<Vec<String>> {
+        if let Some(talk) = &self.talk {
+            return Some(talk.rows.clone());
+        }
+        self.reply.as_ref().map(|reply| {
+            reply
+                .rows(origin, origin_name)
+                .into_iter()
+                .map(|row| row.text)
+                .collect()
+        })
+    }
+
+    /// How many response rows the reply page has.
+    pub fn reply_rows(&self) -> usize {
+        match (&self.talk, &self.reply) {
+            (Some(talk), _) => talk.rows.len(),
+            (None, Some(reply)) => reply.codes().len(),
+            (None, None) => 0,
+        }
     }
 
     /// F521/F523: show the reply page for board row `row` of `offer`.
@@ -1344,8 +1413,8 @@ mod tests {
     fn police_contact_is_f552s_fines_screen() {
         assert_eq!(SHIPYARD[3].action, Action::Open(Screen::Police));
         let layout = layout(Screen::Police);
-        assert_eq!((layout.pitch, layout.entry_x, layout.buttons), (33, 140, 1));
-        assert!(layout.back);
+        assert_eq!((layout.pitch, layout.entry_x, layout.buttons), (10, 140, 1));
+        assert!(!layout.back, "F552's Hang up. row is the way out");
         assert_eq!(
             title(Screen::Police, "Sirocco Station"),
             "Sirocco Station Contact Local Police"

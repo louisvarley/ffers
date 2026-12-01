@@ -86,11 +86,25 @@ pub struct Enhancements {
     pub autosave: bool,
     /// `enhancement-19`: the market shows each price against the galactic average.
     pub market_average: bool,
+    /// `enhancement-20`: the ship may launch with any number of crew (F381/F1056's
+    /// 0x9938 test is skipped). Hiring and the roster are unchanged.
+    pub no_crew: bool,
+    /// `enhancement-21`: the living galaxy (`crate::living`): persistent NPC
+    /// identities with journeys between systems, a director with its own
+    /// random stream and a sidecar save. Off: the original's traffic only.
+    pub living_galaxy: bool,
+    /// The living galaxy keeps its identities across saves (the sidecar).
+    pub living_persistent: bool,
+    /// The living galaxy's NPCs fight each other (piracy, police, bounty
+    /// hunters, military clashes) and react (morale, cargo dumping, flight).
+    pub living_conflict: bool,
+    /// The living galaxy's event-driven radio chatter in the message area.
+    pub living_radio: bool,
 }
 
 impl Enhancements {
     /// The `enhancement.<name>` key suffixes, in item order.
-    pub const KEYS: [&'static str; 18] = [
+    pub const KEYS: [&'static str; 23] = [
         "turrets_paused",
         "missile_launch",
         "autopilot_waypoint",
@@ -109,6 +123,11 @@ impl Enhancements {
         "mission_tracker",
         "autosave",
         "market_average",
+        "no_crew",
+        "living_galaxy",
+        "living_persistent",
+        "living_conflict",
+        "living_radio",
     ];
 
     /// The field at `index` in [`Self::KEYS`] order.
@@ -132,6 +151,11 @@ impl Enhancements {
             15 => &mut self.mission_tracker,
             16 => &mut self.autosave,
             17 => &mut self.market_average,
+            18 => &mut self.no_crew,
+            19 => &mut self.living_galaxy,
+            20 => &mut self.living_persistent,
+            21 => &mut self.living_conflict,
+            22 => &mut self.living_radio,
             _ => return None,
         })
     }
@@ -159,7 +183,7 @@ impl Enhancements {
     }
 
     /// Every field in [`Self::KEYS`] order.
-    fn values(&self) -> [bool; 18] {
+    fn values(&self) -> [bool; 23] {
         [
             self.turrets_paused,
             self.missile_launch,
@@ -179,6 +203,11 @@ impl Enhancements {
             self.mission_tracker,
             self.autosave,
             self.market_average,
+            self.no_crew,
+            self.living_galaxy,
+            self.living_persistent,
+            self.living_conflict,
+            self.living_radio,
         ]
     }
 }
@@ -202,11 +231,17 @@ pub struct Config {
     pub others: [bool; 10],
     pub maps: [bool; 5],
     pub sound: [bool; 10],
+    /// `DATA_009038`: the music list's chosen songs (older files: all).
+    pub songs: [bool; 16],
     /// Port addition: the Docking Options page's indices.
     pub station_approach: usize,
     pub starport_approach: usize,
     /// The optional enhancements; all off by default.
     pub enhancements: Enhancements,
+    /// The living galaxy's traffic density (0 quiet, 1 normal, 2 busy) and
+    /// its cap on active ships in the player's system.
+    pub living_density: u8,
+    pub living_max_ships: u8,
     pub remap: BTreeMap<String, String>,
 }
 
@@ -224,9 +259,12 @@ impl Default for Config {
             others: prefs.others,
             maps: prefs.maps,
             sound: prefs.sound,
+            songs: prefs.songs,
             station_approach: prefs.station_approach,
             starport_approach: prefs.starport_approach,
             enhancements: Enhancements::default(),
+            living_density: 1,
+            living_max_ships: 40,
             remap: BTreeMap::new(),
         }
     }
@@ -260,6 +298,9 @@ impl Config {
         for (index, value) in self.sound.iter().enumerate() {
             out.push_str(&format!("sound_{index}={}\n", on_off(*value)));
         }
+        for (index, value) in self.songs.iter().enumerate() {
+            out.push_str(&format!("song_{index}={}\n", on_off(*value)));
+        }
         out.push_str(&format!("station_approach={}\n", self.station_approach));
         out.push_str(&format!("starport_approach={}\n", self.starport_approach));
         out.push_str(&self.display.to_config());
@@ -269,6 +310,8 @@ impl Config {
             on_off(self.fullscreen)
         ));
         out.push_str(&self.enhancements.to_config());
+        out.push_str(&format!("living.density={}\n", self.living_density.min(2)));
+        out.push_str(&format!("living.max_ships={}\n", self.living_max_ships));
         for (action, key) in &self.remap {
             out.push_str(&format!("bind.{action}={key}\n"));
         }
@@ -356,6 +399,10 @@ impl Config {
                     let index: usize = key["map_".len()..].parse().ok()?;
                     *config.maps.get_mut(index)? = parse_on_off(value)?;
                 }
+                _ if key.starts_with("song_") => {
+                    let index: usize = key["song_".len()..].parse().ok()?;
+                    *config.songs.get_mut(index)? = parse_on_off(value)?;
+                }
                 _ if key.starts_with("sound_") => {
                     let index: usize = key["sound_".len()..].parse().ok()?;
                     *config.sound.get_mut(index)? = parse_on_off(value)?;
@@ -366,6 +413,17 @@ impl Config {
                         return None;
                     }
                     config.remap.insert(action.to_owned(), value.to_owned());
+                }
+                // A bad living value keeps its default (as an enhancement does).
+                "living.density" => {
+                    if let Some(density) = value.parse::<u8>().ok().filter(|d| *d <= 2) {
+                        config.living_density = density;
+                    }
+                }
+                "living.max_ships" => {
+                    if let Some(cap) = value.parse::<u8>().ok().filter(|c| (4..=100).contains(c)) {
+                        config.living_max_ships = cap;
+                    }
                 }
                 _ if key.starts_with("enhancement.") => {
                     config.enhancements.set(&key["enhancement.".len()..], value);

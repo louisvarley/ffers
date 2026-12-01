@@ -40,9 +40,28 @@ use std::collections::HashMap;
 type LeaderFrame = (u32, [i64; 3], [[f64; 3]; 3], npc::State);
 /// A ship F597's accelerated branch placed: its id, position, axes and object velocity.
 type PlacedShip = (u32, [i64; 3], [[f64; 3]; 3], [i32; 3]);
+/// A leader whose interception F750 ended: its id, position, axes, object velocity and rows.
+type CalledLeader = (u32, [i64; 3], [[f64; 3]; 3], [i32; 3], [[i32; 3]; 3]);
+
+/// A pirate escort still in F695's formation (state 0x0b) with a live leader: F729 locks it to
+/// that leader instead of flying it.
+fn in_formation(ship: &npc::NpcShip, leaders: &[LeaderFrame]) -> bool {
+    ship.alive()
+        && ship.role == npc::Role::Pirate
+        && ship.state == npc::State::Escort
+        && ship
+            .leader
+            .is_some_and(|id| leaders.iter().any(|(leader, _, _, _)| *leader == id))
+}
 
 /// The reverse thrust's deceleration (metres per second squared, world time).
 const BRAKING: f64 = 90.0;
+/// F694/F695/F696's F702 distance for a pirate leader: `0x5000` at exponent
+/// `0x33` (`ffe.asm:46272`, packed as F702's dword).
+const PIRATE_F702_DISTANCE: i32 = 0x0033_5000;
+/// F684's F702 distance for a ship arriving near the player: `0x5000` at
+/// exponent `0x15` (about 1.3 km), added to the player's position.
+const ARRIVAL_NEAR_DISTANCE: i32 = 0x0015_5000;
 
 /// The distance (millimetres) left for the real-time approach after a transfer.
 const APPROACH: f64 = 1.5e9;
@@ -77,6 +96,29 @@ impl Kind {
     pub fn is_place(self) -> bool {
         matches!(self, Kind::Station | Kind::Starport)
     }
+}
+
+/// A departure cloud F678 carried through the player's jump: the ship's record,
+/// where the cloud was and the game clock at which the ship arrives (its object
+/// time). `far`: the cloud's distance class from the player was 0xf or more,
+/// so F683 places the ship with F685's far orbit rather than F684's near one.
+/// F683's test of F678's `+0x9e`: a distance class below 0xf, the separation's
+/// largest axis under `2^(13 + 0xe + 1)` mm (as F936's class 0x11 is `2^31`).
+pub fn arrival_near(cloud: [i64; 3], player: [i64; 3]) -> bool {
+    (0..3)
+        .map(|k| cloud[k].wrapping_sub(player[k]).unsigned_abs())
+        .max()
+        .unwrap_or(0)
+        < 1 << 28
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Departed {
+    pub record: npc::Persisted,
+    pub position: [i64; 3],
+    pub arrive_clock: f64,
+    #[serde(default)]
+    pub far: bool,
 }
 
 /// One body of a system.
@@ -453,6 +495,43 @@ pub fn galaxy_around(
         )?);
     }
     Ok(entries)
+}
+
+/// The inhabited systems (a market population above zero) within `reach_ly`
+/// light years of `code`, nearest first, with their distances in light years.
+/// Cheap: no system is generated (the living galaxy's director asks often).
+pub fn inhabited_neighbours(cache: &VerifiedCache, code: u32, reach_ly: f64) -> Vec<(u32, f64)> {
+    let (Some(galaxy_blob), Some(system_blob)) = (
+        cache.asset("base:world/galaxy-tables"),
+        cache.asset("base:world/system-tables"),
+    ) else {
+        return Vec::new();
+    };
+    let (Ok(galaxy), Ok(system)) = (GalaxyTables::new(galaxy_blob), Tables::new(system_blob))
+    else {
+        return Vec::new();
+    };
+    let Some(home) = galaxy.system_position(code) else {
+        return Vec::new();
+    };
+    let reach = (reach_ly * 100.0) as i32;
+    neighbours_within(code, home, reach, |x, y| {
+        galaxy
+            .stars(x, y)
+            .iter()
+            .enumerate()
+            .map(|(number, star)| (number, star_position(x, y, &star.vector), star.kind))
+            .collect()
+    })
+    .into_iter()
+    .filter(|neighbour| system.market(neighbour.code).population > 0)
+    .map(|neighbour| (neighbour.code, f64::from(neighbour.distance) / 100.0))
+    .collect()
+}
+
+/// A system's name by its code (generated from the galaxy tables).
+pub fn system_name(cache: &VerifiedCache, code: u32) -> Option<String> {
+    generated_entry(cache, code).ok().map(|entry| entry.name)
 }
 
 /// A system's bodies at a game clock.
@@ -1512,11 +1591,21 @@ pub struct Navigator {
     /// F869's system allegiance (`DATA_008996`, the system word `>> 6`): the
     /// fine-ledger and criminal-record slot F236/F655/F312 read.
     pub jurisdiction: usize,
+    /// F907's `DATA_009103`: the asteroids F1036 may make in this system.
+    pub asteroid_limit: u8,
     /// F675's carried ships: the pirates close enough to follow a hyperspace
     /// jump, restored by F680 when the new system is entered.
     persisted: Vec<npc::Persisted>,
     /// The player's position at the last traffic tick, for F675's offsets.
     pub player_at: [i64; 3],
+    /// The player's model radius at the last traffic tick: its F606 weight
+    /// (`+0xda`) as a frame candidate for the ships and missiles around it.
+    player_radius: i64,
+    /// Each body's velocity in the system root's frame, millimetres a second,
+    /// measured by [`Self::refresh`] from the body's last placement. F604/F605
+    /// read it when an object changes frame. Not saved: it is rebuilt by the
+    /// first refresh.
+    body_motion: Vec<[f64; 3]>,
     /// What the hunting ships read from the player each frame (the caller sets it before
     /// [`Self::tick_ships`]): `DATA_009013`'s time-acceleration shift for F597's accelerated
     /// placement, the player's velocity and `DATA_008839`'s combat velocity.
@@ -1577,6 +1666,11 @@ pub struct Navigator {
     /// `enhancement-7`: the launcher's mission-fix toggle, read at the frame
     /// boundary. Off, every fixed path is the original one.
     pub mission_fixes: bool,
+    /// `enhancement-21` (Living galaxy): its ships give way to the player at
+    /// traffic control. They hold bays and the station's one channel far more
+    /// often than the original's traffic (an arrival's clearance lasts eight
+    /// game hours while it flies in). Off, the original's refusals stand.
+    pub living_gives_way: bool,
     /// `enhancement-7`: the next script ship id, kept above every id the game
     /// has used so a mission's stored target id cannot alias a ship made in a
     /// later system (ids restart with a hyperspace jump otherwise). Not part
@@ -1616,6 +1710,12 @@ pub struct Navigator {
     pair_boards: HashMap<(u32, usize), ffe_core::bbs::Board>,
     /// `DATA_009006..9`: the destinations F638 remembers for F636.
     bbs_remembered: ffe_core::bbs::Remembered,
+    /// `DATA_008916`, `8915`, `8914` (`+0x1b0`, `+0x1ac`, `+0x1a8`): the systems
+    /// one, two and three jumps back; 0 for none.
+    pub recent_systems: [u32; 3],
+    /// F678's carried departure clouds: ships that were jumping to the system
+    /// the player jumped to, which F680/F683 bring out on arrival (gap-18).
+    pub arriving: Vec<Departed>,
     /// `DATA_009004`: the news and job list F623's rounds fill (F624).
     pub bbs_jobs: Vec<ffe_core::bbs::Job>,
     /// The system whose boards F622 has drawn (once per entry, not per spawn).
@@ -2385,21 +2485,6 @@ fn collision_parent(
     every_body: bool,
 ) -> Option<usize> {
     let reach = |body: &Body| distance(from, body.position) - (body.radius + ship_radius) as f64;
-    if every_body {
-        return bodies
-            .iter()
-            .enumerate()
-            .filter(|(_, body)| {
-                matches!(
-                    body.kind,
-                    Kind::Starport | Kind::Station | Kind::Planet | Kind::Moon
-                )
-            })
-            .map(|(index, body)| (reach(body), index))
-            .filter(|(gap, _)| *gap <= 0.0)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, index)| index);
-    }
     let nearest = |kind: Kind| {
         bodies
             .iter()
@@ -2410,6 +2495,25 @@ fn collision_parent(
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, index)| index)
     };
+    if every_body {
+        // A starport in reach still comes first: its scan is F994's planet
+        // frame with the port as a sibling, so it tests the planet's terrain as
+        // well as the port's pads and buildings. By the deepest penetration
+        // alone the planet always won near a port (the ship is far deeper inside
+        // the world's outer radius than the port's), and the autopilot's 1x
+        // descent then met bare terrain and ended as F1021's rough landing
+        // beside the port, without its services.
+        return nearest(Kind::Starport).or_else(|| {
+            bodies
+                .iter()
+                .enumerate()
+                .filter(|(_, body)| matches!(body.kind, Kind::Station | Kind::Planet | Kind::Moon))
+                .map(|(index, body)| (reach(body), index))
+                .filter(|(gap, _)| *gap <= 0.0)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, index)| index)
+        });
+    }
     // An orbital station's own frame (its spinning rows) when the ship is
     // inside its hull radius: F569 then scans its collision stream, the bay
     // and slot included (F1021/F1024's docking contact).
@@ -2510,13 +2614,26 @@ fn detour_waypoint(
     }))
 }
 
+/// F606 applied until it settles, from no frame: the frame a new object at
+/// `position` belongs in. Each F606 pass moves at most one level down the
+/// body tree; eight passes cover any system's depth (an oscillation between a
+/// frame and its parent stops there too).
+fn settle_frame(position: [i64; 3], candidates: &[ffe_core::frames::FrameBody]) -> u8 {
+    let mut frame = 0;
+    for _ in 0..8 {
+        let next = ffe_core::frames::select_frame_of_reference(position, frame, candidates);
+        if next == frame {
+            break;
+        }
+        frame = next;
+    }
+    frame
+}
+
 /// F208's `DATA_009013` for each time acceleration step (1x .. 10000x): the
 /// shift F597 compares the destination's distance shift against.
 const ACCELERATION_SHIFTS: [i32; 5] = [0, 3, 7, 10, 12];
 const STATION_FRAME: f64 = 2.0e8;
-/// How far from a world, station or starport a ship is still in its frame (a planet's orbital
-/// motion carries it).
-const WORLD_FRAME: f64 = 2.0e9;
 /// Within this many radii of a planet or moon, its motion carries the ship.
 const WORLD_FRAME_RADII: f64 = 50.0;
 
@@ -2535,6 +2652,30 @@ pub fn allegiance_and_tech(cache: &VerifiedCache, code: u32) -> (u16, u16) {
 
 /// F869's `DATA_008996`: the system word's `>> 6` allegiance, the six-record
 /// ledger and criminal-record slot. A cache without system tables reads slot 0.
+/// F905's F907 for system `entry`: F878 generates it and the generator's
+/// state word and major-body count give `DATA_009103`. Zero without the
+/// system tables.
+fn asteroid_limit_of(cache: &VerifiedCache, entry: &Entry) -> u8 {
+    let Some(blob) = cache.asset("base:world/system-tables") else {
+        return 0;
+    };
+    let Ok(tables) = Tables::new(blob) else {
+        return 0;
+    };
+    let Some(names) = cache
+        .asset("base:text/names")
+        .and_then(|bytes| Names::new(bytes).ok())
+    else {
+        return 0;
+    };
+    let mut generator = Generator::new(tables);
+    generator.set_names(&names);
+    if generator.generate(&entry.params).is_err() {
+        return 0;
+    }
+    effects::asteroid_limit(generator.state[0], generator.major_bodies())
+}
+
 fn jurisdiction_of(cache: &VerifiedCache, code: u32) -> usize {
     cache
         .asset("base:world/system-tables")
@@ -2905,6 +3046,12 @@ pub struct NavigatorContinuationSave {
     pub pair_boards: Vec<(u32, usize, ffe_core::bbs::Board)>,
     pub boards_entered: Option<u32>,
     pub bbs_remembered: ffe_core::bbs::Remembered,
+    /// The systems one, two and three jumps back (older saves have none).
+    #[serde(default)]
+    pub recent_systems: [u32; 3],
+    /// The departure clouds carried through the jump (older saves have none).
+    #[serde(default)]
+    pub arriving: Vec<Departed>,
     pub bbs_jobs: Vec<ffe_core::bbs::Job>,
     pub calendar_day: u32,
     pub crossed: Vec<u32>,
@@ -3174,6 +3321,7 @@ impl Navigator {
         bodies: Vec<Body>,
     ) -> Result<Self, String> {
         let jurisdiction = jurisdiction_of(cache, entries[current].params.code);
+        let asteroid_limit = asteroid_limit_of(cache, &entries[current]);
         let seed = dust_seed(entries[current].params.code);
         let mut nav = Self {
             entries,
@@ -3212,8 +3360,11 @@ impl Navigator {
             police_launches: Vec::new(),
             career: npc::Career::default(),
             jurisdiction,
+            asteroid_limit,
             persisted: Vec::new(),
             player_at: [0; 3],
+            player_radius: 0,
+            body_motion: Vec::new(),
             pursuit: npc::Pursuit::default(),
             effects: effects::Effects::new(),
             script_events: Vec::new(),
@@ -3237,6 +3388,7 @@ impl Navigator {
             transit: None,
             deep_space: false,
             mission_fixes: false,
+            living_gives_way: false,
             script_ship_serial: 0,
             market_tables: cache
                 .asset("base:market/tables")
@@ -3248,6 +3400,8 @@ impl Navigator {
             boards: HashMap::new(),
             pair_boards: HashMap::new(),
             bbs_remembered: ffe_core::bbs::Remembered::default(),
+            recent_systems: [0; 3],
+            arriving: Vec::new(),
             bbs_jobs: Vec::new(),
             boards_entered: None,
             f688_entry: None,
@@ -3551,6 +3705,8 @@ impl Navigator {
                         .and_then(|index| self.entries.get(index))
                         .map(|entry| entry.params.code),
                     bbs_remembered: self.bbs_remembered,
+                    recent_systems: self.recent_systems,
+                    arriving: self.arriving.clone(),
                     bbs_jobs: self.bbs_jobs.clone(),
                     calendar_day: self.calendar.day(),
                     crossed: self.crossed.clone(),
@@ -3565,6 +3721,34 @@ impl Navigator {
                 }),
             }),
         }
+    }
+
+    /// An imported DOS commander's system (`+0x10a`): a new game moved there,
+    /// docked at the system's first place. The DOS file's own docking state is
+    /// not decoded, so a commander saved in flight starts docked (recorded).
+    pub fn relocate_docked(&mut self, cache: &VerifiedCache, code: u32) -> Result<(), String> {
+        if code != 0 && self.entries[self.current].params.code != code {
+            let index = match self
+                .entries
+                .iter()
+                .position(|entry| entry.params.code == code)
+            {
+                Some(index) => index,
+                None => {
+                    let entry = generated_entry(cache, code)?;
+                    self.entries.push(entry);
+                    self.entries.len() - 1
+                }
+            };
+            self.jump(cache, index)?;
+        }
+        let place = self
+            .bodies
+            .iter()
+            .position(|body| body.kind.is_place())
+            .ok_or("The imported commander's system has no starport.")?;
+        self.docked = Some(place);
+        Ok(())
     }
 
     /// Rebuild a navigator from a save. The system's bodies come from the cache
@@ -3770,6 +3954,8 @@ impl Navigator {
                 })
                 .transpose()?;
             nav.bbs_remembered = saved.bbs_remembered;
+            nav.recent_systems = saved.recent_systems;
+            nav.arriving = saved.arriving.clone();
             nav.bbs_jobs = saved.bbs_jobs.clone();
             nav.calendar = Calendar::at(saved.calendar_day);
             nav.crossed = saved.crossed.clone();
@@ -4037,6 +4223,37 @@ impl Navigator {
         )
     }
 
+    /// F595 for orbital station `index`: F866 places the station
+    /// [`ffe_core::frames::F595_LOOKAHEAD`] clock tics ahead and the velocity
+    /// words are the move in its parent's frame shifted right by ten. `None`
+    /// for other bodies or without the system data. (The playable carries the
+    /// ship with the station frame instead of switching frames through F604
+    /// and F605; this is the value those switches use.)
+    pub fn station_velocity(&self, cache: &VerifiedCache, index: usize) -> Option<[i32; 3]> {
+        let body = self.bodies.get(index)?;
+        if body.kind != Kind::Station {
+            return None;
+        }
+        let parent = body.parent;
+        let now = clock_words(self.clock);
+        let (low, carry) = now[0].overflowing_add(ffe_core::frames::F595_LOOKAHEAD);
+        let later = [low, now[1].wrapping_add(u32::from(carry))];
+        let created = clock_words(self.world_epoch);
+        let entry = &self.entries[self.current];
+        let place = |clock: [u32; 2]| -> Option<[i64; 3]> {
+            let bodies = bodies_since(cache, entry, created, clock).ok()?;
+            let at = bodies.get(index)?.position;
+            let origin = parent
+                .and_then(|p| bodies.get(p))
+                .map_or([0; 3], |p| p.position);
+            Some(std::array::from_fn(|k| at[k] - origin[k]))
+        };
+        Some(ffe_core::frames::f595_orbital_velocity(
+            place(now)?,
+            place(later)?,
+        ))
+    }
+
     /// The per-commodity flags of this system's stock string (F870): supply class, price
     /// variance sign and legality; 37 bytes.
     pub fn stock_flags(&self, cache: &VerifiedCache) -> Result<[u8; 37], String> {
@@ -4201,11 +4418,33 @@ impl Navigator {
         cache: &VerifiedCache,
         contracts: &[u32],
     ) -> Vec<String> {
+        let briefs: Vec<missions::TargetBrief> = contracts
+            .iter()
+            .map(|&id| missions::TargetBrief {
+                id,
+                place: String::new(),
+                side: 0,
+                seed: 0,
+            })
+            .collect();
+        self.place_briefed_targets(cache, &briefs)
+    }
+
+    /// F467/F291 with the briefing: the target leaves the starport F466 named
+    /// (the place nearest the player when the contract has none, as an older
+    /// save) in F470's ship, F635 kind 0x10 drawn from the contract's seed
+    /// (the trader model of the system's allegiance without one).
+    pub fn place_briefed_targets(
+        &mut self,
+        cache: &VerifiedCache,
+        contracts: &[missions::TargetBrief],
+    ) -> Vec<String> {
         let mut placed = Vec::new();
         if self.spawned != Some(self.current) || self.transit.is_some() {
             return placed;
         }
-        for &contract in contracts {
+        for brief in contracts {
+            let contract = brief.id;
             if self.contract_spawned.contains(&contract) {
                 continue;
             }
@@ -4219,6 +4458,14 @@ impl Navigator {
                 .map(|(index, body)| (index, body.position, body.radius))
                 .collect();
             places.sort_by(|a, b| distance(player, a.1).total_cmp(&distance(player, b.1)));
+            // F466's starport first, so `places[1]` (the destination) stays
+            // the nearest other place.
+            if let Some(k) = places.iter().position(|(index, _, _)| {
+                !brief.place.is_empty() && self.bodies[*index].name == brief.place
+            }) {
+                let named = places.remove(k);
+                places.insert(0, named);
+            }
             let Some(&(_, from, radius)) = places.first() else {
                 continue;
             };
@@ -4235,7 +4482,11 @@ impl Navigator {
                 .details(self.entries[self.current].params.code)
                 .allegiance
                 >> 6;
-            let model = npc::model_for(npc::Role::Trader, allegiance, &mut self.random);
+            let model = if brief.seed != 0 || brief.side != 0 {
+                npc::model_for_fraction(0x10, u32::from(brief.side), (brief.seed & 0xffff) as u16)
+            } else {
+                npc::model_for(npc::Role::Trader, allegiance, &mut self.random)
+            };
             let Some(spec) = crate::ships::npc_spec(cache, model) else {
                 continue;
             };
@@ -4803,6 +5054,16 @@ impl Navigator {
                 .wrapping_mul(0x9e37_79b9)
                 .wrapping_add(day),
         );
+        // F630/F631 gate the higher tiers on this military's own word
+        // (`DATA_008912` Federal, `DATA_008913` Imperial), which F304/F305
+        // raise. The caller's single count is kept only for older saves whose
+        // points were never moved into the career.
+        let side = if world.allegiance == missions::FEDERAL_ALLEGIANCE {
+            self.career.federal
+        } else {
+            self.career.imperial
+        };
+        let rank_points = if side > 0 { side } else { rank_points };
         let mut offers = missions::military_offers(&mut rng, &world, day, rank_points);
         // F626-F628: the strikes against the enemy capital's neighbourhood.
         let capital = missions::ENEMY_CAPITALS
@@ -5106,16 +5367,146 @@ impl Navigator {
     /// outside for ever (the Thargoid station and Polaris shuttle).
     pub fn request_clearance(&mut self, ship: [i64; 3]) -> Option<(usize, Reply)> {
         let index = self.nearest_station(ship)?;
+        Some((index, self.request_clearance_at(index)))
+    }
+
+    /// F343's clearance rows: every station (docking, `false`) and surface
+    /// starport (landing, `true`) within clearance range, nearest first, with
+    /// its name. F343 lists the stations in the player's frame within distance
+    /// class 0x13; the port uses the same range the D key asks within.
+    pub fn stations_in_range(&self, ship: [i64; 3]) -> Vec<(usize, String, bool)> {
+        let mut near: Vec<(usize, f64)> = (0..self.bodies.len())
+            .filter(|i| matches!(self.bodies[*i].kind, Kind::Station | Kind::Starport))
+            .map(|i| (i, distance(ship, self.bodies[i].position)))
+            .filter(|(_, range)| *range <= CLEARANCE_RANGE)
+            .collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        near.into_iter()
+            .map(|(i, _)| {
+                let body = &self.bodies[i];
+                (i, body.name.clone(), body.kind == Kind::Starport)
+            })
+            .collect()
+    }
+
+    /// F377's "Surrender or die" to a station: F237's offence 0xa ("Piracy and
+    /// murder") against this jurisdiction. Returns the message to log.
+    pub fn threaten_station(&mut self) -> Option<String> {
+        self.offence_here(10)
+    }
+
+    /// F237 for `offence` (an [`npc::OFFENCES`] index) in this jurisdiction.
+    /// Returns the message to log.
+    pub fn offence_here(&mut self, offence: usize) -> Option<String> {
+        let here = Some(self.jurisdiction);
+        let report = self.legal.record(offence, here)?;
+        self.mark_offended_here();
+        Some(report.message).filter(|message| !message.is_empty())
+    }
+
+    /// `DATA_009006..9`: the passenger seeds F638 remembered, newest first.
+    pub fn remembered(&self) -> [u32; 4] {
+        self.bbs_remembered.0
+    }
+
+    /// F552's desk at the docked station: its `+0xa0` and this jurisdiction.
+    pub fn police_desk(&self) -> Option<ffe_core::police_desk::Desk> {
+        let station = self.docked?;
+        let seed = self.bodies.get(station)?.seed;
+        Some(ffe_core::police_desk::Desk::open(
+            seed,
+            self.jurisdiction,
+            &self.legal,
+        ))
+    }
+
+    /// F655 at station `index`: the player's docking request.
+    pub fn request_clearance_at(&mut self, index: usize) -> Reply {
         // F655: the player's outstanding fine at this starport (0x2710 refuses).
         let owes = self.fine_at(index);
-        let mut reply = self.starport(index).request_docking(PLAYER, true, owes);
-        if self.mission_fixes && matches!(reply, Reply::Full) && self.launch_bay_holder(index) {
-            reply = self.starport(index).request_docking(PLAYER, true, owes);
-        }
+        let reply = self.player_docking(index, owes);
         if matches!(reply, Reply::Granted(bay) if bay.fresh) {
             self.clearance_granted = true;
         }
-        Some((index, reply))
+        reply
+    }
+
+    /// F655 for the player at `index`, with the enhancements' ways past a
+    /// refusal. With the Living galaxy (`enhancement-21`) a living ship holding
+    /// the channel on its approach stands back and asks again later, and when
+    /// every bay is taken a living ship in one launches to free it.
+    /// `enhancement-7` launches any bay's occupant when the port is full. Off,
+    /// this is F655 alone.
+    fn player_docking(&mut self, index: usize, owes: u32) -> Reply {
+        let mut reply = self.starport(index).request_docking(PLAYER, true, owes);
+        if matches!(reply, Reply::Busy) && self.yield_living_channel(index) {
+            reply = self.starport(index).request_docking(PLAYER, true, owes);
+        }
+        if matches!(reply, Reply::Full)
+            && (self.launch_living_bay_holder(index)
+                || (self.mission_fixes && self.launch_bay_holder(index)))
+        {
+            reply = self.starport(index).request_docking(PLAYER, true, owes);
+        }
+        reply
+    }
+
+    /// F654 for the player's launch at `index`, with the Living galaxy's
+    /// approaching ship standing back as for docking.
+    fn player_launch_request(&mut self, index: usize) -> bool {
+        self.starport(index).request(PLAYER)
+            || (self.yield_living_channel(index) && self.starport(index).request(PLAYER))
+    }
+
+    /// `enhancement-21`: when a living ship holds station `index`'s channel
+    /// while it is still flying in (F654's granted mode, its touch not yet
+    /// made), it gives up its clearance and bay and asks again later. A ship
+    /// already touching down or launching keeps the channel.
+    fn yield_living_channel(&mut self, index: usize) -> bool {
+        if !self.living_gives_way {
+            return false;
+        }
+        let Some(port) = self.traffic.get(&index) else {
+            return false;
+        };
+        if port.mode != ffe_core::traffic::GRANTED {
+            return false;
+        }
+        let holder = port.current;
+        let Some(ship) = self.ships.iter_mut().find(|ship| {
+            ship.life.is_some()
+                && ship.state == npc::State::Approach
+                && npc::traffic_id(ship.id) == holder
+        }) else {
+            return false;
+        };
+        ship.touch_failed();
+        self.starport(index).release(holder);
+        true
+    }
+
+    /// `enhancement-21`: every bay at `index` is taken and a living ship is
+    /// docked in one: free its bay and send it out again (as `enhancement-7`
+    /// does with any occupant), so the player is not refused because of the
+    /// living galaxy's extra traffic.
+    fn launch_living_bay_holder(&mut self, index: usize) -> bool {
+        if !self.living_gives_way {
+            return false;
+        }
+        let Some(port) = self.traffic.get(&index) else {
+            return false;
+        };
+        let Some(position) = self.ships.iter().position(|ship| {
+            ship.life.is_some()
+                && ship.state == npc::State::Docked
+                && port.bay_of(npc::traffic_id(ship.id)).is_some()
+        }) else {
+            return false;
+        };
+        let holder = npc::traffic_id(self.ships[position].id);
+        self.ships[position].touch_failed();
+        self.starport(index).release(holder);
+        true
     }
 
     /// `enhancement-7` (fix 1): the navigator id the next script ship gets.
@@ -5238,7 +5629,7 @@ impl Navigator {
         if self.legal.owed(Some(self.jurisdiction)) != 0 {
             return Err("Launch request denied. You have a large outstanding fine.".to_owned());
         }
-        if !self.starport(index).request(PLAYER) {
+        if !self.player_launch_request(index) {
             return Err(refusal(Reply::Busy).to_owned());
         }
         self.docked = Some(index);
@@ -5278,7 +5669,7 @@ impl Navigator {
         // clearance is an offence (F237, charged by the caller) and not a refusal, and a
         // pad another ship's grant is holding must not strand the player (the grant outlasts
         // eight game hours).
-        if !self.starport(index).request(PLAYER) && !open_air {
+        if !self.player_launch_request(index) && !open_air {
             return Err(refusal(Reply::Busy).to_owned());
         }
         self.docked = Some(index);
@@ -5566,9 +5957,8 @@ impl Navigator {
     ///
     /// This is the source path: F688's own counts decide, so a system can spawn
     /// none. The port's capture/test guarantee belongs to
-    /// [`Self::respawn_traffic`] only. `F35(0x16)` is zero here: the mission
-    /// scripts that set it are not ported, so normal systems have no Thargoids
-    /// (see [`Self::spawn_thargoid_traffic`]).
+    /// [`Self::respawn_traffic`] only. `F35(0x16)` is zero here; the game
+    /// passes the scripts' global 22 through [`Self::spawn_system_traffic`].
     pub fn spawn_traffic(
         &mut self,
         cache: &VerifiedCache,
@@ -5576,6 +5966,26 @@ impl Navigator {
         forward: [f64; 3],
     ) -> bool {
         self.spawn_traffic_with(cache, player, forward, npc::SpawnOptions::default(), 0)
+    }
+
+    /// F688 with `F35(0x16)` (`DATA_008548[0x16]`, the mission scripts'
+    /// global 22) as F690's Thargoid limit, as the original reads it on every
+    /// system entry. A negative word is no Thargoids.
+    pub fn spawn_system_traffic(
+        &mut self,
+        cache: &VerifiedCache,
+        player: [i64; 3],
+        forward: [f64; 3],
+        thargoid_limit: i32,
+    ) -> bool {
+        let thargoids = usize::try_from(thargoid_limit).unwrap_or(0);
+        self.spawn_traffic_with(
+            cache,
+            player,
+            forward,
+            npc::SpawnOptions::default(),
+            thargoids,
+        )
     }
 
     /// F690's Thargoid branch with an explicit `F35(0x16)` limit: the hook a
@@ -5638,9 +6048,73 @@ impl Navigator {
         }
         // F688 draws from the shared pair (PAR-17).
         let mut rng = self.random;
-        self.f688_entry = Some(rng);
         let mut ships = npc::restore(&self.persisted, player, 0);
         self.persisted.clear();
+        // F680/F683: each carried departure cloud gives its ship back, before
+        // F688 and on the same pair.
+        let arriving = std::mem::take(&mut self.arriving);
+        if !arriving.is_empty() {
+            let sine = cache
+                .asset("base:math/sine")
+                .and_then(|bytes| SineTable::from_bytes(bytes).ok());
+            for departed in &arriving {
+                let first = ships.len() as u32;
+                let mut record = departed.record.clone();
+                record.offset = [0; 3];
+                let Some(mut ship) =
+                    npc::restore(std::slice::from_ref(&record), player, first).pop()
+                else {
+                    continue;
+                };
+                // F684 (near): F702 at `0x5000:0x15` plus the player's position, in
+                // the player's frame; F685 (far): F702 at `0x5000:0x33` round the root.
+                rng.advance();
+                if let Some(table) = sine.as_ref() {
+                    let distance = if departed.far {
+                        PIRATE_F702_DISTANCE
+                    } else {
+                        ARRIVAL_NEAR_DISTANCE
+                    };
+                    let (point, words) = ffe_core::objects::orbit_state(
+                        table,
+                        crate::scripts::packed_ffp(distance),
+                        rng.a as i32,
+                        rng.b,
+                    );
+                    ship.position = if departed.far {
+                        point
+                    } else {
+                        std::array::from_fn(|k| player[k].wrapping_add(point[k]))
+                    };
+                    ship.motion.velocity = words;
+                    ship.motion.rate[2] = 0;
+                    ship.motion.thrust[0] = 0;
+                    ship.motion.thrust[1] = 0;
+                }
+                ship.anchor = ship.position;
+                // F683: state 0x12 (F740's exit) with `+0xf8 = 8`, to fly to the
+                // place F700 draws (`RND(places)`), or 0x10 with none.
+                ship.state = npc::State::Jump;
+                ship.velocity = [0.0; 3];
+                ship.speed = 0.0;
+                ship.flee = (departed.arrive_clock - self.clock).max(0.0);
+                ship.jump.post_mode = 0x10;
+                if !anchors.is_empty() {
+                    let k = rng.bounded(anchors.len() as u32) as usize;
+                    if let Some(station) = anchors[k].station {
+                        ship.station = Some(station);
+                        ship.anchor = anchors[k].position;
+                        ship.jump.post_mode = 8;
+                    }
+                }
+                if ship.jump.post_mode != 8 {
+                    // The port has no F760 trading timer state: the ship holds.
+                    ship.jump.post_mode = 0x0d;
+                }
+                ships.push(ship);
+            }
+        }
+        self.f688_entry = Some(rng);
         let base = ships.len() as u32;
         // A normal entry is the original's F688; the scripted capture keeps the
         // port's guaranteed trader and pirate group.
@@ -5652,9 +6126,24 @@ impl Navigator {
         let spawned = if let Some(plan) = planned {
             // F688 draws no police and nothing but F238 spawns one: no patrol.
             let police: Option<u32> = None;
-            npc::spawn_plan(player, &anchors, &plan, police, |model| {
-                crate::ships::npc_spec(cache, model)
-            })
+            // F694-F696's F702 distance, `0x5000:0x33`, round the root.
+            let sine = cache
+                .asset("base:math/sine")
+                .and_then(|bytes| SineTable::from_bytes(bytes).ok());
+            let distance = crate::scripts::packed_ffp(PIRATE_F702_DISTANCE);
+            npc::spawn_plan(
+                player,
+                &anchors,
+                &plan,
+                police,
+                |model| crate::ships::npc_spec(cache, model),
+                |longitude, phase| {
+                    let table = sine.as_ref()?;
+                    Some(ffe_core::objects::orbit_state(
+                        table, distance, longitude, phase,
+                    ))
+                },
+            )
         } else {
             npc::spawn(
                 player,
@@ -5769,6 +6258,10 @@ impl Navigator {
         };
         let day = self.day() + 0x0012_1cf7;
         let mut rng = self.random;
+        // F648 (event 2, entering a system) before F622: the remembered passengers
+        // move one slot older (`DATA_009009 <- 9008 <- 9007 <- 9006 <- 0`).
+        let [newest, second, third, _] = self.bbs_remembered.0;
+        self.bbs_remembered.0 = [0, newest, second, third];
         let mut remembered = self.bbs_remembered;
         self.boards.retain(|key, _| key.0 != code);
         self.pair_boards.retain(|key, _| key.0 != code);
@@ -6042,6 +6535,38 @@ impl Navigator {
     /// allocated here exactly as an arriving trader's request would be. A full
     /// station drops that ship (the source's F940 after F650 fails). The bay
     /// stays occupied while the handling record is cleared (F653).
+    /// F688 has spawned the current system's traffic (the living galaxy waits
+    /// for it, so its own ships only fill the difference).
+    pub fn traffic_spawned(&self) -> bool {
+        self.spawned == Some(self.current)
+    }
+
+    /// The living galaxy's ships (`crate::living`): each gets a fresh id, a
+    /// docked one its bay (or it is dropped when its place has none free), and
+    /// an object slot. Returns the ids given, in order (`None` for a dropped one).
+    pub fn add_living_ships(&mut self, ships: Vec<NpcShip>) -> Vec<Option<u32>> {
+        let first = self.ships.iter().map(|ship| ship.id + 1).max().unwrap_or(0);
+        let mut given = Vec::with_capacity(ships.len());
+        for (next, mut ship) in (first..).zip(ships) {
+            ship.id = next;
+            if let Some(leader) = ship.leader {
+                // A convoy escort's leader id was its index among the batch.
+                ship.leader = given.get(leader as usize).copied().flatten();
+            }
+            let mut one = vec![ship];
+            self.occupy_station_bays(&mut one);
+            match one.pop() {
+                Some(ship) => {
+                    given.push(Some(ship.id));
+                    self.ships.push(ship);
+                }
+                None => given.push(None),
+            }
+        }
+        self.sync_object_slots();
+        given
+    }
+
     fn occupy_station_bays(&mut self, ships: &mut Vec<NpcShip>) {
         let mut keep = Vec::with_capacity(ships.len());
         for mut ship in ships.drain(..) {
@@ -6171,10 +6696,219 @@ impl Navigator {
     /// supplies the player's position/velocity, F1033's altitude and the
     /// "Space dust, clouds etc" option.
     pub fn tick_dust(&mut self, elapsed: f64, spawn: &dust::Spawn) {
-        // F1035 draws from the shared pair (PAR-17).
+        // F1035 calls F1036 (asteroids) before each dust gate; both draw from
+        // the shared pair (PAR-17).
+        let asteroids = effects::AsteroidSpawn {
+            position: spawn.position,
+            velocity: spawn.velocity.map(|word| word as i32),
+            root_frame: self.in_root_frame(spawn.position),
+            count: u8::try_from(
+                self.effects
+                    .iter()
+                    .filter(|effect| effect.kind == effects::Kind::Asteroid && effect.alive())
+                    .count(),
+            )
+            .unwrap_or(u8::MAX),
+            limit: self.asteroid_limit,
+            time_running: spawn.time_running,
+        };
+        let mut made: Vec<effects::Effect> = Vec::new();
         self.dust.set_random(self.random);
-        self.dust.advance(elapsed, spawn);
+        self.dust.advance_with(elapsed, spawn, |rng| {
+            let call = effects::AsteroidSpawn {
+                count: asteroids.count.saturating_add(made.len() as u8),
+                ..asteroids
+            };
+            if let Some(rock) = effects::f1036_asteroid(&call, rng) {
+                made.push(rock);
+            }
+        });
         self.random = self.dust.random();
+        for rock in made {
+            self.effects.push(rock);
+        }
+        // F711: every asteroid turns with the clock.
+        let clock = clock_words(self.clock)[0];
+        for effect in self.effects.iter_mut() {
+            effect.tumble(clock);
+        }
+    }
+
+    /// The player's `+0x56`: the slot of the body whose frame `follow` chose,
+    /// zero for none.
+    fn player_frame_slot(&self) -> u8 {
+        self.frame
+            .and_then(|index| self.bodies.get(index))
+            .and_then(|body| u8::try_from(body.slot).ok())
+            .unwrap_or(0)
+    }
+
+    /// F606's candidate frames: the live objects of the list, here the bodies,
+    /// the live ships and the player. `+0xda` is the mass exponent for a
+    /// generated body; a ship's (and the player's) is approximated by its
+    /// radius's exponent (see docs/notes/object-system.md). Missiles and other
+    /// small objects are left out, so nothing is ever carried by one.
+    fn frame_candidates(&self) -> Vec<ffe_core::frames::FrameBody> {
+        let weight_of = |value: i64| -> i16 {
+            if value <= 0 {
+                0
+            } else {
+                (63 - value.leading_zeros()) as i16
+            }
+        };
+        let mut candidates: Vec<ffe_core::frames::FrameBody> = Vec::new();
+        for body in &self.bodies {
+            if let Ok(slot) = u8::try_from(body.slot) {
+                let parent = body
+                    .parent
+                    .and_then(|index| self.bodies.get(index))
+                    .and_then(|parent| u8::try_from(parent.slot).ok())
+                    .unwrap_or(0);
+                candidates.push(ffe_core::frames::FrameBody {
+                    slot,
+                    parent,
+                    weight: ffe_core::ffp::Ffp::from_dword(body.mass).exponent,
+                    position: body.position,
+                });
+            }
+        }
+        for ship in self.ships.iter().filter(|ship| ship.alive()) {
+            candidates.push(ffe_core::frames::FrameBody {
+                slot: ship.slot,
+                parent: ship.frame_parent,
+                weight: weight_of(ship.collision_radius()),
+                position: ship.position,
+            });
+        }
+        // The player is an object of F606's list like any other ship.
+        let docked = self.docked.is_some() || self.landed.is_some();
+        if let (Some(slot), false) = (self.object_slots.player_slot(), docked) {
+            candidates.push(ffe_core::frames::FrameBody {
+                slot,
+                parent: self.player_frame_slot(),
+                weight: weight_of(self.player_radius),
+                position: self.player_at,
+            });
+        }
+        candidates
+    }
+
+    /// The body whose motion carries an object whose frame (`+0x56`) is
+    /// `slot`: that body, or, when the frame is a ship or the player, whatever
+    /// carries that object in turn. Zero (no frame) carries nothing.
+    fn carrier(&self, slot: u8) -> Option<usize> {
+        let mut slot = slot;
+        // A chain longer than this is a cycle between ships; carry nothing.
+        for _ in 0..8 {
+            if slot == 0 {
+                return None;
+            }
+            if let Some(index) = self
+                .bodies
+                .iter()
+                .position(|body| u8::try_from(body.slot).ok() == Some(slot))
+            {
+                return Some(index);
+            }
+            if self.object_slots.player_slot() == Some(slot) {
+                return self.frame;
+            }
+            slot = self
+                .ships
+                .iter()
+                .find(|ship| ship.alive() && ship.slot == slot)?
+                .frame_parent;
+        }
+        None
+    }
+
+    /// The velocity, in millimetres a second in the system root's frame, of
+    /// the frame an object in slot `slot` rides: a body's own motion, or for a
+    /// ship (or the player) its velocity in its frame plus that frame's.
+    fn frame_velocity(&self, slot: u8) -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        let mut slot = slot;
+        // A chain longer than this is a cycle between ships.
+        for _ in 0..8 {
+            if slot == 0 {
+                break;
+            }
+            let add = |sum: &mut [f64; 3], velocity: [f64; 3]| {
+                for (total, component) in sum.iter_mut().zip(velocity) {
+                    *total += component;
+                }
+            };
+            if let Some(index) = self
+                .bodies
+                .iter()
+                .position(|body| u8::try_from(body.slot).ok() == Some(slot))
+            {
+                if let Some(motion) = self.body_motion.get(index) {
+                    add(&mut sum, *motion);
+                }
+                break;
+            }
+            if self.object_slots.player_slot() == Some(slot) {
+                add(
+                    &mut sum,
+                    self.pursuit
+                        .velocity
+                        .map(|word| f64::from(word) * npc::MM_PER_VELOCITY_UNIT),
+                );
+                slot = self.player_frame_slot();
+                continue;
+            }
+            match self
+                .ships
+                .iter()
+                .find(|ship| ship.alive() && ship.slot == slot)
+            {
+                Some(ship) => {
+                    add(&mut sum, ship.velocity);
+                    slot = ship.frame_parent;
+                }
+                None => break,
+            }
+        }
+        sum
+    }
+
+    /// What F604/F605 add to an object's velocity when it moves from frame
+    /// `from` to frame `to` (slot numbers, zero for the root): the old frame's
+    /// velocity added and the new frame's subtracted.
+    fn frame_change(&self, from: u8, to: u8) -> [f64; 3] {
+        let (old, new) = (self.frame_velocity(from), self.frame_velocity(to));
+        std::array::from_fn(|axis| old[axis] - new[axis])
+    }
+
+    /// F1036's `player+0x56 == 0x72`: F606 would leave the player in the
+    /// system root's frame (no body's frame claims the position).
+    fn in_root_frame(&self, position: [i64; 3]) -> bool {
+        let Some(root) = self.bodies.iter().find(|body| body.parent.is_none()) else {
+            return false;
+        };
+        let Ok(root_slot) = u8::try_from(root.slot) else {
+            return false;
+        };
+        let candidates: Vec<ffe_core::frames::FrameBody> = self
+            .bodies
+            .iter()
+            .filter_map(|body| {
+                let slot = u8::try_from(body.slot).ok()?;
+                let parent = body
+                    .parent
+                    .and_then(|index| self.bodies.get(index))
+                    .and_then(|parent| u8::try_from(parent.slot).ok())
+                    .unwrap_or(0);
+                Some(ffe_core::frames::FrameBody {
+                    slot,
+                    parent,
+                    weight: ffe_core::ffp::Ffp::from_dword(body.mass).exponent,
+                    position: body.position,
+                })
+            })
+            .collect();
+        ffe_core::frames::select_frame_of_reference(position, root_slot, &candidates) == root_slot
     }
 
     /// One frame of NPC traffic: the flight AI, F931's fire and F927's recycle of
@@ -6191,6 +6925,7 @@ impl Navigator {
         player_radius: i64,
     ) -> Vec<ShipEvent> {
         self.player_at = player;
+        self.player_radius = player_radius;
         // F927: ships spawned since the last frame take the topmost free
         // object slots; the departed ones release theirs.
         self.sync_object_slots();
@@ -6224,11 +6959,43 @@ impl Navigator {
             .iter()
             .map(|ship| (ship.id, ship.npc_target))
             .collect();
+        let calling: Vec<u32> = self
+            .ships
+            .iter()
+            .filter(|ship| ship.alive() && ship.escorts_join())
+            .map(|ship| ship.id)
+            .collect();
+        // F780/F782: a formation escort (state 0x0b) whose `+0xfe`, its leader, is destroyed
+        // goes through F783 to F762, which sends it to a starport in state 8 (F700's pick, here
+        // the port's `next_place` stand-in), or removes it (F925) when there is none.
+        let orphans: Vec<u32> = self
+            .ships
+            .iter()
+            .filter(|ship| ship.alive() && ship.role == npc::Role::Pirate)
+            .filter(|ship| ship.state == npc::State::Escort)
+            .filter(|ship| {
+                ship.leader
+                    .is_some_and(|id| !leaders.iter().any(|(leader, _, _, _)| *leader == id))
+            })
+            .map(|ship| ship.id)
+            .collect();
+        for id in orphans {
+            let next = self.next_place(0);
+            let anchor = next
+                .and_then(|index| self.bodies.get(index))
+                .map(|body| body.position);
+            if let Some(ship) = self.ships.iter_mut().find(|ship| ship.id == id) {
+                ship.leader = None;
+                ship.formation = [0; 3];
+                match (next, anchor) {
+                    (Some(index), Some(anchor)) => ship.begin_transit(index, anchor),
+                    _ => ship.escape(),
+                }
+            }
+        }
         for ship in &mut self.ships {
             if let Some(leader) = ship.leader {
-                if leaders.iter().any(|(id, _, _, state)| {
-                    *id == leader && matches!(state, npc::State::Attack | npc::State::Pass)
-                }) {
+                if calling.contains(&leader) {
                     ship.join_attack();
                     // An escort joins its leader's fight with another ship.
                     if let Some((_, target)) = fights.iter().find(|(id, _)| *id == leader) {
@@ -6258,40 +7025,7 @@ impl Navigator {
                     .map(|ship| (ship.position, ship.collision_radius() as f64)),
             )
             .collect();
-        // F606's candidate frames: the bodies and the live ships. `+0xda` is the
-        // mass exponent for a generated body; a ship's is approximated by its
-        // collision radius's exponent (see docs/notes/object-system.md).
-        let weight_of = |value: i64| -> i16 {
-            if value <= 0 {
-                0
-            } else {
-                (63 - value.leading_zeros()) as i16
-            }
-        };
-        let mut frame_candidates: Vec<ffe_core::frames::FrameBody> = Vec::new();
-        for body in &self.bodies {
-            if let Ok(slot) = u8::try_from(body.slot) {
-                let parent = body
-                    .parent
-                    .and_then(|index| self.bodies.get(index))
-                    .and_then(|parent| u8::try_from(parent.slot).ok())
-                    .unwrap_or(0);
-                frame_candidates.push(ffe_core::frames::FrameBody {
-                    slot,
-                    parent,
-                    weight: ffe_core::ffp::Ffp::from_dword(body.mass).exponent,
-                    position: body.position,
-                });
-            }
-        }
-        for ship in self.ships.iter().filter(|ship| ship.alive()) {
-            frame_candidates.push(ffe_core::frames::FrameBody {
-                slot: ship.slot,
-                parent: ship.frame_parent,
-                weight: weight_of(ship.collision_radius()),
-                position: ship.position,
-            });
-        }
+        let frame_candidates = self.frame_candidates();
         let mut requests = Vec::new();
         // A ship's own destination is not an obstruction: F610's avoidance is
         // for the objects on the way, so the station/frame it is docking with,
@@ -6304,6 +7038,10 @@ impl Navigator {
         let pirates_idle = self.landed_view() || self.docked.is_some();
         // Ships F597's accelerated branch placed this frame: their escorts move with them.
         let mut placed: Vec<PlacedShip> = Vec::new();
+        // The ships F606 moved into another frame this frame: (id, old frame, new frame).
+        let mut frame_changes: Vec<(u32, u8, u8)> = Vec::new();
+        // Leaders whose interception F750 ended this frame: their escorts join the attack.
+        let mut called: Vec<CalledLeader> = Vec::new();
         // F776's tables for a ship that turns to flee: F857's neighbours, the
         // population filter and F901's range/time. They are built once a frame,
         // not a cache read per ship.
@@ -6319,6 +7057,11 @@ impl Navigator {
         };
         for (ship, station) in self.ships.iter_mut().zip(stations.iter()) {
             if pirates_idle && ship.role == npc::Role::Pirate {
+                continue;
+            }
+            // F729, row 0x0b's movement: a pirate escort in formation does not fly; F728 locks it
+            // to its leader every frame (below, once the leaders have moved).
+            if in_formation(ship, &leaders) {
                 continue;
             }
             let was_fleeing = ship.state == npc::State::Flee;
@@ -6348,6 +7091,15 @@ impl Navigator {
             if ship.take_placed() {
                 placed.push((ship.id, ship.position, ship.axes(), ship.motion.velocity));
             }
+            if ship.take_called_escorts() {
+                called.push((
+                    ship.id,
+                    ship.position,
+                    ship.axes(),
+                    ship.motion.velocity,
+                    ship.motion.orientation,
+                ));
+            }
             // F725/F727/F729: the smoke particle is a movement-step call, so its
             // two F1530 words come from the same shared pair the tick used. This
             // is a deliberate RNG-ledger change (the source draws per frame).
@@ -6360,7 +7112,11 @@ impl Navigator {
             // F732/F606: `+0x14d` reached below zero, so the ship's frame of
             // reference is chosen from the live object list.
             if ship.take_frame_update() {
+                let before = ship.frame_parent;
                 ship.update_frame_of_reference(&frame_candidates);
+                if ship.frame_parent != before {
+                    frame_changes.push((ship.id, before, ship.frame_parent));
+                }
             }
             // F610/F802: at the `+0x150` cadence, steer off the first body or
             // ship the flight path would meet inside the stopping distance.
@@ -6443,6 +7199,14 @@ impl Navigator {
                 });
             }
         }
+        // F604/F605: a ship that changes frame keeps its true motion, so the old
+        // frame's velocity is added and the new frame's subtracted.
+        for (id, from, to) in frame_changes {
+            let change = self.frame_change(from, to);
+            if let Some(ship) = self.ships.iter_mut().find(|ship| ship.id == id) {
+                ship.convert_velocity(change);
+            }
+        }
         // F695's escorts fly F597 at their leader's formation point, so at accelerated time the
         // same branch places them there in the leader's frame. The port moves them with the
         // leader in the frame it was placed, rather than a frame later after time is back at 1x.
@@ -6464,6 +7228,62 @@ impl Navigator {
                 ship.placed = false;
             }
         }
+        // F750 (state 4 to 1) walks the object list: every escort in state 0x0b whose `+0xfe` is
+        // the leader goes through F728 (the leader's rows and velocity, its position plus the
+        // formation offset by F593) and then state 1 against its `+0x100`, the waypoint cleared.
+        for (leader, position, axes, velocity, rows) in called {
+            for ship in self
+                .ships
+                .iter_mut()
+                .filter(|ship| ship.alive() && ship.leader == Some(leader))
+                .filter(|ship| ship.state == npc::State::Escort)
+            {
+                let [right, up, forward] = ship.formation;
+                let at = std::array::from_fn(|axis| {
+                    position[axis]
+                        + (axes[0][axis] * right as f64
+                            + axes[1][axis] * up as f64
+                            + axes[2][axis] * forward as f64) as i64
+                });
+                ship.snap_to(at, velocity, rows);
+                ship.join_attack();
+            }
+        }
+        // F729: every frame F728 gives a pirate escort still in formation its leader's rows and
+        // velocity, at the leader's position plus the formation offset.
+        let formation_leaders: Vec<CalledLeader> = self
+            .ships
+            .iter()
+            .filter(|ship| ship.alive())
+            .map(|ship| {
+                (
+                    ship.id,
+                    ship.position,
+                    ship.axes(),
+                    ship.motion.velocity,
+                    ship.motion.orientation,
+                )
+            })
+            .collect();
+        for ship in self.ships.iter_mut() {
+            if !in_formation(ship, &leaders) {
+                continue;
+            }
+            let Some(&(_, position, axes, velocity, rows)) = ship
+                .leader
+                .and_then(|id| formation_leaders.iter().find(|leader| leader.0 == id))
+            else {
+                continue;
+            };
+            let [right, up, forward] = ship.formation;
+            let at = std::array::from_fn(|axis| {
+                position[axis]
+                    + (axes[0][axis] * right as f64
+                        + axes[1][axis] * up as f64
+                        + axes[2][axis] * forward as f64) as i64
+            });
+            ship.snap_to(at, velocity, rows);
+        }
         for request in requests {
             self.apply_dock_request(request);
         }
@@ -6482,7 +7302,7 @@ impl Navigator {
         // unless the player is docked, on a pad or landed: with the system's
         // pirates orbiting the player's own port, a new commander would
         // otherwise be shot before take-off.
-        let mut npc_hits: Vec<(u32, u32, [i64; 3])> = Vec::new();
+        let mut npc_hits: Vec<(u32, u32, u32, [i64; 3])> = Vec::new();
         let targets: Vec<(u32, [i64; 3], i64)> = self
             .ships
             .iter()
@@ -6498,12 +7318,43 @@ impl Navigator {
             }
             if let Some((_, centre, radius)) = targets.iter().find(|(id, _, _)| *id == target) {
                 if let Some(shot) = ship.fire_at(tics, *centre, *radius) {
-                    npc_hits.push((target, shot.damage, shot.point));
+                    npc_hits.push((ship.id, target, shot.damage, shot.point));
                 }
             }
         }
-        for (target, damage, point) in npc_hits {
-            self.npc_hit(target, damage, point);
+        for (shooter, target, damage, point) in npc_hits {
+            self.npc_hit(target, damage, point, shooter);
+        }
+        // F937/F936 for an NPC that set off its Energy Bomb: 0x105 to every other
+        // ship in reach and to the player when the player is in reach too.
+        let bombs: Vec<(u32, String, [i64; 3])> = self
+            .ships
+            .iter_mut()
+            .filter_map(|ship| {
+                ship.take_detonated()
+                    .then(|| (ship.id, ship.name.clone(), ship.position))
+            })
+            .collect();
+        for (bomber, name, at) in bombs {
+            let victims: Vec<(u32, [i64; 3])> = self
+                .ships
+                .iter()
+                .filter(|ship| ship.id != bomber && ship.alive() && ship.model <= 0x3f)
+                .filter(|ship| npc::within_bomb_range(at, ship.position))
+                .map(|ship| (ship.id, ship.position))
+                .collect();
+            for (victim, position) in victims {
+                self.npc_hit(victim, npc::BOMB_DAMAGE, position, bomber);
+            }
+            if exposed && npc::within_bomb_range(at, player) {
+                events.push(ShipEvent::Hit {
+                    ship: bomber,
+                    name,
+                    code: 0,
+                    damage: npc::BOMB_DAMAGE,
+                    beam: false,
+                });
+            }
         }
         for ship in self.ships.iter_mut().filter(|ship| {
             exposed
@@ -7121,6 +7972,20 @@ impl Navigator {
             .iter_mut()
             .find(|ship| ship.id == id)
             .is_some_and(|ship| ship.provoke());
+        // F778's damage slot: F785 sends a hunting pirate (or a pirate escort in formation)
+        // into state 3 with a random roll, drawing one F1530 word from the shared pair; F789
+        // turns a ship in transit (or a patrol escort) on the player in state 1.
+        if !police {
+            let pair = self.random.state();
+            if let Some(ship) = self.ships.iter_mut().find(|ship| ship.id == id) {
+                ship.missile_rng = pair;
+                if ship.answer_player_hit() {
+                    self.random.take(ship.missile_rng);
+                } else {
+                    ship.turn_on_player();
+                }
+            }
+        }
         if destroyed {
             if let (Some(station), true) = (station, held_bay) {
                 // F788: a destroyed ship releases its bay.
@@ -7180,6 +8045,11 @@ impl Navigator {
             pylon,
             launcher_radius,
         );
+        // F941's F1533 clone: the missile starts in the player's frame.
+        let frame = self.player_frame_slot();
+        if let Some(missile) = self.missiles.missiles.last_mut() {
+            missile.frame = frame;
+        }
         // F941/F928: the new missile object takes the topmost free slot; an
         // evading target's `+0xfe` (below) reports it.
         self.sync_object_slots();
@@ -7223,6 +8093,15 @@ impl Navigator {
             pylon,
             launcher_radius,
         );
+        // F941's F1533 clone: the missile starts in its launcher's frame, with
+        // the launcher's F732 countdown.
+        if let Some(launcher) = self.ships.iter().find(|ship| ship.id == owner) {
+            let (frame, timeout) = (launcher.frame_parent, launcher.for_timeout);
+            if let Some(missile) = self.missiles.missiles.last_mut() {
+                missile.frame = frame;
+                missile.for_timeout = timeout;
+            }
+        }
         self.sync_object_slots();
     }
 
@@ -7300,6 +8179,41 @@ impl Navigator {
             &self.decoys,
             options,
         );
+        // F758's F732: a missile whose `+0x14d` ran out re-chooses its frame
+        // of reference with F606 from the live object list.
+        if self
+            .missiles
+            .missiles
+            .iter()
+            .any(|missile| missile.frame_due)
+        {
+            let candidates = self.frame_candidates();
+            let mut moved: Vec<(usize, u8, u8)> = Vec::new();
+            for (index, missile) in self.missiles.missiles.iter_mut().enumerate() {
+                if std::mem::take(&mut missile.frame_due) && missile.alive() {
+                    let before = missile.frame;
+                    missile.frame = ffe_core::frames::select_frame_of_reference(
+                        missile.position,
+                        before,
+                        &candidates,
+                    );
+                    if missile.frame != before {
+                        moved.push((index, before, missile.frame));
+                    }
+                }
+            }
+            // F604/F605: the missile keeps its true motion across the change.
+            for (index, from, to) in moved {
+                let change = self.frame_change(from, to);
+                for (component, delta) in self.missiles.missiles[index]
+                    .velocity
+                    .iter_mut()
+                    .zip(change)
+                {
+                    *component += delta;
+                }
+            }
+        }
         // F758/F717 and F716/F719: every missile that just ended (a hit, a
         // decoy contact or F758's timeout) leaves F719's model-0x9b explosion at
         // its last position. F718's E.C.M. path already does this in `ecm`.
@@ -7372,10 +8286,12 @@ impl Navigator {
         if self.decoys.len() >= MAX_DECOYS {
             self.decoys.remove(0);
         }
+        let frame = self.player_frame_slot();
         self.decoys.push(crate::missile::Decoy {
             id,
             position,
             radius,
+            frame,
         });
         id
     }
@@ -7722,6 +8638,9 @@ impl Navigator {
         let cargo = ship.cargo;
         let mass = ship.damage.mass;
         let speed = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if let Some(ship) = self.ships.iter_mut().find(|ship| ship.id == id) {
+            ship.last_hit_by = Some(npc::PLAYER_ATTACKER);
+        }
         let attack = self.player_attack(id, damage)?;
         // F931 calls F939 once per hit, whether the shields or the hull took it.
         self.effects.push(effects::hit(
@@ -7807,16 +8726,38 @@ impl Navigator {
         }
     }
 
+    /// F937/F936 for the player's Energy Bomb at `at`: F953 with 0x105 on every
+    /// live ship or missile (model 0x3f or below) within distance class 0x11. The
+    /// hits are the player's, so their legal and bounty side is
+    /// [`Self::player_attack`]'s. Returns each ship hit with its outcome.
+    pub fn energy_bomb(&mut self, at: [i64; 3]) -> Vec<(String, Attack)> {
+        let targets: Vec<(u32, String)> = self
+            .ships
+            .iter()
+            .filter(|ship| ship.alive() && ship.visible() && ship.model <= 0x3f)
+            .filter(|ship| npc::within_bomb_range(at, ship.position))
+            .map(|ship| (ship.id, ship.name.clone()))
+            .collect();
+        targets
+            .into_iter()
+            .filter_map(|(id, name)| {
+                self.damage_ship_at(id, npc::BOMB_DAMAGE, None)
+                    .map(|attack| (name, attack))
+            })
+            .collect()
+    }
+
     /// Port addition (Advanced traffic): one ship's shot hits another. F953's
     /// damage and F939/F942's effects as a player hit makes them, without the
     /// player's legal record, rating or bounty.
-    fn npc_hit(&mut self, id: u32, damage: u32, at: [i64; 3]) {
+    fn npc_hit(&mut self, id: u32, damage: u32, at: [i64; 3], attacker: u32) {
         let Some(ship) = self.ships.iter_mut().find(|ship| ship.id == id) else {
             return;
         };
         if !ship.alive() {
             return;
         }
+        ship.last_hit_by = Some(attacker);
         let station = ship.station;
         let held_bay = ship.bay.is_some();
         let result = ship.hit(damage);
@@ -8011,9 +8952,12 @@ impl Navigator {
     /// any whole day it crosses runs its periodic updates once (F152).
     pub fn advance(&mut self, cache: &VerifiedCache, seconds: f64) {
         self.clock += seconds;
-        // Placing a system is cheap but not free: once a second of world time, and
-        // on every real second the autopilot flies.
-        if self.clock - self.refreshed >= 1.0 || self.clock < self.refreshed {
+        // The bodies are placed on every frame the clock moves, as the source
+        // moves every object every frame. (They were placed once a game second,
+        // which made anything in another body's frame jump by that body's
+        // orbital motion once a second; at high time acceleration every frame
+        // already crossed a second, so this is the cost the game already had.)
+        if self.clock != self.refreshed {
             self.refresh(cache);
         }
         self.tick_days(cache);
@@ -8044,74 +8988,145 @@ impl Navigator {
                         self.drift[k] += list[t].position[k] - self.bodies[t].position[k];
                     }
                 }
-                let convoys: std::collections::HashSet<_> = self
+                // F606's frame of reference (`+0x56`) carries every object: its
+                // position is relative to that body, so the body's motion moves
+                // it. A ship, missile or effect object whose frame is another
+                // ship (or the player) rides whatever carries that object.
+                // F699's parked shuttles hold in their station's frame (their
+                // anchor). An object with no frame yet (one spawned since the
+                // last placement) settles into the frame F606 would lead it to
+                // now: F928 clones a live object, so the source's new object
+                // starts in an existing frame, whereas one F606 step from the
+                // root goes only one level down (the star, then a planet, ...)
+                // every 20 seconds and would leave it riding the star.
+                let unframed = self
                     .ships
                     .iter()
-                    .filter(|ship| {
-                        ship.role == npc::Role::Shuttle && ship.state == npc::State::Transit
-                    })
-                    .map(|ship| ship.id)
-                    .collect();
-                for ship in &mut self.ships {
-                    let parked = ship.role == npc::Role::Shuttle && ship.state == npc::State::Hold;
-                    let convoy = convoys.contains(&ship.id)
-                        || ship.leader.is_some_and(|leader| convoys.contains(&leader));
-                    if !parked && !convoy {
-                        // Every other ship (police, pirates, traders) lives in the frame of the
-                        // nearest world, station or starport, which the planet's orbit carries
-                        // along at several km a second; left in the inertial frame they would
-                        // be left behind by the player riding that world.
-                        let frame = self
-                            .bodies
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, body)| {
-                                matches!(
-                                    body.kind,
-                                    Kind::Planet | Kind::Moon | Kind::Station | Kind::Starport
-                                )
-                            })
-                            .map(|(index, body)| (index, distance(ship.position, body.position)))
-                            .filter(|(_, range)| *range <= WORLD_FRAME)
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|(index, _)| index);
-                        if let Some(index) = frame {
-                            for k in 0..3 {
-                                let delta =
-                                    list[index].position[k] - self.bodies[index].position[k];
-                                ship.position[k] += delta;
-                                ship.anchor[k] += delta;
+                    .any(|ship| ship.alive() && ship.frame_parent == 0)
+                    || self
+                        .missiles
+                        .missiles
+                        .iter()
+                        .any(|missile| missile.alive() && missile.frame == 0)
+                    || self.effects.iter().any(|effect| effect.frame == 0);
+                if unframed {
+                    let candidates = self.frame_candidates();
+                    for ship in self.ships.iter_mut().filter(|ship| ship.alive()) {
+                        if ship.frame_parent == 0 {
+                            for _ in 0..8 {
+                                let before = ship.frame_parent;
+                                if ship.update_frame_of_reference(&candidates) == before {
+                                    break;
+                                }
                             }
                         }
-                        continue;
                     }
-                    let anchor = self.bodies.iter().position(|body| {
-                        body.kind == Kind::Station && body.position == ship.anchor
-                    });
-                    // F699's parked shuttles hold in their station's frame
-                    // (+0x56). The optional convoys leave a port in its local
-                    // frame while aiming at a different destination.
-                    let frame = if parked {
-                        anchor
-                    } else {
-                        self.bodies
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, body)| body.kind == Kind::Station)
-                            .map(|(index, body)| (index, distance(ship.position, body.position)))
-                            .filter(|(_, range)| *range <= STATION_FRAME)
-                            .min_by(|a, b| a.1.total_cmp(&b.1))
-                            .map(|(index, _)| index)
-                    };
-                    if let Some(index) = frame {
-                        for k in 0..3 {
-                            ship.position[k] +=
-                                list[index].position[k] - self.bodies[index].position[k];
+                    for missile in self.missiles.missiles.iter_mut().filter(|m| m.alive()) {
+                        if missile.frame == 0 {
+                            missile.frame = settle_frame(missile.position, &candidates);
                         }
                     }
-                    if let Some(index) = anchor {
-                        ship.anchor = list[index].position;
+                    for effect in self.effects.iter_mut() {
+                        if effect.frame == 0 {
+                            effect.frame = settle_frame(effect.position, &candidates);
+                        }
                     }
+                }
+                let delta = |frame: Option<usize>| -> [i64; 3] {
+                    frame.map_or([0; 3], |index| {
+                        std::array::from_fn(|k| {
+                            list[index].position[k] - self.bodies[index].position[k]
+                        })
+                    })
+                };
+                let ships: Vec<([i64; 3], Option<usize>)> = self
+                    .ships
+                    .iter()
+                    .map(|ship| {
+                        let anchor = self.bodies.iter().position(|body| {
+                            body.kind == Kind::Station && body.position == ship.anchor
+                        });
+                        let parked =
+                            ship.role == npc::Role::Shuttle && ship.state == npc::State::Hold;
+                        let frame = if parked {
+                            anchor
+                        } else {
+                            self.carrier(ship.frame_parent)
+                        };
+                        (delta(frame), anchor)
+                    })
+                    .collect();
+                let missiles: Vec<[i64; 3]> = self
+                    .missiles
+                    .missiles
+                    .iter()
+                    .map(|missile| delta(self.carrier(missile.frame)))
+                    .collect();
+                let decoys: Vec<[i64; 3]> = self
+                    .decoys
+                    .iter()
+                    .map(|decoy| delta(self.carrier(decoy.frame)))
+                    .collect();
+                // Debris, canisters, clouds and the other effect objects; F603's
+                // gravity centre moves with the body it is the centre of.
+                let effects: Vec<([i64; 3], Option<[i64; 3]>)> = self
+                    .effects
+                    .iter()
+                    .map(|effect| {
+                        let centre = effect.parent.and_then(|parent| {
+                            self.bodies
+                                .iter()
+                                .position(|body| body.position == parent.centre)
+                                .map(|index| list[index].position)
+                        });
+                        (delta(self.carrier(effect.frame)), centre)
+                    })
+                    .collect();
+                for (ship, (shift, anchor)) in self.ships.iter_mut().zip(ships) {
+                    for k in 0..3 {
+                        ship.position[k] += shift[k];
+                    }
+                    match anchor {
+                        Some(index) => ship.anchor = list[index].position,
+                        None => {
+                            for k in 0..3 {
+                                ship.anchor[k] += shift[k];
+                            }
+                        }
+                    }
+                }
+                for (missile, shift) in self.missiles.missiles.iter_mut().zip(missiles) {
+                    for k in 0..3 {
+                        missile.position[k] += shift[k];
+                    }
+                }
+                for (decoy, shift) in self.decoys.iter_mut().zip(decoys) {
+                    for k in 0..3 {
+                        decoy.position[k] += shift[k];
+                    }
+                }
+                for (effect, (shift, centre)) in self.effects.iter_mut().zip(effects) {
+                    for k in 0..3 {
+                        effect.position[k] += shift[k];
+                    }
+                    if let (Some(parent), Some(centre)) = (effect.parent.as_mut(), centre) {
+                        parent.centre = centre;
+                    }
+                }
+                // Each body's velocity over the step, for F604/F605. A long
+                // jump of the clock (a transfer) says nothing about the
+                // instantaneous motion, so the last value is kept.
+                let step = self.clock - self.refreshed;
+                if step > 0.0 && step <= 3600.0 {
+                    self.body_motion = list
+                        .iter()
+                        .zip(&self.bodies)
+                        .map(|(new, old)| {
+                            std::array::from_fn(|k| {
+                                (new.position[k] - old.position[k]) as f64 / step
+                            })
+                        })
+                        .collect();
                 }
                 self.bodies = list;
                 self.phys_list = Some(phys);
@@ -8658,6 +9673,12 @@ impl Navigator {
         if index >= self.entries.len() {
             return Err("no such system".to_owned());
         }
+        // `ffe.asm:67444`: the jump shifts the last three systems (`+0x1a8` three
+        // back .. `+0x1b0` one back) before the new one becomes current.
+        if index != self.current {
+            let leaving = self.entries[self.current].params.code;
+            self.recent_systems = [leaving, self.recent_systems[0], self.recent_systems[1]];
+        }
         self.current = index;
         self.deep_space = false;
         self.world_epoch = self.clock;
@@ -8670,6 +9691,7 @@ impl Navigator {
         self.bodies = bodies;
         self.phys_list = Some(phys);
         self.jurisdiction = jurisdiction_of(cache, self.entries[index].params.code);
+        self.asteroid_limit = asteroid_limit_of(cache, &self.entries[index]);
         self.refreshed = self.clock;
         self.target = None;
         self.locked = None;
@@ -8691,6 +9713,25 @@ impl Navigator {
         self.altitude = i32::MAX;
         // F675: the pirates close to the player are carried through the jump.
         self.persisted = npc::persist(&self.ships, self.player_at);
+        // F675/F678: a departure cloud (the port's ship in its entrance-cloud
+        // state, F738's 0x1d with its jump words) whose `+0xf2` is the system
+        // the player is jumping to is carried too, with F590's distance class
+        // from the player in `+0x9e`.
+        let destination = self.entries[index].params.code;
+        let clock = self.clock;
+        let player = self.player_at;
+        self.arriving = self
+            .ships
+            .iter()
+            .filter(|ship| ship.alive() && ship.state == npc::State::Flee)
+            .filter(|ship| ship.jump.jump_time > 0 && ship.jump.destination == destination)
+            .map(|ship| Departed {
+                record: npc::Persisted::of(ship, ship.position),
+                position: ship.position,
+                arrive_clock: clock + ship.flee.max(0.0),
+                far: !arrival_near(ship.position, player),
+            })
+            .collect();
         self.ships.clear();
         self.object_slots.clear();
         // F674/F909 clear the system's objects; dust is a system-local object.
@@ -9117,7 +10158,13 @@ impl Navigator {
         // Only targets with F741's offset words (stations and starports) take it.
         let shift = ACCELERATION_SHIFTS[flight.acceleration_step().min(4)];
         let mut arrived = false;
-        if station && shift != 0 {
+        // A clearance granted this frame has already dropped time to 1x in the
+        // source (F656 → F349 → F217), so F597's accelerated branch no longer
+        // applies. Without this, the re-run below for the same frame (the game
+        // loop has not yet applied the 1x) put the ship straight onto the
+        // bay's pad inside the station, unaligned with the slot, where it
+        // scraped the walls to destruction and the docking stages started.
+        if station && shift != 0 && !self.clearance_granted {
             let motion = flight.player().motion.velocity;
             let mut relative: [i32; 3] =
                 std::array::from_fn(|k| velocity[k].wrapping_sub(motion[k]));
@@ -9168,7 +10215,13 @@ impl Navigator {
         }
         // F746's accelerated near-pad completion, not the prototype's
         // long-distance transfer. F652 must accept the allocated bay first.
-        if self.final_leg && guidance.distance_shift <= 0 && flight.acceleration_step() != 0 {
+        // A clearance granted this frame has already dropped time to 1x: F656
+        // posts `0x98ba` through F349, which calls F217 before F746 runs, so the
+        // ship flies the last leg in at 1x to the docking music instead of
+        // completing at once. `clearance_granted` stands for that reset until
+        // the game loop applies it to the flight model.
+        let accelerated = flight.acceleration_step() != 0 && !self.clearance_granted;
+        if self.final_leg && guidance.distance_shift <= 0 && accelerated {
             if body.kind == Kind::Starport && self.starport(index).touch(PLAYER) {
                 let info = ffe_core::objects::ModelInfo::read(
                     cache.asset("base:model/records")?,
@@ -9202,7 +10255,7 @@ impl Navigator {
         } else if station && guidance.distance_shift <= 6 {
             // A refusal does not silently disengage F742; F745 retries.
             let fine = self.fine_at(index);
-            match self.starport(index).request_docking(PLAYER, true, fine) {
+            match self.player_docking(index, fine) {
                 Reply::Granted(bay) => {
                     self.final_leg = true;
                     self.clearance_granted = true;
@@ -9333,7 +10386,7 @@ impl Navigator {
             } else {
                 self.memory = Memory::default();
                 self.clearance_at = Some(self.clock);
-                match self.starport(index).request_docking(PLAYER, true, owed) {
+                match self.player_docking(index, owed) {
                     Reply::Granted(bay) => {
                         // Hand the cleared pad to the descent (F745's state 0x23)
                         // and keep the target, so the leg can still be cancelled.
@@ -9388,7 +10441,7 @@ impl Navigator {
             // The approach point: ask for clearance and fly into the slot.
             self.memory = Memory::default();
             let owes = self.fine_at(index);
-            match self.starport(index).request_docking(PLAYER, true, owes) {
+            match self.player_docking(index, owes) {
                 Reply::Granted(_) => {
                     self.final_leg = true;
                     command.arrived = false;
@@ -9601,6 +10654,18 @@ mod tests {
     /// seed the executed original reports in `--state` (`0x8d17f528`). The z
     /// word is the 16.16 -56832 the DOS start table holds, not the rounded -222
     /// an earlier transcription kept.
+    #[test]
+    fn f683_near_is_a_distance_class_below_0xf() {
+        let player = [5, 5, 5];
+        assert!(arrival_near(player, player));
+        assert!(arrival_near([5 + (1 << 28) - 1, 5, 5], player));
+        assert!(!arrival_near([5, 5 - (1 << 28), 5], player));
+        assert_eq!(
+            crate::scripts::packed_distance(ARRIVAL_NEAR_DISTANCE),
+            0x5000 as f64 * 64.0
+        );
+    }
+
     #[test]
     fn clock_words_match_the_source_low_fraction_high_day_order() {
         assert_eq!(clock_words(0.0), [0, 0]);

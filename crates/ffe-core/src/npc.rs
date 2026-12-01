@@ -70,8 +70,9 @@
 //!   47856`) and only sets the fired flag; the port follows DOS FFE and fires.
 //! - **F674/F675/F680** (`ffe.asm:45338`, `45374`, `45536`) persist the ships
 //!   that survive a hyperspace jump. F675 keeps a pirate (class 0xfb) only when
-//!   it is within 0x10 of the player and keeps escape pods (model 0x9a); F680
-//!   restores them and then F688 spawns the new system's traffic.
+//!   it is within 0x10 of the player and, through F678, a departure cloud
+//!   (model 0x9a) bound for the player's destination; F680 restores them (F683
+//!   brings a cloud's ship out) and then F688 spawns the new system's traffic.
 //! - **F927** (`ffe.asm:69170`) allocates a physics slot from 0x72 down, never
 //!   below 0x14, recycling the highest explosion/debris slot when full.
 //! - **F1035/F1036** (`ffe.asm:76306`, `76393`) are *surface* spawns (they test
@@ -599,6 +600,20 @@ impl Role {
         }
     }
 
+    /// The F773 type argument the port's own ships of this role stand for:
+    /// traders 1, shuttles F699's 0xf, police 0xe, military 2, pirates F694's
+    /// 0xa and Thargoids F690's 0x11.
+    pub fn f773_type(self) -> u8 {
+        match self {
+            Role::Trader => 0x1,
+            Role::Shuttle => 0xf,
+            Role::Police => 0xe,
+            Role::Military => 0x2,
+            Role::Pirate => 0xa,
+            Role::Thargoid => 0x11,
+        }
+    }
+
     /// F773 writes the role into `+0x118`; the values it uses for the traffic
     /// roles are 1 (traders/station ships), 0xf (F699 aux traders), 0x11 (the
     /// F690 branch) and 0xfb (the F697 equipment branch).
@@ -764,6 +779,14 @@ pub const PIRATE_LURK: f64 = 25.0e6;
 /// start) has its pirates at 1.3e15 from the root with parent 0, further out than Hope's planet
 /// (9.3e14), and they never reach a player on the pad.
 pub const PIRATE_ORBIT: f64 = (0x5000_i64 << 36) as f64;
+/// F695's escort stations, `+0x102/+0x104/+0x106` (right, up, forward in the leader's
+/// frame): (0x1f4, 0, 0xfe0c), (0xfe0c, 0, 0xfe0c) and (0, 0, 0xfc18), i.e. 500/-500 and
+/// -1000, which F593 shifts left 10 into millimetres.
+pub const PIRATE_FORMATION: [[i64; 3]; 3] = [
+    [500 << 10, 0, -500 << 10],
+    [-500 << 10, 0, -500 << 10],
+    [0, 0, -1000 << 10],
+];
 /// Ships farther than this from the player are despawned (F927 recycles slots).
 pub const DESPAWN_RANGE: f64 = 30.0e6;
 /// The half-size of the box the port tests a hunting ship's beam against. The port has the model's
@@ -1198,9 +1221,47 @@ impl State {
     }
 }
 
+/// Port enhancement (`living_galaxy`): the persistent identity a spawned ship
+/// stands for, and why the director put it in the system. A save written with
+/// the enhancement carries it; a build without it ignores the field (the ship
+/// then runs its original AI as ordinary traffic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LifeLink {
+    pub identity: u64,
+    pub reason: LifeReason,
+}
+
+/// Why the living-galaxy director spawned a ship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LifeReason {
+    /// It was docked at one of the system's places when the player arrived.
+    Docked,
+    /// It arrived by hyperspace while the player was in the system.
+    Arrival,
+    /// A patrol, a lurking pirate or a hunter present in the system.
+    Patrol,
+    /// Sent to answer a distress call or a crime.
+    Response,
+    /// An escort of a convoy's freighter.
+    Escort,
+}
+
+/// Who last damaged a ship: [`PLAYER_ATTACKER`] for the player, else the
+/// attacking ship's id.
+pub const PLAYER_ATTACKER: u32 = u32::MAX;
+
 /// One NPC ship in the system flight frame.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NpcShip {
+    /// Port enhancement (`living_galaxy`): the persistent identity behind
+    /// this ship; `None` for the original's own traffic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<LifeLink>,
+    /// The last ship (or [`PLAYER_ATTACKER`]) whose shot hit this one. Not
+    /// saved: it only matters for the seconds after the hit, and a save
+    /// without the living galaxy stays as it was.
+    #[serde(skip)]
+    pub last_hit_by: Option<u32>,
     /// A stable id for the target lock (the slot index is not stable when a
     /// ship is destroyed and the list is compacted).
     pub id: u32,
@@ -1306,6 +1367,16 @@ pub struct NpcShip {
     /// its escorts with it ([`Self::take_placed`]).
     #[serde(skip)]
     pub placed: bool,
+    /// F750 ended this ship's interception this tick (state 4 to 1): its loop over the object
+    /// list hands every escort in state 0x0b whose `+0xfe` is this ship to F728 (snapped into
+    /// formation with the leader's rows and velocity) and state 1 against its `+0x100`. The
+    /// caller does that ([`Self::take_called_escorts`]).
+    #[serde(skip)]
+    pub called_escorts: bool,
+    /// F937 ran this tick: the ship set off its Energy Bomb (the caller runs
+    /// F936 over every object; [`Self::take_detonated`]).
+    #[serde(skip)]
+    pub detonated: bool,
     /// Tics since the scrambled ship's last AI step. F748 only looks at the door on the ship's
     /// own step (once per [`THINK_TICS`] from its creation), so the executed original attacks
     /// at the first step after the door opens: 143 frames after the launch on a 126-frame door.
@@ -1372,10 +1443,20 @@ pub struct NpcShip {
     pub dock_retry: f64,
     /// Seconds spent waiting for a bay or clearance.
     pub dock_wait: f64,
-    /// `+0xa0`: the word a mission script gave the ship (F672's name seed or
-    /// target 0x38).
+    /// `+0xa0`: F703's seed for a spawned ship, or the word a mission script
+    /// gave the ship (F672's name seed or target 0x38).
     #[serde(default)]
     pub seed: i32,
+    /// F773's type argument, which F703 indexes `DATA_006267` with to pick the
+    /// registration's name kind. 0 in an older save or for a ship the port
+    /// makes outside F773; [`registration_kind`] then uses the role's type.
+    #[serde(default)]
+    pub ai_type: u8,
+    /// `+0x124`: F703's F791 registration (`AB-123`). Empty until the caller
+    /// names the ship, which needs the cache's name table
+    /// ([`NpcShip::needs_registration`]).
+    #[serde(default)]
+    pub registration: String,
     /// `+0xfe` as a mission script set it (target 0x41, statements 41-43
     /// and 60), in the scripts' ids.
     #[serde(default)]
@@ -1490,6 +1571,8 @@ impl NpcShip {
         let (general, pylons) = fit_equipment(spec, role, laser, rng);
         let seed = rng.bounded(0x1_0000);
         Self {
+            life: None,
+            last_hit_by: None,
             id: 0,
             slot: 0,
             model: spec.model,
@@ -1545,6 +1628,8 @@ impl NpcShip {
             waypoint: [0; 3],
             pursuit: Pursuit::default(),
             placed: false,
+            called_escorts: false,
+            detonated: false,
             turned: false,
             missile_target: None,
             ecm_attempted: false,
@@ -1575,6 +1660,8 @@ impl NpcShip {
             dock_retry: 0.0,
             dock_wait: 0.0,
             seed: 0,
+            ai_type: 0,
+            registration: String::new(),
             script_target: 0,
             ai_code: None,
             class_flags: spec.class,
@@ -1849,8 +1936,12 @@ impl NpcShip {
         let pylon = (roll as usize & 7) + 1;
         let code = self.pylons[pylon - 1];
         if code == 0 {
-            // F941 returned 0, so F754 calls F937. The energy-bomb blast is not
-            // modelled; the rare fitted bit is still set and reported.
+            // F941 returned 0, so F754 calls F937: with an Energy Bomb fitted the
+            // ship sets it off (the caller's F936 pass) and the bit is cleared.
+            if self.general & ENERGY_BOMB_BIT != 0 {
+                self.general &= !ENERGY_BOMB_BIT;
+                self.detonated = true;
+            }
             return;
         }
         self.pylons[pylon - 1] = 0;
@@ -1918,7 +2009,11 @@ impl NpcShip {
         if self.leader.is_none() || !matches!(self.state, State::Escort) {
             return false;
         }
+        // F750/F751: `+0xff = 1` (state 1, not the state-4 interception) and the
+        // `+0x102..+0x106` words cleared.
         self.state = State::Attack;
+        self.attack_phase = 1;
+        self.waypoint = [0; 3];
         self.leader = None;
         self.formation = [0; 3];
         self.pass = 0.0;
@@ -2050,6 +2145,18 @@ impl NpcShip {
         parent
     }
 
+    /// F604/F605: the ship changed frame, so its velocity gains `change` (the
+    /// old frame's velocity less the new one's, millimetres a second) to keep
+    /// its true motion. The object words follow the float velocity.
+    pub fn convert_velocity(&mut self, change: [f64; 3]) {
+        for (component, delta) in self.velocity.iter_mut().zip(change) {
+            *component += delta;
+        }
+        self.motion.velocity = self
+            .velocity
+            .map(|v| (v / MM_PER_VELOCITY_UNIT).round().clamp(-2.0e9, 2.0e9) as i32);
+    }
+
     /// F610: `+0x150` reached zero, so F802's collision check is due.
     pub fn take_avoid_due(&mut self) -> bool {
         std::mem::take(&mut self.avoid_due)
@@ -2087,7 +2194,7 @@ impl NpcShip {
     /// The player attacked a clean ship: the police response. F783 clears the
     /// original's `DATA_008647` alert when a police ship's target is gone; the
     /// port's counterpart is that police and military ships engage a wanted
-    /// player. Traders and shuttles do not fight back.
+    /// player. Other ships answer through F789 ([`Self::turn_on_player`]).
     pub fn provoke(&mut self) -> bool {
         if !self.alive() || self.hostile || !matches!(self.role, Role::Police | Role::Military) {
             return false;
@@ -2097,6 +2204,63 @@ impl NpcShip {
         self.pass = 0.0;
         self.flee = 0.0;
         self.responding = true;
+        true
+    }
+
+    /// F778 for a hit from the player, through the state row's damage slot. F785 (rows
+    /// 0x01-0x05, 0x09 and 0x0b): `+0xb2` (the roll rate) takes `F1530 >> 6` and the ship
+    /// goes to state 3, F755/F756's break-away. The port runs it for a ship on the original
+    /// hunt and for a pirate escort still in formation. In the source the escort keeps
+    /// `+0xfe` (its leader) through state 3, so it would break away from, and then attack,
+    /// its own leader; the port first hands it to the player as F751 would (EXP-061).
+    /// Returns whether the ship answered. `missile_rng` is the shared pair, lent by the caller.
+    pub fn answer_player_hit(&mut self) -> bool {
+        if !self.alive() || self.limits.is_none() {
+            return false;
+        }
+        let escort =
+            self.role == Role::Pirate && self.state == State::Escort && self.leader.is_some();
+        if escort {
+            self.join_attack();
+        }
+        if !self.original_hunt() {
+            return false;
+        }
+        self.missile_rng.next_u16();
+        self.motion.rate[1] = ((self.missile_rng.a as i32) >> 6) as i16;
+        self.state = State::Pass;
+        self.attack_phase = 3;
+        true
+    }
+
+    /// F778 for a hit from the player on a ship in rows 0x00 (navigation), 0x08 (new target) or
+    /// 0x0a (patrol escort): F789 sets `+0xfe` to the player and state 1, so a trader, shuttle
+    /// or escort the player shoots turns and attacks. The port's [`State::Transit`] is rows
+    /// 0x00/0x08 and a non-pirate [`State::Escort`] row 0x0a (a pirate escort is row 0x0b, F785,
+    /// [`Self::answer_player_hit`]). Parked, holding, docking and departing ships have no F789
+    /// (rows 0x06, 0x07, 0x0d-0x0f and the station cycle). F790's offence report is the
+    /// caller's legal path. Returns whether the ship turned.
+    pub fn turn_on_player(&mut self) -> bool {
+        if !self.alive() {
+            return false;
+        }
+        let f789 = match self.state {
+            State::Transit => true,
+            State::Escort => self.role != Role::Pirate,
+            _ => false,
+        };
+        if !f789 {
+            return false;
+        }
+        self.hostile = true;
+        self.state = State::Attack;
+        self.attack_phase = 1;
+        self.waypoint = [0; 3];
+        self.npc_target = None;
+        self.leader = None;
+        self.formation = [0; 3];
+        self.pass = 0.0;
+        self.flee = 0.0;
         true
     }
 
@@ -2663,8 +2827,9 @@ impl NpcShip {
         {
             return None;
         }
-        // F724 (state 2) is the only state that asks F931 for a shot, once a frame.
-        if self.original_hunt() && self.attack_phase != 2 {
+        // F724 (state 2) is the only state that asks F931 for a shot, once a frame. A ship on
+        // the original physics in any other state (formation, transit, fleeing) does not fire.
+        if self.limits.is_some() && !(self.original_hunt() && self.attack_phase == 2) {
             return None;
         }
         let code = self.laser?;
@@ -2696,6 +2861,18 @@ impl NpcShip {
 
     /// A hostile hunting the player with the original's object physics: F750, F753 and F755 run
     /// its AI instead of the port's standoff approximation.
+    /// F751's test of an escort's leader: `+0xff == 1`, the attack's state 1. The interception
+    /// (state 4, `attack_phase` 0) does not count, so a pirate group keeps formation until its
+    /// leader closes. A leader outside the original hunt (no statistics, or fighting another
+    /// ship) keeps the port's rule: any attack or pass.
+    pub fn escorts_join(&self) -> bool {
+        if self.original_hunt() {
+            self.state == State::Attack && self.attack_phase == 1
+        } else {
+            matches!(self.state, State::Attack | State::Pass)
+        }
+    }
+
     fn original_hunt(&self) -> bool {
         self.limits.is_some() && self.state_hunts()
     }
@@ -2721,6 +2898,7 @@ impl NpcShip {
                 if class < 10 {
                     self.attack_phase = 1;
                     self.waypoint = [0; 3];
+                    self.called_escorts = true;
                 }
             }
             // F755 = F732 + F756.
@@ -2745,6 +2923,45 @@ impl NpcShip {
                 }
             }
         }
+    }
+
+    /// The hunting AI step: [`Self::hunt_step`], and when it ends the interception (F750's
+    /// state 4 to 1), F750's own call to F753 on the same step. F753 asks F610 afresh, toward
+    /// the target itself now that the waypoint is cleared, so the attack's first thrust and turn
+    /// come at once rather than a game second later.
+    fn f750(
+        &mut self,
+        detail: &crate::autopilot::Detail,
+        target: [i64; 3],
+        limits: &crate::thrust::Limits,
+    ) {
+        let intercepting = self.state == State::Attack && self.attack_phase == 0;
+        self.hunt_step(detail, limits);
+        if intercepting && self.state == State::Attack && self.attack_phase == 1 {
+            let detail = crate::autopilot::guide_detail(
+                &self.motion,
+                self.position,
+                target,
+                [0; 3],
+                limits,
+                1,
+                0,
+            );
+            self.motion.thrust = detail.guidance.thrust;
+            self.motion.cap = detail.guidance.cap;
+            self.motion.autopilot = detail.guidance.turns;
+            self.hunt_step(&detail, limits);
+        }
+    }
+
+    /// Whether the ship set off its Energy Bomb this tick (cleared by the call).
+    pub fn take_detonated(&mut self) -> bool {
+        std::mem::take(&mut self.detonated)
+    }
+
+    /// Whether F750 ended this ship's interception this tick (cleared by the call).
+    pub fn take_called_escorts(&mut self) -> bool {
+        std::mem::take(&mut self.called_escorts)
     }
 
     /// F749: back to the interception (state 4) with a random waypoint round the target.
@@ -2775,6 +2992,21 @@ impl NpcShip {
         self.velocity = velocity.map(|v| f64::from(v) * MM_PER_VELOCITY_UNIT);
         self.speed = length(self.velocity);
         self.placed = true;
+    }
+
+    /// F728: an escort takes its leader's rows (`rotation`) and velocity and moves to
+    /// `position` (the leader's plus the formation offset). Its thrust words are left as
+    /// they are.
+    pub fn snap_to(&mut self, position: [i64; 3], velocity: [i32; 3], rotation: [[i32; 3]; 3]) {
+        self.position = position;
+        self.motion.position = position;
+        self.motion.velocity = velocity;
+        self.motion.orientation = rotation;
+        let rows = rotation.map(|row| normalise(row.map(f64::from)));
+        self.forward = rows[2];
+        self.up = rows[1];
+        self.velocity = velocity.map(|v| f64::from(v) * MM_PER_VELOCITY_UNIT);
+        self.speed = length(self.velocity);
     }
 
     /// Whether F597's accelerated branch placed the ship this tick (cleared by the call).
@@ -2903,6 +3135,13 @@ impl NpcShip {
                             target[k] + (i64::from(self.waypoint[k]) << 10)
                         });
                         self.place_at(aim, self.pursuit.velocity);
+                        // F597 returns distance class 0 (`[ebp+0x14] = 0`) to F750, whose
+                        // state 4 then ends the interception: state 1, waypoint cleared, and the
+                        // ship attacks. Skipping that left it re-placed at the waypoint on every
+                        // AI step with its thrust cleared, sitting still and never firing.
+                        let mut arrived = detail;
+                        arrived.guidance.distance_shift = 0;
+                        self.f750(&arrived, target, limits);
                         return;
                     }
                 }
@@ -2914,7 +3153,7 @@ impl NpcShip {
             hunt = Some(detail);
         }
         if let (true, Some(detail)) = (hunting, hunt) {
-            self.hunt_step(&detail, limits);
+            self.f750(&detail, target, limits);
         }
         let motion = &mut self.motion;
         // F725: F585 turns the rows first, then F601 applies the thrust along the new rows.
@@ -3493,15 +3732,23 @@ pub struct Persisted {
 }
 
 /// F675: the ships that follow the player through a jump. The original keeps a
-/// pirate (class 0xfb) within 0x10 of the player and escape pods (model 0x9a);
-/// the port has no pods and uses [`PERSIST_RANGE`].
+/// pirate (class 0xfb) within 0x10 of the player (the port uses
+/// [`PERSIST_RANGE`]); F678's departure clouds (model 0x9a) are the
+/// navigator's `arriving` list.
 pub fn persist(ships: &[NpcShip], player: [i64; 3]) -> Vec<Persisted> {
     ships
         .iter()
         .filter(|ship| ship.alive())
         .filter(|ship| ship.is_hostile())
         .filter(|ship| distance_between(ship.position, player) <= PERSIST_RANGE)
-        .map(|ship| Persisted {
+        .map(|ship| Persisted::of(ship, player))
+        .collect()
+}
+
+impl Persisted {
+    /// The record F675 keeps for `ship`, its offset taken from `player`.
+    pub fn of(ship: &NpcShip, player: [i64; 3]) -> Persisted {
+        Persisted {
             model: ship.model,
             role: ship.role,
             name: ship.name.clone(),
@@ -3519,7 +3766,7 @@ pub fn persist(ships: &[NpcShip], player: [i64; 3]) -> Vec<Persisted> {
             shield_strength: ship.shield_strength,
             rating: ship.rating,
             cargo: ship.cargo,
-            hostile: true,
+            hostile: ship.is_hostile(),
             laser: ship.laser,
             guns: ship.guns,
             general: ship.general,
@@ -3541,8 +3788,8 @@ pub fn persist(ships: &[NpcShip], player: [i64; 3]) -> Vec<Persisted> {
                 post_mode: ship.ai_state(),
                 ..ship.jump
             },
-        })
-        .collect()
+        }
+    }
 }
 
 /// F680/F682: what the carried ships do when the player arrives. F680 writes
@@ -3603,6 +3850,8 @@ pub fn restore(records: &[Persisted], player: [i64; 3], first_id: u32) -> Vec<Np
                 (State::Attack, 0.0)
             };
             NpcShip {
+                life: None,
+                last_hit_by: None,
                 id: first_id + index as u32,
                 slot: 0,
                 model: record.model,
@@ -3648,6 +3897,8 @@ pub fn restore(records: &[Persisted], player: [i64; 3], first_id: u32) -> Vec<Np
                 waypoint: [0; 3],
                 pursuit: Pursuit::default(),
                 placed: false,
+                called_escorts: false,
+                detonated: false,
                 turned: false,
                 missile_target: None,
                 ecm_attempted: false,
@@ -3674,6 +3925,8 @@ pub fn restore(records: &[Persisted], player: [i64; 3], first_id: u32) -> Vec<Np
                 dock_retry: 0.0,
                 dock_wait: 0.0,
                 seed: 0,
+                ai_type: 0,
+                registration: String::new(),
                 script_target: 0,
                 ai_code: None,
                 class_flags: record.class_flags,
@@ -4174,6 +4427,68 @@ pub fn contract_target(
     ship
 }
 
+/// F936's damage: F953 with 0x105 for every ship in reach.
+pub const BOMB_DAMAGE: u32 = 0x105;
+
+/// F936's reach: F590's distance class 0x11 or less, the largest axis of the
+/// separation below `2^(13 + 0x11 + 1)` mm (class 10 is the `2^23` of
+/// [`COMBAT_RANGE`]).
+pub fn within_bomb_range(from: [i64; 3], to: [i64; 3]) -> bool {
+    (0..3)
+        .map(|k| to[k].wrapping_sub(from[k]).unsigned_abs())
+        .max()
+        .unwrap_or(0)
+        < 1 << 31
+}
+
+/// `DATA_006267` (`ffedat.asm:10111`): the F791 name kind F703 gives a ship of
+/// each F773 type. 0x12 is `AB-123`, 0x13 ` +123A`, 0x14 `AB*  1`, 0x0e a
+/// police name; 0x1f is not one of F791's ported kinds.
+pub const REGISTRATION_KINDS: [u8; 20] = [
+    0x12, 0x12, 0x13, 0x12, 0x14, 0x12, 0x12, 0x12, 0x1f, 0x1f, 0x12, 0x12, 0x12, 0x12, 0x0e, 0x12,
+    0x12, 0x1f, 0x00, 0x00,
+];
+
+/// The F791 kind for a ship's registration. A type the port did not record
+/// uses its role's; kind 0x1f (types 8, 9 and 0x11, F690's Thargoids among
+/// them) and a type outside the table fall back to 0x12 (a recorded gap).
+pub fn registration_kind(ai_type: u8, role: Role) -> u32 {
+    let ai_type = if ai_type == 0 {
+        role.f773_type()
+    } else {
+        ai_type
+    };
+    match REGISTRATION_KINDS.get(usize::from(ai_type)) {
+        Some(&kind) if kind != 0 && kind != 0x1f => u32::from(kind),
+        _ => 0x12,
+    }
+}
+
+impl NpcShip {
+    /// Whether [`Self::registration`] is still to be made.
+    pub fn needs_registration(&self) -> bool {
+        self.registration.is_empty()
+    }
+
+    /// F703's registration from the name table: F791 of the ship's kind and
+    /// seed. A ship the port made outside F773 has no F703 seed; its id gives a
+    /// stable one instead.
+    pub fn make_registration(&self, names: &crate::names::Names<'_>) -> String {
+        let seed = if self.seed != 0 {
+            self.seed as u32
+        } else {
+            (self.id.wrapping_add(1))
+                .wrapping_mul(0x4a0d)
+                .wrapping_add(self.model)
+        };
+        names
+            .generate(registration_kind(self.ai_type, self.role), seed)
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| format!("#{}", self.id))
+    }
+}
+
 /// The port's capital-ship orbit off a station's surface (F699's aux trader).
 pub const CAPITAL_ORBIT: f64 = 20.0e6;
 
@@ -4473,16 +4788,11 @@ pub fn spawn(
             leader = Some(id);
         } else {
             // F695's escort: +0xfe is the leader, +0x100 the target, and the
-            // +0x102..+0x106 words a station in the leader's frame. The words are
-            // 500/-500 in the original's position units; the port scales them to
-            // its frame (0.4e6/0.6e6) so the escorts are visibly apart.
+            // +0x102..+0x106 words a station in the leader's frame (F695's words, see
+            // `PIRATE_FORMATION`).
             ship.state = State::Escort;
             ship.leader = leader;
-            ship.formation = if i == 1 {
-                [400_000, 0, -400_000]
-            } else {
-                [-400_000, 0, -600_000]
-            };
+            ship.formation = PIRATE_FORMATION[if i == 1 { 0 } else { 1 }];
         }
         ships.push(ship);
     }
@@ -4503,8 +4813,12 @@ pub fn spawn_plan(
     plan: &[crate::spawn::Spawned],
     police: Option<u32>,
     spec: impl Fn(u32) -> Option<Spec>,
+    orbit: impl Fn(i32, u32) -> Option<([i64; 3], [i32; 3])>,
 ) -> Vec<NpcShip> {
     use crate::spawn::Role as Planned;
+    // The last leader's F702 place and velocity words: F771 copies the
+    // leader for each escort, and F729 then holds the escort in formation.
+    let mut leader_orbit: Option<([i64; 3], [i32; 3])> = None;
     let nearest = anchors
         .iter()
         .copied()
@@ -4568,10 +4882,28 @@ pub fn spawn_plan(
                 let home = anchor.unwrap_or(nearest);
                 (Role::Shuttle, home.position, home.position)
             }
+            Planned::PirateLeader
+                if planned
+                    .orbit
+                    .and_then(|(longitude, phase)| orbit(longitude, phase))
+                    .is_some() =>
+            {
+                // F694/F695/F696 call F702 with `0x5000:0x33`: F1507 places the
+                // leader on that orbit round the root from F702's pair.
+                leader_orbit = planned
+                    .orbit
+                    .and_then(|(longitude, phase)| orbit(longitude, phase));
+                let position = leader_orbit.map_or(player, |(at, _)| at);
+                (Role::Pirate, position, nearest.position)
+            }
             Planned::PirateLeader | Planned::PirateEscort => {
-                // F702/F1507: a random phase on the system-wide orbit round the star (the
-                // origin), with the original's spread in height (its two traced pirates sit at
-                // 0.3 and 0.05 of the radius above the plane).
+                // Without F702's words (or the sine table): a random phase on the
+                // system-wide orbit round the star (the origin), with the
+                // original's spread in height (its two traced pirates sit at 0.3
+                // and 0.05 of the radius above the plane).
+                if planned.role == Planned::PirateLeader {
+                    leader_orbit = None;
+                }
                 let phase = f64::from(rng.bounded(16_384)) / 16_384.0 * std::f64::consts::TAU;
                 let height = (f64::from(rng.bounded(16_384)) / 16_384.0 - 0.5) * 0.8;
                 let (flat, up) = (height.cos() * PIRATE_ORBIT, height.sin() * PIRATE_ORBIT);
@@ -4586,6 +4918,10 @@ pub fn spawn_plan(
         let mut ship = NpcShip::new(&spec, role, position, holder, &mut rng);
         ship.type_name = type_name;
         ship.id = id;
+        // F703: `+0xa0` is the F1530 word F773 drew; its type picks the
+        // registration's name kind (the caller names the ship).
+        ship.seed = planned.outfit.seed as i32;
+        ship.ai_type = planned.outfit.ai_type;
         // F773's outfit chose the drive and the fuel; F776/F901 need them.
         ship.drive = planned.outfit.drive;
         ship.cargo_fuel = planned.outfit.fuel;
@@ -4628,6 +4964,13 @@ pub fn spawn_plan(
                     .unwrap_or(ship.bounty);
                 leader = Some(id);
                 escorts = 0;
+                // F1507's `+0x8c` velocity words; F702 zeroes the yaw rate and
+                // side thrust (a new ship's are zero already).
+                if let Some((_, words)) = leader_orbit {
+                    ship.motion.velocity = words;
+                    ship.velocity = words.map(|v| f64::from(v) * MM_PER_VELOCITY_UNIT);
+                    ship.speed = ship.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+                }
             }
             Planned::PirateEscort => {
                 ship.bounty = planned
@@ -4637,15 +4980,17 @@ pub fn spawn_plan(
                 escorts += 1;
                 ship.state = State::Escort;
                 ship.leader = leader;
-                ship.formation = match escorts {
-                    1 => [400_000, 0, -400_000],
-                    2 => [-400_000, 0, -600_000],
-                    _ => [0, 0, -800_000],
-                };
+                ship.formation = PIRATE_FORMATION[escorts.clamp(1, 3) - 1];
                 // F695 spawns an escort at its leader's formation offset, so the group
                 // arrives together rather than scattered round the whole orbit.
                 if let Some(head) = leader.and_then(|id| ships.get(id as usize)) {
                     ship.position = add(head.position, ship.formation);
+                    if leader_orbit.is_some() {
+                        // F771's copy carries the leader's velocity.
+                        ship.motion.velocity = head.motion.velocity;
+                        ship.velocity = head.velocity;
+                        ship.speed = head.speed;
+                    }
                 }
             }
             Planned::Thargoid => {}
@@ -4764,6 +5109,15 @@ fn distance_between(a: [i64; 3], b: [i64; 3]) -> f64 {
 mod tests {
     use super::*;
     use crate::traffic::{Reply, Starport, CLEARANCE_SECONDS};
+
+    #[test]
+    fn f936_reach_is_the_largest_axis_under_two_to_the_31() {
+        let at = [10, -20, 30];
+        assert!(within_bomb_range(at, at));
+        assert!(within_bomb_range(at, [10 + (1 << 31) - 1, -20, 30]));
+        assert!(!within_bomb_range(at, [10, -20 - (1 << 31), 30]));
+        assert!(!within_bomb_range([0; 3], [0, 0, 1 << 40]));
+    }
 
     fn details() -> Details {
         // Ross 154's F869 report: bytes [128, 1, 2, 3, 0].
@@ -5082,6 +5436,31 @@ mod tests {
             },
         ];
         assert_eq!(ship.update_frame_of_reference(&candidates), 5);
+    }
+
+    #[test]
+    fn a_frame_change_keeps_the_ships_true_motion() {
+        // F604/F605: the old frame's velocity is added and the new one's
+        // subtracted, so the ship's motion in the root frame is unchanged.
+        let spec = spec(0x17).unwrap();
+        let mut ship = NpcShip::new(
+            &spec,
+            Role::Trader,
+            [0, 0, 1 << 20],
+            [0; 3],
+            &mut Random::new(1, 2),
+        );
+        ship.velocity = [100.0, -50.0, 0.0];
+        let (old_frame, new_frame) = ([30_000.0, 0.0, 0.0], [0.0, 7_000.0, 0.0]);
+        let before: [f64; 3] = std::array::from_fn(|k| ship.velocity[k] + old_frame[k]);
+        ship.convert_velocity(std::array::from_fn(|k| old_frame[k] - new_frame[k]));
+        let after: [f64; 3] = std::array::from_fn(|k| ship.velocity[k] + new_frame[k]);
+        assert_eq!(before, after);
+        assert_eq!(
+            ship.motion.velocity,
+            ship.velocity
+                .map(|v| (v / MM_PER_VELOCITY_UNIT).round() as i32)
+        );
     }
 
     #[test]
@@ -5466,6 +5845,52 @@ mod tests {
         ship
     }
 
+    /// F703 names a ship by `DATA_006267[type]`; the port's own ships use their
+    /// role's type, and kind 0x1f (not a ported F791 kind) falls back to 0x12.
+    #[test]
+    fn f703_picks_the_registration_kind_by_type() {
+        assert_eq!(registration_kind(1, Role::Trader), 0x12);
+        assert_eq!(registration_kind(2, Role::Military), 0x13);
+        assert_eq!(registration_kind(4, Role::Trader), 0x14);
+        assert_eq!(registration_kind(0xe, Role::Police), 0x0e);
+        assert_eq!(registration_kind(0xa, Role::Pirate), 0x12);
+        assert_eq!(registration_kind(0x11, Role::Thargoid), 0x12);
+        assert_eq!(registration_kind(0, Role::Police), 0x0e);
+        assert_eq!(registration_kind(0, Role::Military), 0x13);
+        assert_eq!(registration_kind(0x40, Role::Trader), 0x12);
+        let ship = aimed_ship(Role::Trader, [0, 0, 1], [0, 0, 0]);
+        assert!(ship.needs_registration());
+    }
+
+    /// F778's damage slots for a hit from the player: F789 turns a ship in transit on the player
+    /// in state 1; a parked ship (F790 only) and a pirate escort (F785) do not take that path.
+    #[test]
+    fn a_shot_trader_in_transit_turns_on_the_player() {
+        let limits = crate::thrust::Limits {
+            axes: [[3270, -3270], [3270, -3270], [8720, -3270]],
+        };
+        let mut trader = aimed_ship(Role::Trader, [0, 0, 2_000_000], [0, 0, 0]);
+        trader.limits = Some(limits);
+        trader.begin_transit(3, [0, 0, 9_000_000]);
+        assert!(!trader.hostile);
+        assert!(trader.turn_on_player());
+        assert!(trader.hostile);
+        assert_eq!((trader.state, trader.attack_phase), (State::Attack, 1));
+        assert_eq!(trader.npc_target, None);
+        // It now hunts and can fire: the AI step runs F753 against the player.
+        assert!(trader.escorts_join());
+
+        let mut parked = aimed_ship(Role::Trader, [0, 0, 2_000_000], [0, 0, 0]);
+        parked.state = State::Hold;
+        assert!(!parked.turn_on_player());
+        assert!(!parked.hostile);
+
+        let mut wing = aimed_ship(Role::Pirate, [0, 0, 2_000_000], [0, 0, 0]);
+        wing.state = State::Escort;
+        wing.leader = Some(1);
+        assert!(!wing.turn_on_player(), "a pirate escort is F785's");
+    }
+
     /// F597's accelerated branch: at 10000x a pirate 40,000 km out is placed at its waypoint
     /// beside the player with the player's velocity; at 1x the same ship flies.
     #[test]
@@ -5485,11 +5910,23 @@ mod tests {
         };
         ship.tick(0.02, 994, player, None);
         assert!(ship.take_placed());
-        assert_ne!(ship.waypoint, [0; 3], "F749 picks the waypoint first");
         let distance = length(ship.position.map(|v| v as f64));
         assert!(distance < 2.0e6, "placed {distance} mm away");
         assert_eq!(ship.motion.velocity, [100, 0, -50]);
-        assert_eq!(ship.motion.thrust, [0; 3]);
+        // F750 sees class 0: the interception is over, F750 calls its escorts and runs F753 at
+        // once, so the attack's thrust and turn are set on the same step.
+        assert_ne!(ship.attack_phase, 0, "the placed pirate attacks");
+        assert!(ship.take_called_escorts());
+        assert_eq!(ship.waypoint, [0; 3]);
+        assert_ne!(ship.motion.thrust, [0; 3], "F753's thrust");
+        // It is not placed again: it flies and fights from where it was put.
+        let placed_at = ship.position;
+        for _ in 0..50 {
+            ship.tick(0.02, 994, player, None);
+            assert!(!ship.take_placed(), "placed again");
+        }
+        assert_ne!(ship.position, placed_at, "the pirate sits still");
+        assert_ne!(ship.attack_phase, 0);
 
         let mut slow = aimed_ship(Role::Pirate, far, player);
         slow.limits = Some(limits);

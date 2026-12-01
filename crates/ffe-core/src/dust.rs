@@ -7,8 +7,9 @@
 //! - **F1035** (`ffe.asm:76306`, the flight frame's spawner) runs once per
 //!   flight frame when `DATA_008867` (the altitude F1033 measured) is at or
 //!   above `0x1312d00` (20,000,000 mm = 20 km). Below that it calls the empty
-//!   F1015/F1016/F1017 chain; above it calls F1036 (the surface/asteroid
-//!   spawner, not modelled here) and then the dust gate.
+//!   F1015/F1016/F1017 chain; above it calls F1036 (the asteroid spawner,
+//!   `effects::f1036_asteroid`, through [`Field::advance_with`]) and then the
+//!   dust gate.
 //! - The gate order is: `DATA_009018` (the player flag byte at `+0x3f51`,
 //!   "Space dust, clouds etc") non-zero, `DATA_008630` negative (the flight
 //!   module active; `ffedat.lst:27749` documents `0xff` active / `0x7f`
@@ -410,6 +411,18 @@ impl Field {
     /// original's frame timer. The spawn offset and cull use `spawn.position`,
     /// the player's current position.
     pub fn advance(&mut self, elapsed: f64, spawn: &Spawn) -> Tick {
+        self.advance_with(elapsed, spawn, |_| {})
+    }
+
+    /// [`Self::advance`] with F1035's F1036 call: at or above
+    /// [`MIN_ALTITUDE`], `f1036` runs on the shared pair before each attempt's
+    /// dust gate, as F1035 calls it.
+    pub fn advance_with(
+        &mut self,
+        elapsed: f64,
+        spawn: &Spawn,
+        mut f1036: impl FnMut(&mut Random),
+    ) -> Tick {
         let mut tick = Tick::default();
         let elapsed = if elapsed.is_finite() {
             elapsed.clamp(0.0, MAX_FRAME_SECONDS)
@@ -420,6 +433,9 @@ impl Field {
         while self.frame_carry >= FRAME_MICROS {
             self.frame_carry -= FRAME_MICROS;
             tick.attempts += 1;
+            if spawn.altitude >= MIN_ALTITUDE {
+                f1036(&mut self.rng);
+            }
             if self.attempt(spawn).is_ok() {
                 tick.spawned += 1;
             }

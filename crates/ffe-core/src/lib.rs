@@ -1,10 +1,12 @@
 //! Native simulation primitives: no I/O, wall clock, GPU, or legacy runtime.
 
+pub mod adverts;
 pub mod autopilot;
 pub mod bbs;
 pub mod bulletin;
 pub mod calendar;
 pub mod collision;
+pub mod crew;
 pub mod dust;
 pub mod effects;
 pub mod equipment;
@@ -27,6 +29,7 @@ pub mod market;
 pub mod message_strings;
 pub mod mining;
 pub mod missile;
+pub mod missing_person;
 pub mod missions;
 pub mod model;
 pub mod model_animation;
@@ -54,6 +57,7 @@ pub mod pads;
 pub mod physics;
 pub mod player;
 pub mod police;
+pub mod police_desk;
 pub mod script;
 pub mod second_events;
 pub mod sector;

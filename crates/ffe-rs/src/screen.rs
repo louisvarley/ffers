@@ -436,6 +436,30 @@ pub struct ContractRow {
     pub wide: bool,
 }
 
+/// F313's crew roster page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrewRoster {
+    /// Each member's F791 name and weekly salary (`0x9c19`, "$20.0").
+    pub rows: Vec<(String, String)>,
+    /// `0x9c1a`'s amount owed to the crew, when anything is (`+0x50d4`).
+    pub owed: Option<String>,
+    /// `0x9c1b`'s next payday ("Next wage due at midnight on ...").
+    pub next_due: String,
+    /// `0x9c1b`'s "Crew Needed (After Commander)" (`+0x502c`).
+    pub needed: u8,
+}
+
+/// F313's hot areas: member `i`'s marker, eight pixels wide left of its name.
+/// The first twelve names are at x 0x18, the rest at 0x72, from y 0x23 nine
+/// pixels apart (`ffe.asm:24953-25006`). The click is action `0x80 + i`.
+pub fn crew_click(x: i32, y: i32, count: usize) -> Option<usize> {
+    (0..count.min(24)).find(|&i| {
+        let column = if i < 12 { 0x18 } else { 0x72 };
+        let top = 0x23 + 9 * (i % 12) as i32;
+        (column - 20..=column - 12).contains(&x) && (top..=top + 8).contains(&y)
+    })
+}
+
 /// One line of F317's mining equipment list (0xa200/0xa201).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MiningRow {
@@ -661,6 +685,8 @@ pub struct Screen {
     /// `enhancement-17`: the most urgent contract's two tracker lines, and whether it is
     /// overdue (drawn red), for this frame.
     pub mission_tracker: Option<([String; 2], bool)>,
+    /// F343's in-flight comms list: each row's text and whether it has a button.
+    pub comms: Option<Vec<(String, bool)>>,
     /// The energy pool (`+0x11e`) and heat (`+0xea`) F270's first two bars show.
     pub energy: u32,
     pub heat: u16,
@@ -670,6 +696,12 @@ pub struct Screen {
     pub target_hud: Option<TargetHud>,
     /// F1099's target shields/hull text, when the target is a ship with that state.
     pub target_damage: Option<TargetDamage>,
+    /// F1099's lines before the hull: the ship type and drive (0x8625/0x8626),
+    /// or a hyperspace cloud's (0x8630..0x8632).
+    pub target_info: Vec<String>,
+    /// F1099's lines after the shields: "Hyp.Analyser" (0x862f), the bounty
+    /// (0x8634).
+    pub target_notes: Vec<String>,
     /// `enhancement-9`: the selected NPC's relative speed line, after the hull
     /// and shields. `None` (the original path) with the toggle off.
     pub target_speed: Option<String>,
@@ -706,6 +738,8 @@ pub struct Screen {
     pub profile: Option<ffe_core::status::Profile>,
     /// F294's page: each commodity carried and its tonnes.
     pub cargo_inventory: Option<Vec<(String, u16)>>,
+    /// F313's crew roster.
+    pub crew_roster: Option<CrewRoster>,
     /// F295's passenger and small items roster.
     pub roster: Option<Vec<RosterRow>>,
     /// F316's outstanding contracts.
@@ -1180,11 +1214,14 @@ impl Screen {
             fixed_laser: false,
             velocity_markers: false,
             mission_tracker: None,
+            comms: None,
             energy: 0,
             heat: 0,
             drive: 0,
             target_hud: None,
             target_damage: None,
+            target_info: Vec::new(),
+            target_notes: Vec::new(),
             target_speed: None,
             combat_labels: Vec::new(),
             npc_button: false,
@@ -1200,6 +1237,7 @@ impl Screen {
             messages_visible: true,
             profile: None,
             cargo_inventory: None,
+            crew_roster: None,
             roster: None,
             contracts: None,
             mining_list: None,
@@ -1602,22 +1640,28 @@ impl Screen {
                 }
             }
         }
-        if let Some(damage) = self.target_damage {
-            let hull = damage.hull;
-            let mut lines = vec![format!("Hull: {}.{}%", hull / 10, hull % 10)];
-            match damage.shields {
-                Some(shields) => {
-                    lines.push(format!("Shields: {shields}.0%"));
-                    lines.push(format!("Shield Strength {}", damage.shield_strength));
+        if self.target_damage.is_some() || !self.target_info.is_empty() {
+            // F1099: 0x8625/0x8626 open with the ship type and drive (or 0x8630..
+            // 0x8632's cloud lines), then the hull and shields, then the notes.
+            let mut lines = self.target_info.clone();
+            if let Some(damage) = self.target_damage {
+                let hull = damage.hull;
+                lines.push(format!("Hull: {}.{}%", hull / 10, hull % 10));
+                match damage.shields {
+                    Some(shields) => {
+                        lines.push(format!("Shields: {shields}.0%"));
+                        lines.push(format!("Shield Strength {}", damage.shield_strength));
+                    }
+                    None => lines.push("Shields: None".to_owned()),
                 }
-                None => lines.push("Shields: None".to_owned()),
             }
+            lines.extend(self.target_notes.iter().cloned());
             for (index, line) in lines.iter().enumerate() {
                 self.text(235, 1 + index * 10, line, 15);
             }
             // enhancement-9: the relative-speed line follows the hull/shields.
             let speed = self.target_speed.clone();
-            if let Some(speed) = speed {
+            if let Some(speed) = speed.filter(|_| self.target_damage.is_some()) {
                 self.text(235, 1 + lines.len() * 10, &speed, 15);
             }
         }
@@ -2389,6 +2433,45 @@ impl Screen {
             let pay = format!("${}", row.reward);
             self.shadow_text(162, y, &pay, TEXT);
         }
+    }
+
+    /// F313's crew roster: F318's `0x9c08` title and headings, then each member
+    /// behind the marker bitmap 0x31 at (x-18,y-1) with its name and salary
+    /// (`0x9c19`), twelve to a column from (0x18,0x23) nine pixels apart, the
+    /// second column at x 0x72; `0x9c1a`'s money owed at (6,0x82) and `0x9c1b`'s
+    /// payday and requirement at (6,0x91). The salary column sits past the
+    /// widest name (F1399's tab position is approximated).
+    fn draw_crew_roster(&mut self, roster: &CrewRoster) {
+        const TEXT: u8 = 0x0f;
+        self.shadow_text(30, 5, "CREW ROSTER", STATUS_TITLE);
+        /// The salary column past the name's start.
+        const SALARY: i32 = 0x46;
+        self.shadow_text(1, 0x19, "Dismiss  Crew Member", STATUS_TITLE);
+        self.shadow_text(0x18 + SALARY, 0x19, "Salary", STATUS_TITLE);
+        for (index, (name, salary)) in roster.rows.iter().take(24).enumerate() {
+            let x = if index < 12 { 0x18 } else { 0x72 };
+            let y = 0x23 + 9 * (index % 12) as i32;
+            if let Some(marker) = &self.marker {
+                marker.blit_colours(&mut self.frame, &self.palette, x - 0x12, y - 1);
+            }
+            self.shadow_text(x, y, name, TEXT);
+            self.shadow_text(x + SALARY, y, salary, TEXT);
+        }
+        if let Some(owed) = &roster.owed {
+            self.shadow_text(6, 0x82, &format!("Cash Owed to crew: {owed}"), TEXT);
+        }
+        self.shadow_text(
+            6,
+            0x91,
+            &format!("Next wage due at midnight on {}", roster.next_due),
+            TEXT,
+        );
+        self.shadow_text(
+            6,
+            0x9b,
+            &format!("Crew Needed (After Commander): {}", roster.needed),
+            TEXT,
+        );
     }
 
     /// F317's mining equipment list: F318's `0x9c0a` title, then up to twelve
@@ -3175,6 +3258,10 @@ impl Screen {
             if let Some(left) = self.hyperspace_charge.take().filter(|_| !dying) {
                 self.draw_jump_countdown("CHARGING", left);
             }
+            // F343: the comms list, over the view.
+            if let Some(rows) = self.comms.clone().filter(|_| !dying) {
+                self.draw_comms(&rows);
+            }
         }
         // The original HUD now owns the top rows and the lower left: the port's
         // top bar, controls button, SPEED line and status/map/autopilot block are
@@ -3192,6 +3279,9 @@ impl Screen {
             }
             if let Some(items) = self.cargo_inventory.clone() {
                 self.draw_cargo_inventory(&items);
+            }
+            if let Some(roster) = self.crew_roster.clone() {
+                self.draw_crew_roster(&roster);
             }
             if let Some(rows) = self.roster.clone() {
                 self.draw_roster(&rows);
@@ -3243,12 +3333,13 @@ impl Screen {
         // (0x4ac60), then F1683 (0x4c164) copies (0, 0, 0x200) unchanged.
         if world && self.stars_visible && self.surface_sky.is_none() {
             if let Some(scene) = scene {
-                let world_axes = self
-                    .discs
-                    .iter()
-                    .find(|disc| disc.star)
-                    .map_or(camera.axes, |star| star.orientation);
-                let rows = world_axes.map(|axis| camera.direction(axis));
+                // F1775 takes the camera object's own rows (F1679's absolute
+                // rows inside a rotating frame), so the sky is fixed to the
+                // system's axes. It must not follow the star's F866 spin, which
+                // turned the sky round the ship under time acceleration.
+                const SYSTEM_AXES: [[f64; 3]; 3] =
+                    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                let rows = SYSTEM_AXES.map(|axis| camera.direction(axis));
                 let origin = camera
                     .direction(camera.axes[2])
                     .map(|component| component * BACKGROUND_DEPTH);
@@ -3415,6 +3506,9 @@ impl Screen {
         }
         for text in prefs.texts() {
             self.shadow_text(text.x, text.y, text.text, text.colour);
+        }
+        if let Some((x, y, line, colour)) = prefs.commander_line() {
+            self.shadow_text(x, y, &line, colour);
         }
         if prefs.keyboard {
             if let Some(row) = rows.get(prefs.selected) {
@@ -3838,6 +3932,37 @@ impl Screen {
     /// Greedy word wrap at `width` logical pixels, using the same font metrics
     /// F1398 uses. A word longer than the line is kept whole (the original's
     /// wrap does the same).
+    /// F343's list (F332's layout 9): a row button at x 0x1e and the text,
+    /// wrapped, at x 0x32, from y 0xf in 30-pixel rows (taller when a row wraps).
+    fn draw_comms(&mut self, rows: &[(String, bool)]) {
+        use crate::comms;
+        const TEXT: u8 = 0x0f;
+        let wrapped: Vec<Vec<String>> = rows
+            .iter()
+            .map(|(text, _)| self.wrap_text(text, comms::TEXT_WIDTH))
+            .collect();
+        let counts: Vec<usize> = wrapped.iter().map(|lines| lines.len().max(1)).collect();
+        let tops = comms::row_tops(&counts);
+        let palette = self.palette;
+        for ((top, lines), (_, button)) in tops.iter().zip(&wrapped).zip(rows) {
+            if *button {
+                if let Some(Some(icon)) = self.dock_icons.first() {
+                    icon.blit_rgb(&mut self.frame, &palette, comms::BUTTON_X, *top);
+                }
+            }
+            for (line, text) in lines.iter().enumerate() {
+                self.shadow_text(comms::TEXT_X, top + 1 + 10 * line as i32, text, TEXT);
+            }
+        }
+    }
+
+    /// The comms list's line counts, for the caller's click test.
+    pub fn comms_line_counts(&self, rows: &[(String, bool)]) -> Vec<usize> {
+        rows.iter()
+            .map(|(text, _)| self.wrap_text(text, crate::comms::TEXT_WIDTH).len().max(1))
+            .collect()
+    }
+
     fn wrap_text(&self, message: &str, width: i32) -> Vec<String> {
         station::wrap_words(message, width, |text| self.font.width(text).unwrap_or(0))
     }

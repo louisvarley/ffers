@@ -41,7 +41,7 @@ const RANGES_2: &[u8] = b"\xff0\x07\xfdx\xff0\x08\xfd\x85\xff0\x09";
 
 /// `DATA_005301`: the drive classes' name codes (`ship+0xd0` indexes it).
 /// The names are the equipment table's.
-fn drive_name(class: i8) -> Vec<u8> {
+pub fn drive_name(class: i8) -> Vec<u8> {
     if class <= 0 {
         return b"None".to_vec();
     }

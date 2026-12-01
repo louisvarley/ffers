@@ -10,7 +10,7 @@ pub const USAGE: &str = "Usage: ffe-rs [--game <game files folder>] [--root <dat
 [--capture DIR] [--capture-planet DIR] [--capture-traffic DIR] [--capture-start DIR] \
 [--capture-prefs DIR] [--capture-intro DIR] [--capture-display DIR] \
 [--capture-gameover DIR] [--capture-save DIR] [--record FILE] \
-[--replay FILE [--replay-exit]] [--prepare-music] | --help | --version";
+[--replay FILE [--replay-exit]] [--prepare-music] [--living-dump] | --help | --version";
 
 /// The one-line version string, `ffe-rs 0.9.0`.
 pub fn version_line() -> String {
@@ -103,6 +103,7 @@ mod tests {
             "--record",
             "--replay",
             "--replay-exit",
+            "--living-dump",
         ] {
             assert!(USAGE.contains(flag), "{flag} missing from the usage text");
         }

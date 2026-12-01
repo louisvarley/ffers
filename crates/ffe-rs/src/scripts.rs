@@ -2558,14 +2558,13 @@ fn with_texts<R>(
     let model_names: Vec<String> = (0xf..0x3f)
         .map(|model| crate::ships::model_name(cache, model).unwrap_or_default())
         .collect();
-    // F998 makes the player's ship with F996(model, argument): `+0xa0` is the argument times
-    // 0x4a0d, and the start type picks the argument (1 and the default 0xde27, 2 0x4a0d, 3 0x941a).
-    let ship_seed = match nav.new_game.map(|game| game.start_type) {
-        Some(2) => 0x4a0d_u32,
-        Some(3) => 0x941a,
-        _ => 0xde27,
-    }
-    .wrapping_mul(0x4a0d);
+    // F996/F441 set `+0xa0` (the argument or the bought row's word times 0x4a0d); the state
+    // keeps it, and a state without it falls back to the start's F996 seed.
+    let ship_seed = if state.script_seed != 0 {
+        state.script_seed as u32
+    } else {
+        crate::ship_identity::start_seed(nav.new_game.map(|game| game.start_type))
+    };
     let galaxy = cache
         .asset("base:world/galaxy-tables")
         .and_then(|bytes| ffe_core::sector::Tables::new(bytes).ok());

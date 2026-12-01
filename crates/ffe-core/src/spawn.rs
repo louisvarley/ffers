@@ -459,6 +459,9 @@ pub struct Spawned {
     pub destination: Option<u32>,
     /// F697's bounty row for pirates (the group's offset into `DATA_006268`).
     pub bounty_group: Option<u8>,
+    /// A pirate leader's F702 words: the shared pair after F702's F1530 step,
+    /// `a` the orbit's longitude and `b` its phase (F1507).
+    pub orbit: Option<(i32, u32)>,
 }
 
 /// F689 (type 1) or F690 (type 0x11).
@@ -479,6 +482,7 @@ pub fn trader(ai_type: u8, world: &World<'_>, rng: &mut Random) -> Option<Spawne
         place: Some(spot),
         destination: Some(destination),
         bounty_group: None,
+        orbit: None,
     })
 }
 
@@ -500,6 +504,7 @@ pub fn bay_ship(
         place: Some(spot),
         destination: None,
         bounty_group: None,
+        orbit: None,
     })
 }
 
@@ -523,6 +528,7 @@ pub fn aux(world: &World<'_>, rng: &mut Random) -> Option<Spawned> {
         place: Some(station),
         destination: None,
         bounty_group: None,
+        orbit: None,
     })
 }
 
@@ -539,7 +545,9 @@ pub fn pirates(world: &World<'_>, rng: &mut Random) -> Vec<Spawned> {
     match rng.bounded(4) {
         0 => {
             if let Some(leader) = create(0x0a, world, rng) {
+                // F702: one F1530 step; F1507 reads the pair as the orbit.
                 rng.advance();
+                let orbit = (rng.a as i32, rng.b);
                 let group = bounty(rng, 4);
                 ships.push(Spawned {
                     role: Role::PirateLeader,
@@ -547,6 +555,7 @@ pub fn pirates(world: &World<'_>, rng: &mut Random) -> Vec<Spawned> {
                     place: None,
                     destination: None,
                     bounty_group: Some(group),
+                    orbit: Some(orbit),
                 });
             }
         }
@@ -556,7 +565,9 @@ pub fn pirates(world: &World<'_>, rng: &mut Random) -> Vec<Spawned> {
             let Some(leader) = create(leader_type, world, rng) else {
                 return ships;
             };
+            // F702, as in F694.
             rng.advance();
+            let orbit = (rng.a as i32, rng.b);
             let group = bounty(rng, if fresh { 4 } else { 2 });
             let model = leader.model;
             ships.push(Spawned {
@@ -565,6 +576,7 @@ pub fn pirates(world: &World<'_>, rng: &mut Random) -> Vec<Spawned> {
                 place: None,
                 destination: None,
                 bounty_group: Some(group),
+                orbit: Some(orbit),
             });
             for escort in 0..3 {
                 let made = if fresh {
@@ -582,6 +594,7 @@ pub fn pirates(world: &World<'_>, rng: &mut Random) -> Vec<Spawned> {
                     place: None,
                     destination: None,
                     bounty_group: Some(group),
+                    orbit: None,
                 });
                 if escort < 2 {
                     rng.advance();

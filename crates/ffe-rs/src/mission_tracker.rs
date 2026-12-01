@@ -125,6 +125,9 @@ mod tests {
             done: false,
             side: 0,
             overdue_noticed: false,
+            photo_class: None,
+            place: String::new(),
+            depart_day: 0,
         }
     }
 

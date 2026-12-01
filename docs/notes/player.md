@@ -51,11 +51,14 @@ and off, combat mode, random pressed keys; empty object list, large altitude):
 words, caps, countdown and scanner word are compared; every tampered field and
 an empty trace are rejected.
 
-## Not yet ported
+## The rest of the free-flight chain
 
-F603 (gravity), F606/F604/F605 (frames of reference), F609 (auto-roll), F1037/
-F1038 (the set-speed and heading input), F1046 (position, smoke, engine noise)
-and F1033 (collision and altitude) are the rest of the free-flight chain.
+Ported since this note began: F603 (`Motion::gravity`), F604/F605/F606 and F595
+(`ffe_core::frames`), F1037/F1038 (`Player::update_set_speed`, `Player::steer`,
+with the reverse and Elite-control mouse options), F1046's engine noise and
+F1033's collision and altitude (`ffe_core::collision`); F609's auto-roll is
+F1041's roll toward the planet below `AUTO_ROLL_ALTITUDE` (`physics.rs`). See `docs/notes/frames.md` and
+`docs/notes/collision.md`.
 
 ## One whole tick: `Player::step`
 

@@ -11,8 +11,16 @@ the dashboard first, then regenerate or edit this page to match.
 
 ## Summary
 
-**0 of 244 work items are open: 0 in progress, 0 not started.** The foundation,
-model-engine, visible-slice and audio milestones are complete (45 items).
+**0 of 288 work items are open** (2026-11-27).
+The owner asked for an audit of original features missing from the port; it
+found the in-flight comms, crew and registrations absent and 37 of the
+original's 108 station/comms rows unported, with equipment and world gaps. They
+are the new [Original feature gaps](#original-feature-gaps-2026-11-26-audit-0-open)
+area; crew, registrations, the in-flight comms, the station and board
+conversations, the equipment gaps, the NPC and world gaps, the mission gaps and the UI, audio, save and doc gaps (gap-01 to gap-33) are done. The table below the next line
+predates the audit and is kept for its areas; the dashboard is the source.
+The foundation, model-engine, visible-slice and audio milestones are complete
+(45 items).
 
 | Area | Open | In progress | Not started | Done / total |
 |---|---:|---:|---:|---:|
@@ -84,7 +92,7 @@ model-engine, visible-slice and audio milestones are complete (45 items).
 - [x] `gameplay-41` Mission-script engine (F41/F31): script import, journals and scripted missions — accepted at about 90%: the interpreter, journals, station conversations and object statements run, the scripts' adverts and rows reach the station screens, and F493's military office now prints and selects the scripts' F346 rows (mission 23's 0xa9b9 leading to mission 25) through the shared menu row model. Recorded gaps: F669's event 0x17 is raised after the run rather than mid-statement, the attackers' time-accelerated closing is `parity-11`, and there is no headless in-play playthrough check.
 - [x] `gameplay-42` Fix the source-verified broken missions as always-on bug fixes — 5 fixed (78, 55, 20, 83, 81; EXP-030..034), 5 orphaned documented not-patched (37/38/39, 90/91; EXP-035).
 
-### Original drawing: models (2 open)
+### Original drawing: models (0 open)
 
 - [x] `v0.48-7` F1834 / F1835 quad emission (with F1868-F1873) — F1835 now explicitly source-dispatched; F1834/F1868/F1869 verified word-for-word against the executed original (54 cases, 21,380 triangles, 54/54 order queues); F1870-F1873 query flags matched by `Terrain::distance` (2,048 cases).
 - [x] `v0.48-8` Surface quad oracle at a planet-scale distance — the saved executed-original table (56 cases: 4 near-pad, 52 planet-scale) matches the port in 54 of 54 completing cases (21,380 triangles, 54 queues / 369,811 words word for word, 2 queue overflows); 47 cases are beyond 1.4 radii (up to about 70). `executed_reference_planet_surface_draw` and `tools/reference/verify-surface-planet.py` gate the planet-scale half; the full 512-case `--surface-draw` run is Linux-only (`fork`/`open_memstream`) and is the recorded Linux result.
@@ -112,7 +120,7 @@ model-engine, visible-slice and audio milestones are complete (45 items).
 - [x] `content-2` Message strings, journal and remaining fonts
 - [x] `content-4` Optional CD media inventory and lossless packaging (videos and stills) — 323 AVI + 323 BMP, verified FMVs manifest; see [CD media](notes/cd-media.md)
 
-### Saves (1 open)
+### Saves (0 open)
 
 Completed 2026-11-15: `persist-6` through `persist-25` are twenty bounded native
 resume fixes under PAR-18; see [persistence](notes/persistence.md#21-live-resume-records-2026-11-15).
@@ -127,6 +135,48 @@ also includes the previously added, still-open display-filter task `ui-24`.
 - [x] `release-1` Full playthrough checkpoints against the reference — `verify-playthrough.py` chains one checkpoint per stage: `--legacy-save`/intro, `--flight`, `--trade`, `--save-roundtrip`, `--jump`, `--combat`, `--daily` and `--scene-frame`, each with its port test. All nine stages pass; the accepted gaps (no executed in-play mission chain, F909's arrival draw ledger, the map destination cursor and a JJFFE save's string-section commander name) are in [ACCEPTED_PARITY.md](ACCEPTED_PARITY.md).
 - [x] `release-6` Choose the Rust code licence — MIT (owner decision, 2026-11-20)
 - [x] `release-7` Like-for-like parity sign-off by the owner — signed off 2026-11-21; the burndown is at zero.
+
+### Original feature gaps (2026-11-26 audit) (0 open)
+
+The audit swept `DATA_005288`/`DATA_005299`'s clickable 0x98xx rows, F1056's
+flight actions, every equipment item and every recorded gap in the docs and
+code (`docs/PORT_LOG.md`, 2026-11-26). Out of scope by earlier owner decisions:
+the in-game key-remap screen, the BIN/CUE importer and missions 37/38/39/91
+(EXP-035).
+
+- [x] `gap-01` In-flight comms menu F343 (F4/phone icon): clearance, messages to ships, broadcasts, remote fine, last sender, stockmarket listing (F364-F380)
+- [x] `gap-02` Crew: bulletin-board interview and hiring (F471-F482), roster and dismissal (F313), weekly wages and debt (F296), launch crew check (F381/F1056)
+- [x] `gap-03` Ship registrations: F703's `+0x124` for every NPC, contract targets match their briefing, the player's own (F996/F441)
+- [x] `gap-04` Police desk: pay later, "I didn't do it", "didn't realise" and the bribes (F545-F551)
+- [x] `gap-05` Missing-person and reward adverts and their answers (F483, F485-F489)
+- [x] `gap-06` Commodity-wanted advert and its "Sell 1 tonne" trade (F518/F519)
+- [x] `gap-07` Donation adverts and their reputation (F457/F458)
+- [x] `gap-08` Black-market advert always opens F537 with the 0x80 mask (F454)
+- [x] `gap-09` Board generators that never post (F636, F637, F641) and the special-offer goods trade
+- [x] `gap-10` Abandon a contract (F485's page, -8 reputation)
+- [x] `gap-11` Police officer's name in the desk greeting
+- [x] `gap-12` Permit and advance negotiation pages (F524-F532) and F542's fine page
+- [x] `gap-13` Energy Bomb for the player and NPCs (F937)
+- [x] `gap-14` Hyperspace Cloud Analyser (F1099, `/`, cloud targeting)
+- [x] `gap-15` Radar Mapper readout gating and F942's bounty rule
+- [x] `gap-16` Cargo Bay Life Support (F1034)
+- [x] `gap-17` Missile pylon selection and the F5 page's clicks
+- [x] `gap-18` NPC hyperspace arrivals mid-system (F740)
+- [x] `gap-19` F942's destruction messages and NPC escape pods
+- [x] `gap-20` Background Thargoid traffic (F690's limit)
+- [x] `gap-21` Pirates' system-wide F702 orbit
+- [x] `gap-22` Ground traffic at surface bases (F1035/F1036): the ground branch is empty in the source; F1036's asteroids are ported
+- [x] `gap-23` Stations' orbital velocity (F595)
+- [x] `gap-24` Legal-status badge in the flight HUD: not in the original
+- [x] `gap-25` Military medals (F307)
+- [x] `gap-26` Vaccine collection mission
+- [x] `gap-27` F300/F304/F305's stand-in pages; the removal contract's F467 list and starport choice
+- [x] `gap-28` The Escape menu's grey options
+- [x] `gap-29` Rename the commander
+- [x] `gap-30` Galaxy map: F908's jump scene, hover-pick and string templates
+- [x] `gap-31` Atmospheric wind cue
+- [x] `gap-32` Play an imported DOS save
+- [x] `gap-33` Correct the docs the audit found stale
 
 ### Enhancements (0 open)
 
@@ -145,3 +195,10 @@ Optional, toggleable improvements — each a launcher toggle, save-safe and mid-
 - [x] `enhancement-11` Edge target indicator (arrow/bar for out-of-view target)
 - [x] `enhancement-12` Enhanced galaxy map (flat 2D starfield, click-to-route, arrow/right-drag pan, wheel zoom, hover info (populated, danger), lines to Sol and home, one long route jump) - behind `enhancement.enhanced_galaxy_map` (EXP-048); off keeps the original 3D `GalaxyMap` unchanged.
 - [x] `enhancement-14` Mouse-wheel scrolling in station lists - always on since 2026-11-25, no longer a toggle (EXP-050); the down arrow is now the original's one-row scroll.
+- [x] `enhancement-15` Elite Dangerous Hyperspace (EXP-055)
+- [x] `enhancement-16` Velocity markers (EXP-057)
+- [x] `enhancement-17` Mission tracker (EXP-058)
+- [x] `enhancement-18` Autosave on docking and starport landing (EXP-059)
+- [x] `enhancement-19` Market price guide (EXP-060)
+- [x] `enhancement-20` No crew requirement (EXP-062)
+- [x] `enhancement-21a`..`enhancement-21e` Living galaxy: identities and director, journeys, linked ships and sidecar, conflict, radio and the player's part (EXP-064)

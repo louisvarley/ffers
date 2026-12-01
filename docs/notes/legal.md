@@ -166,10 +166,12 @@ The owner must decide whether to override the table to the remembered
   (2026-11-19, parity-15). F659's launch positions and F233's arrival event were
   closed on 2026-11-20: `police::launch_offset` reads the source tables and
   `Navigator::jump` clears the wanted/alert bits (`docs/notes/npc.md`).
-- **Fines office** (F366/F543/F552, the police contact) is not ported; the debt
-  is visible in `Legal::fines` and the F655 refusal, but cannot be paid yet.
-- **F2 legal-status screen** (`LEGAL STATUS`, `Clean`/`Offender`/`Criminal`/
-  `Outlaw`/`Fugitive`) is not ported; no badge is drawn in flight.
+- **Fines office**: ported. F552's police desk (pay, pay later, the denials and
+  F551's bribes) opens from the services' police row and F542's sting, and F366
+  pays a fine remotely through the flight comms (2026-11-27, gap-01/gap-04).
+- **F2 legal-status screen**: F312's profile page shows `LEGAL STATUS` with
+  `Clean`..`Fugitive`. The flight HUD has no legal badge in the source (it never
+  reads `DATA_008646/47`), so none is drawn (gap-24).
 - **Illegal-fire reset**: DOS only clears `DATA_008860` in F1000's reset
   (`ffe.asm:74307`); the port also clears it on a system entry, matching
   FFED3D's once-per-system check. Without this the first shot of a game would

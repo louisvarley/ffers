@@ -100,10 +100,17 @@ pub enum Source {
     Journal,
     /// F349/F352: a console line the mission scripts post.
     Script,
+    /// F372/F349: a ship's reply to the player's comms (F369-F377), and F366's
+    /// remote fine payment.
+    Comms,
+    /// Port enhancement (`living_galaxy`): the living galaxy's radio chatter.
+    /// It does not reset the time acceleration (the original has no such
+    /// writer; `crate::living`).
+    Radio,
 }
 
 impl Source {
-    pub const ALL: [Source; 14] = [
+    pub const ALL: [Source; 16] = [
         Source::Autopilot,
         Source::Target,
         Source::Navigation,
@@ -118,6 +125,8 @@ impl Source {
         Source::Ship,
         Source::Journal,
         Source::Script,
+        Source::Comms,
+        Source::Radio,
     ];
 
     /// Whether the entry goes through `F349`, which calls `F217` (time
@@ -126,8 +135,9 @@ impl Source {
     /// market, combat and ship-warning writers (F236, F246/F247, F289-F307,
     /// F323/F324, F656, F867, F910, F929-F944, F1022/F1023/F1033, F1097); the
     /// station prompt, the journal notice (F89's direct `F271`) and the replace
-    /// readouts (`F352`) do not. `F273` times the entry on accelerated tics, so
-    /// without the reset a message posted at 100x folds away in the next frame.
+    /// readouts (`F352`) do not. `F273` timed the entry on accelerated tics, so
+    /// without the reset a message posted at 100x folded away in the next frame;
+    /// the port times it at the 1x rate (EXP-066).
     pub fn resets_time_acceleration(self) -> bool {
         matches!(
             self,
@@ -139,6 +149,7 @@ impl Source {
                 | Source::Trade
                 | Source::Ship
                 | Source::Script
+                | Source::Comms
         )
     }
 
@@ -159,6 +170,8 @@ impl Source {
             Source::Ship => "F1008/F1097 undercarriage warning 0x98ce (ffe.asm:74772)",
             Source::Journal => "F89 0xa600 new journal issue (ffe.asm:11420)",
             Source::Script => "F349/F352 mission-script console line (ffe.asm:27059)",
+            Source::Comms => "F372/F349 comms reply, F366 remote fine (ffe.asm:27854-28098)",
+            Source::Radio => "port enhancement living_galaxy radio (crate::living, F271's log)",
         }
     }
 }
@@ -249,19 +262,22 @@ impl Channel {
         if event.text == self.last && !event.repeat {
             return Post::Ignored;
         }
-        if event.replace {
+        // The bong (F351) belongs to an entry that is actually shown: when the
+        // log already ends with this text (after a cleared readout, `last` is
+        // empty) nothing new appears, so nothing is reported as added.
+        let post = if event.replace {
             log.record_replace(event.source, event.text.clone(), clock);
-            self.last = event.text;
             Post::Updated
         } else if event.repeat {
             log.record_repeat(event.source, event.text.clone(), clock);
-            self.last = event.text;
+            Post::Added
+        } else if log.record(event.source, event.text.clone(), clock) {
             Post::Added
         } else {
-            log.record(event.source, event.text.clone(), clock);
-            self.last = event.text;
-            Post::Added
-        }
+            Post::Ignored
+        };
+        self.last = event.text;
+        post
     }
 }
 
@@ -347,9 +363,15 @@ impl MessageLog {
         self.insert(text, stamp, true, None, false);
     }
 
-    /// A new entry from a source-faithful game event.
-    pub fn record(&mut self, source: Source, text: impl Into<String>, stamp: impl Into<String>) {
-        self.insert(text, stamp, false, Some(source), false);
+    /// A new entry from a source-faithful game event. `false` when nothing
+    /// was added (the newest entry already says the same).
+    pub fn record(
+        &mut self,
+        source: Source,
+        text: impl Into<String>,
+        stamp: impl Into<String>,
+    ) -> bool {
+        self.insert(text, stamp, false, Some(source), false)
     }
 
     /// A discrete event F271 appends even when the newest entry has the same
@@ -359,8 +381,8 @@ impl MessageLog {
         source: Source,
         text: impl Into<String>,
         stamp: impl Into<String>,
-    ) {
-        self.insert(text, stamp, false, Some(source), true);
+    ) -> bool {
+        self.insert(text, stamp, false, Some(source), true)
     }
 
     /// The current replace-flagged entry from a source-faithful game event.
@@ -369,8 +391,8 @@ impl MessageLog {
         source: Source,
         text: impl Into<String>,
         stamp: impl Into<String>,
-    ) {
-        self.insert(text, stamp, true, Some(source), false);
+    ) -> bool {
+        self.insert(text, stamp, true, Some(source), false)
     }
 
     /// `F271` with a NULL string: remove the newest entry only when it carries
@@ -396,10 +418,10 @@ impl MessageLog {
         replace: bool,
         source: Option<Source>,
         repeat: bool,
-    ) {
+    ) -> bool {
         let text = text.into();
         if text.is_empty() {
-            return;
+            return false;
         }
         let entry = Entry {
             text,
@@ -429,7 +451,7 @@ impl MessageLog {
                     .back()
                     .is_some_and(|last| last.text == entry.text)
             {
-                return;
+                return false;
             }
             if self.entries.len() == ENTRIES {
                 self.entries.pop_front();
@@ -438,6 +460,7 @@ impl MessageLog {
         }
         self.fresh = Some(replace);
         self.idle = 0;
+        true
     }
 
     pub fn entries(&self) -> &VecDeque<Entry> {
@@ -886,7 +909,7 @@ mod tests {
 
     #[test]
     fn every_source_has_a_dos_citation() {
-        assert_eq!(Source::ALL.len(), 14);
+        assert_eq!(Source::ALL.len(), 16);
         for source in Source::ALL {
             let citation = source.citation();
             assert!(!citation.is_empty(), "{source:?} has no citation");

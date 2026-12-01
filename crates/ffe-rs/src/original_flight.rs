@@ -48,6 +48,9 @@ pub struct Keys {
     pub mouse_enabled: bool,
     /// Invert the mouse x and y axes (the original's Reverse controls options).
     pub mouse_flip: [bool; 2],
+    /// "Elite control method in space" (`+0x3f56`, `DATA_009023`): F1038
+    /// turns the mouse's x motion into roll outside the turret views.
+    pub mouse_roll: bool,
     /// Every key held, by the original's scancode ([`crate::input::scancode`]):
     /// the input read's last-key report and `DATA_007690`, which scales
     /// F1121's set-speed step, follow all keys, not only the flight ones.
@@ -1548,6 +1551,7 @@ impl OriginalFlight {
             },
         };
         self.player.mouse_flip = mouse_flip;
+        self.player.mouse_roll = keys.mouse_roll;
         self.player.input_time = tics;
         self.player.frame_tics = world_tics;
         self.player.update_set_speed(&controls);

@@ -360,6 +360,10 @@ pub fn within_list_range(metres: f64) -> bool {
 /// ship's seed (`+0xa0`), as F439's View page does; when the cache has no name
 /// table, fall back to the port's stable ship id.
 pub fn registration(names: Option<&Names>, ship: &NpcShip) -> String {
+    // F703's `+0x124`, once the ship has been named.
+    if !ship.registration.is_empty() {
+        return ship.registration.clone();
+    }
     names
         .and_then(|names| {
             names.generate(names::kind::SHIP, (ship.seed as u32).wrapping_mul(0x4a0d))
@@ -367,6 +371,42 @@ pub fn registration(names: Option<&Names>, ship: &NpcShip) -> String {
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| format!("#{}", ship.id))
+}
+
+/// `enhancement-10`: the selected ship's commander. A living ship's identity
+/// (enhancement-21) names its own, passed as `living`; the original's traffic
+/// has none, so F791's first-or-full name (the kind the living galaxy uses) is
+/// made from the ship's seed, mixed so it does not follow the registration's.
+/// Presentation only: it draws no game random number and changes no state.
+pub fn commander(names: Option<&Names>, ship: &NpcShip, living: Option<String>) -> Option<String> {
+    living.filter(|name| !name.is_empty()).or_else(|| {
+        names?
+            .generate(
+                names::kind::FIRST_OR_FULL,
+                (ship.seed as u32).wrapping_mul(0x2c1b_3c6d) ^ 0x5eed,
+            )
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+            .filter(|text| !text.is_empty())
+    })
+}
+
+/// `enhancement-10`: the selected ship's two identity lines, registration then
+/// commander, for the target readout. The readout starts at x 235 and text is
+/// clipped at the screen's edge, so a long name goes on a line of its own.
+pub fn identity_lines(registration: String, commander: Option<String>) -> Vec<String> {
+    /// Characters that fit between x 235 and the edge.
+    const ROOM: usize = 16;
+    let mut lines = vec![format!("Reg: {registration}")];
+    if let Some(commander) = commander {
+        let line = format!("Cmdr: {commander}");
+        if line.chars().count() <= ROOM {
+            lines.push(line);
+        } else {
+            lines.push("Cmdr:".to_owned());
+            lines.push(commander);
+        }
+    }
+    lines
 }
 
 /// `enhancement-10`: the ship's list row when it is visible, in a ship model

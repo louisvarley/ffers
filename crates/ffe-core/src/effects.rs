@@ -165,6 +165,10 @@ pub enum Kind {
     /// with its thrust zeroed: F713 only moves it and F767 removes it at
     /// distance class 0xd ([`DEBRIS_RANGE`]).
     Derelict,
+    /// F1036's asteroid (AI state 0x19, type 0xfc): F711 tumbles it from its
+    /// `+0xa0` seed (kept in [`Effect::life`]) and the clock, and F765 removes
+    /// it at F1680 distance class 0x10.
+    Asteroid,
 }
 
 /// One short-lived visual object in the system frame.
@@ -215,6 +219,12 @@ pub struct Effect {
     /// timer already loses the frame's tics. Cleared by the first update.
     #[serde(skip)]
     pub fresh: bool,
+    /// `+0x56`: the object's frame of reference (an object slot, zero for
+    /// none yet). F928's clone gives it the frame of the object it came from;
+    /// the port picks it with F606 when the bodies are next placed, and the
+    /// frame's motion then carries the object.
+    #[serde(default)]
+    pub frame: u8,
 }
 
 /// An object's parent for F603: the body's centre in the same frame as the
@@ -389,6 +399,8 @@ impl Effect {
                 self.fall(tics);
                 Update::Nothing
             }
+            // F711 only turns it ([`Self::tumble`]); its velocity is zero.
+            Kind::Asteroid => Update::Nothing,
             Kind::Debris => {
                 self.fall(tics);
                 match crossings {
@@ -490,8 +502,26 @@ impl Effect {
         Some(spark)
     }
 
-    /// F767: a drifting pod goes once it is `DEBRIS_RANGE` from `player`.
+    /// F711: an asteroid's orientation at game clock `clock` (`DATA_008804`,
+    /// the day's fraction): F1675 with `((clock << ((lo & 7) + 6)) >> 16) + hi`
+    /// and `((clock << ((hi & 7) + 6)) >> 16) + lo`, where `lo` is the seed's
+    /// low byte and `hi` its high word.
+    pub fn tumble(&mut self, clock: u32) {
+        if self.kind != Kind::Asteroid {
+            return;
+        }
+        let (forward, up) = tumble_axes(self.life as u32, clock);
+        self.forward = forward;
+        self.up = up;
+    }
+
+    /// F767: a drifting pod goes once it is `DEBRIS_RANGE` from `player`;
+    /// F765: an asteroid at F1680 distance class 0x10 or more.
     pub fn out_of_range(&self, player: [i64; 3]) -> bool {
+        if self.kind == Kind::Asteroid {
+            return crate::dust::distance_class(self.position, player, i32::from(self.shift))
+                >= ASTEROID_CULL_CLASS;
+        }
         // A mission script's canister stays until it is scooped or the
         // script removes it.
         self.tag.is_none()
@@ -928,6 +958,7 @@ pub fn hit(
         parent: None,
         fraction: [0; 3],
         fresh: false,
+        frame: 0,
     }
 }
 
@@ -960,6 +991,7 @@ pub fn missile_explosion(position: [i64; 3], axes: [[f64; 3]; 3], rng: &mut Rand
         parent: None,
         fraction: [0; 3],
         fresh: false,
+        frame: 0,
     }
 }
 
@@ -997,6 +1029,7 @@ pub fn explosion(
         parent: None,
         fraction: [0; 3],
         fresh: false,
+        frame: 0,
     }];
     // F942: (F922(6) - 2) pods, then min(4, cargo >> 1) cargo pods.
     // F942: F922(6) - 2 pods of commodity 15, then, when the ship has cargo
@@ -1058,6 +1091,7 @@ pub fn explosion(
             parent: None,
             fraction: [0; 3],
             fresh: false,
+            frame: 0,
         });
     }
     effects
@@ -1092,6 +1126,111 @@ pub fn exit_cloud(position: [i64; 3], life: u64) -> Effect {
     cloud(position, true, 1, life)
 }
 
+/// `DATA_007268` ("asteroid model index list"): F1036's model by `F1530 & 0x1f`.
+pub const ASTEROID_MODELS: [u32; 32] = [
+    0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70,
+    0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x71, 0x71, 0x72, 0x72, 0x73, 0x73, 0x74,
+];
+
+/// F765's cull: F1680's class (`+0x88`) at or above 0x10.
+pub const ASTEROID_CULL_CLASS: i32 = 0x10;
+
+/// F1036's chance gate: a 16-bit F1530 word below `0x1999` (one in ten).
+pub const ASTEROID_CHANCE: u32 = 0x1999;
+
+/// What F1036 reads for one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsteroidSpawn {
+    /// The player's position and velocity words (F927 clones the player).
+    pub position: [i64; 3],
+    pub velocity: [i32; 3],
+    /// `player+0x56 == 0x72`: the player is in the frame of the system's first
+    /// object (F880's slot 0x72, the root), i.e. interplanetary space.
+    pub root_frame: bool,
+    /// `DATA_009102` and F907's `DATA_009103`: asteroids made and the limit.
+    pub count: u8,
+    pub limit: u8,
+    /// `DATA_007706` non-zero: time is not stopped.
+    pub time_running: bool,
+}
+
+/// F907: the system's asteroid limit (`DATA_009103`) from the generator's
+/// state word `DATA_008843` and its major bodies `DATA_008847`:
+/// `e = (12 - bodies) << 3`, `w = state & 0xffff`, `(w * ((w * e) >> 16)) >> 16`
+/// as a byte; none with twelve or more bodies.
+pub fn asteroid_limit(state: u32, bodies: u8) -> u8 {
+    let room = 0xc - i32::from(bodies);
+    if room <= 0 {
+        return 0;
+    }
+    let scale = (room as u32) << 3;
+    let word = state & 0xffff;
+    let first = (word * scale) >> 16;
+    ((word * first) >> 16) as u8
+}
+
+/// F1036: one call of the asteroid spawner on the shared pair. The first
+/// 16-bit draw gates it (below [`ASTEROID_CHANCE`]); then the player must be
+/// in the root's frame, under the limit and with time running (no further
+/// draws otherwise). The model is `DATA_007268[F1530 & 0x1f]`, `+0xa0` the
+/// pair's first word after one more step, and three words `<< 12` (the x
+/// replaced by `0x5dc` when their absolute sum is under 1000) are added to
+/// the cloned velocity words, which F1036 then adds to the position and
+/// clears: the asteroid sits still, up to about 2,100 km from the player.
+pub fn f1036_asteroid(spawn: &AsteroidSpawn, rng: &mut Random) -> Option<Effect> {
+    if draw16(rng) >= ASTEROID_CHANCE
+        || !spawn.root_frame
+        || spawn.count >= spawn.limit
+        || !spawn.time_running
+    {
+        return None;
+    }
+    let model = ASTEROID_MODELS[(rng.advance() & 0x1f) as usize];
+    rng.advance();
+    let seed = rng.a;
+    let mut push: [i32; 3] = std::array::from_fn(|_| (rng.advance() << 12) as i32);
+    let size = push
+        .iter()
+        .fold(0i32, |sum, value| sum.wrapping_add(value.wrapping_abs()));
+    if size < 1000 {
+        push[0] = 0x5dc;
+    }
+    let offset: [i32; 3] = std::array::from_fn(|k| spawn.velocity[k].wrapping_add(push[k]));
+    let position = std::array::from_fn(|k| spawn.position[k].wrapping_add(i64::from(offset[k])));
+    let (forward, up) = tumble_axes(seed, 0);
+    Some(Effect {
+        kind: Kind::Asteroid,
+        model,
+        position,
+        velocity: [0.0; 3],
+        forward,
+        up,
+        timer: 0,
+        countdown: -1,
+        think: 0,
+        alive: true,
+        shift: 0,
+        cargo: None,
+        size: 0,
+        life: u64::from(seed),
+        exit: false,
+        tag: None,
+        parent: None,
+        fraction: [0; 3],
+        fresh: false,
+        frame: 0,
+    })
+}
+
+/// F711's two F1675 angles for `seed` at `clock`.
+fn tumble_axes(seed: u32, clock: u32) -> ([f64; 3], [f64; 3]) {
+    let low = seed & 0xff;
+    let high = seed >> 16;
+    let first = (clock.wrapping_shl((low & 7) + 6) >> 16).wrapping_add(high);
+    let second = (clock.wrapping_shl((high & 7) + 6) >> 16).wrapping_add(low);
+    yzt_axes(first, second)
+}
+
 /// F1098's derelict: the old ship's object, drifting on its velocity.
 pub fn derelict(model: u32, position: [i64; 3], velocity: [f64; 3], axes: [[f64; 3]; 3]) -> Effect {
     Effect {
@@ -1114,6 +1253,7 @@ pub fn derelict(model: u32, position: [i64; 3], velocity: [f64; 3], axes: [[f64;
         parent: None,
         fraction: [0; 3],
         fresh: false,
+        frame: 0,
     }
 }
 
@@ -1138,6 +1278,7 @@ fn cloud(position: [i64; 3], exit: bool, size: u16, life: u64) -> Effect {
         parent: None,
         fraction: [0; 3],
         fresh: false,
+        frame: 0,
     }
 }
 
@@ -1177,6 +1318,7 @@ pub fn canister(
         parent: None,
         fraction: [0; 3],
         fresh: false,
+        frame: 0,
     }
 }
 
@@ -1246,6 +1388,69 @@ fn normalise(v: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f907_limit_and_f1036_spawn() {
+        // F907: (12 - bodies) * 8 scaled twice by the state's low word.
+        assert_eq!(
+            asteroid_limit(0xffff, 0),
+            ((0xffff * ((0xffff * 96) >> 16)) >> 16) as u8
+        );
+        assert_eq!(asteroid_limit(0x1234_ffff, 12), 0);
+        assert_eq!(asteroid_limit(0, 3), 0);
+        assert_eq!(ASTEROID_MODELS.iter().filter(|m| **m == 0x70).count(), 25);
+        assert_eq!(ASTEROID_MODELS[31], 0x74);
+        let spawn = AsteroidSpawn {
+            position: [1 << 40, 0, -(1 << 40)],
+            velocity: [0; 3],
+            root_frame: true,
+            count: 0,
+            limit: 10,
+            time_running: true,
+        };
+        // Find a pair whose first word passes the one-in-ten gate.
+        let mut seed = 1;
+        let rock = loop {
+            let mut rng = Random::new(seed, !seed);
+            if let Some(rock) = f1036_asteroid(&spawn, &mut rng) {
+                break rock;
+            }
+            seed += 1;
+        };
+        assert_eq!(rock.kind, Kind::Asteroid);
+        assert!(ASTEROID_MODELS.contains(&rock.model));
+        assert_eq!(rock.velocity, [0.0; 3]);
+        for k in 0..3 {
+            assert!((rock.position[k] - spawn.position[k]).abs() <= 1 << 31);
+        }
+        // The gates after the chance word: frame, limit, time.
+        for blocked in [
+            AsteroidSpawn {
+                root_frame: false,
+                ..spawn
+            },
+            AsteroidSpawn { count: 10, ..spawn },
+            AsteroidSpawn {
+                time_running: false,
+                ..spawn
+            },
+        ] {
+            let mut rng = Random::new(seed, !seed);
+            assert!(f1036_asteroid(&blocked, &mut rng).is_none());
+            // Only F1036's first word was drawn.
+            let mut once = Random::new(seed, !seed);
+            once.advance();
+            assert_eq!(rng, once);
+        }
+        // F765 culls it at distance class 0x10 (2^29 mm on an axis).
+        assert!(!rock.out_of_range(rock.position));
+        let far = [
+            rock.position[0] + (1 << 29),
+            rock.position[1],
+            rock.position[2],
+        ];
+        assert!(rock.out_of_range(far));
+    }
 
     #[test]
     fn sparks_keep_their_throwers_global_word_one() {
@@ -1577,6 +1782,7 @@ mod tests {
             parent: None,
             fraction: [0; 3],
             fresh: false,
+            frame: 0,
         }
     }
 

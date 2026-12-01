@@ -115,6 +115,10 @@ pub const SOUND_LABELS: [&str; 10] = [
     "Continuous music",
 ];
 
+/// The music list's left edge and line pitch.
+pub const MUSIC_X: i32 = 160;
+pub const MUSIC_PITCH: i32 = 9;
+
 /// The original's music list (`DATA_004965`), bottom right at x 160, 9 pixels
 /// apart.
 pub const MUSIC: [&str; 16] = [
@@ -258,11 +262,28 @@ pub enum Activate {
 }
 
 /// Which settings the port applies. The original's `FUNC_000216` toggles the
-/// player flags at `+0x3f51..5a` (`DATA_004904`); the space-dust/cloud switch
-/// (row 0, `DATA_009018`) gates F1035's spawn, and these four move the port's
-/// renderer or controls.
+/// player flags at `+0x3f51..5a` (`DATA_009018`..`DATA_009027`): the dust
+/// gate (F1035), the stars, the external view lock, the two reverses, the
+/// Elite control method (F1038's mouse roll), the two targeting-tunnel
+/// switches and Video (the clip player's `DATA_009027` test). Only "Use
+/// filename extensions" (`DATA_009118 ^= 0x2e`, the DOS save name's
+/// extension) has nothing to change in the port's saves.
 pub fn other_applied(index: usize) -> bool {
-    (0..=4).contains(&index)
+    index != 8 && index < OTHER_LABELS.len()
+}
+
+/// `DATA_004898`..`DATA_004901`: the commander name box (x0, y0, x1, y1).
+pub const NAME_BOX: (i32, i32, i32, i32) = (0x48, 0x07, 0x96, 0x10);
+/// F213's F129 limit: seven characters.
+pub const MAX_COMMANDER_LETTERS: usize = 7;
+
+/// A key for F213's name entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameKey {
+    Char(char),
+    Backspace,
+    Enter,
+    Cancel,
 }
 
 /// The Escape preference state. The defaults are `FUNC_000219_SysMenuInit`'s
@@ -271,6 +292,10 @@ pub fn other_applied(index: usize) -> bool {
 /// original option on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
+    /// F211's commander name (`DATA_008919`), shown on the main page.
+    pub commander: String,
+    /// F213's entry while it is open: the text typed so far.
+    pub naming: Option<String>,
     pub open: bool,
     pub page: usize,
     /// The row the port's keyboard navigation marks (not in the original).
@@ -283,6 +308,8 @@ pub struct Prefs {
     pub others: [bool; 10],
     pub maps: [bool; 5],
     pub sound: [bool; 10],
+    /// `DATA_009038`: the "Choose Music From" list's enables (F215).
+    pub songs: [bool; 16],
     /// The Modern keys are read (Modern and Custom both).
     pub modern: bool,
     /// The Custom control scheme is selected (`modern` is then true too): the launcher's
@@ -305,6 +332,9 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            // `DATA_004916`: F211's name on a new game.
+            commander: "Jameson".to_owned(),
+            naming: None,
             open: false,
             page: MAIN,
             selected: 0,
@@ -316,6 +346,7 @@ impl Default for Prefs {
             ],
             maps: [true; 5],
             sound: [true; 10],
+            songs: [true; 16],
             modern: false,
             custom: false,
             station_approach: 0,
@@ -463,9 +494,8 @@ impl Prefs {
                         label,
                         Action::ShapeDetail(index),
                         Mark::Radio(self.shape_detail == index),
-                        // The original stores the level; this port always
-                        // draws full detail (see the footnote).
-                        false,
+                        // F228's detail words (`shape_detail_words`).
+                        true,
                         15,
                     ));
                 }
@@ -519,8 +549,9 @@ impl Prefs {
                         label,
                         Action::Map(index),
                         Mark::Toggle(self.maps[index]),
-                        // The port's galaxy map has its own rules.
-                        false,
+                        // `DATA_008949`'s bits for the galaxy map and
+                        // `DATA_008982`'s for the system map.
+                        true,
                         15,
                     ));
                 }
@@ -707,13 +738,7 @@ impl Prefs {
         let mut texts = Vec::new();
         match self.page {
             MAIN => {
-                // `DATA_004963`: the original's default commander name.
-                texts.push(Text {
-                    x: 32,
-                    y: 8,
-                    text: "Commander Jameson",
-                    colour: 17,
-                });
+                // `DATA_004963`'s commander line is [`Prefs::commander_line`].
                 texts.push(Text {
                     x: 32,
                     y: 18,
@@ -748,12 +773,13 @@ impl Prefs {
                     text: "Choose Music From:",
                     colour: 16,
                 });
+                // F215: a song that is not chosen is drawn grey.
                 for (index, label) in MUSIC.iter().enumerate() {
                     texts.push(Text {
                         x: 160,
                         y: 9 * index as i32,
                         text: label,
-                        colour: 8,
+                        colour: if self.songs[index] { 15 } else { 8 },
                     });
                 }
                 texts.push(Text {
@@ -917,6 +943,11 @@ impl Prefs {
                 self.others[index] = !self.others[index];
                 Activate::None
             }
+            // F216's Map Options: `DATA_008949`/`DATA_008982`'s bits.
+            Action::Map(index) if index < MAP_LABELS.len() => {
+                self.maps[index] = !self.maps[index];
+                Activate::None
+            }
             Action::Sound(index) if index < SOUND_LABELS.len() => {
                 self.sound[index] = !self.sound[index];
                 Activate::None
@@ -997,9 +1028,70 @@ impl Prefs {
         }
     }
 
+    /// `DATA_004963`'s ` Commander <name>` line at (32, 8): the name F211
+    /// keeps (`DATA_008919`), or the text being typed with a cursor while
+    /// F213's entry is open.
+    pub fn commander_line(&self) -> Option<(i32, i32, String, u8)> {
+        (self.page == MAIN).then(|| {
+            let name = match &self.naming {
+                Some(typed) => format!("{typed}_"),
+                None => self.commander.clone(),
+            };
+            (32, 8, format!("Commander {name}"), 17)
+        })
+    }
+
+    /// F213's entry: a typed character, Backspace, Enter (F211 keeps the
+    /// name; an empty entry keeps the old one) or Escape (cancel). Returns
+    /// the new name on Enter.
+    pub fn name_key(&mut self, key: NameKey) -> Option<String> {
+        let typed = self.naming.as_mut()?;
+        match key {
+            NameKey::Char(character) => {
+                if typed.chars().count() < MAX_COMMANDER_LETTERS {
+                    typed.push(character);
+                }
+                None
+            }
+            NameKey::Backspace => {
+                typed.pop();
+                None
+            }
+            NameKey::Cancel => {
+                self.naming = None;
+                None
+            }
+            NameKey::Enter => {
+                let name = self.naming.take().unwrap_or_default();
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return None;
+                }
+                self.commander = name.clone();
+                Some(name)
+            }
+        }
+    }
+
     /// A click at logical (x, y): the original's icon rectangles only, first
-    /// match wins (as `FUNC_001440` scans the list).
+    /// match wins (as `FUNC_001440` scans the list). On the main page the
+    /// name box (`DATA_004898`..`DATA_004901`, action 0x8c) opens F213's entry.
     pub fn click(&mut self, x: i32, y: i32) -> Activate {
+        // F215 (actions 0x8b..): a click on a song of the music list toggles it.
+        if self.page == SOUND && x >= MUSIC_X && y >= 0 {
+            let index = (y / MUSIC_PITCH) as usize;
+            if index < MUSIC.len() {
+                self.songs[index] = !self.songs[index];
+                return Activate::None;
+            }
+        }
+        if self.page == MAIN && self.naming.is_none() {
+            let (x0, y0, x1, y1) = NAME_BOX;
+            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                self.naming = Some(String::new());
+                return Activate::None;
+            }
+        }
         let rows = self.rows();
         let Some((index, row)) = rows
             .iter()
@@ -1084,6 +1176,35 @@ fn main_menu(x: i32, y: i32) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f213_renames_the_commander_from_the_name_box() {
+        let mut prefs = Prefs {
+            open: true,
+            ..Default::default()
+        };
+        assert_eq!(prefs.commander_line().unwrap().2, "Commander Jameson");
+        // The box at (72,7)-(150,16) opens the entry.
+        assert_eq!(prefs.click(100, 10), Activate::None);
+        assert_eq!(prefs.naming.as_deref(), Some(""));
+        for character in "Rockford".chars() {
+            assert_eq!(prefs.name_key(NameKey::Char(character)), None);
+        }
+        // Seven characters at most (F129's limit).
+        assert_eq!(prefs.commander_line().unwrap().2, "Commander Rockfor_");
+        prefs.name_key(NameKey::Backspace);
+        assert_eq!(prefs.name_key(NameKey::Enter), Some("Rockfo".to_owned()));
+        assert_eq!(prefs.commander, "Rockfo");
+        assert!(prefs.naming.is_none());
+        // Escape cancels; an empty entry keeps the name.
+        prefs.click(100, 10);
+        prefs.name_key(NameKey::Char('X'));
+        prefs.name_key(NameKey::Cancel);
+        assert_eq!(prefs.commander, "Rockfo");
+        prefs.click(100, 10);
+        assert_eq!(prefs.name_key(NameKey::Enter), None);
+        assert_eq!(prefs.commander, "Rockfo");
+    }
 
     #[test]
     fn the_page_list_is_the_originals_plus_the_marked_port_page() {

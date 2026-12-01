@@ -183,9 +183,15 @@ and `the_map_key_script_selects_reimages_and_jumps` in
 
 ## Not done
 
-The drawn hyperspace jump scene (F908's mode 4/F909's F148/F912; the destination, gates and arrival are ported, and the transit tunnel in flight is drawn), the string engine's templates (the fuel line's number is plain), the textured text
-colour, the mouse's hover pick of a star, and the lit-sphere branch of F1700. Picture mode (F844-F849) was done under `ui-28` (2026-11-19). `world-8` was closed
-as accepted at about 90% on 2026-11-20 with these gaps (`docs/ACCEPTED_PARITY.md`).
+The textured text colour and the lit-sphere branch of F1700. Picture mode (F844-F849) was done under `ui-28` (2026-11-19).
+`world-8` was closed as accepted at about 90% on 2026-11-20 (`docs/ACCEPTED_PARITY.md`).
+
+Rechecked 2026-11-27 (gap-30): the jump scene is F1066's tunnel (model 0xa5, `Screen::hyperspace`), drawn while the
+transit runs; the fuel line goes through the template engine (`expand_text` with F828's `0xff '0' 0x1f`, the tonnes writer);
+F840 reads the mouse only through `GuiGetXYAccum` to turn the view, so the original has no hover pick of a star; and the
+`+0x299` branch whose F11/F12 toggle the stalks (`0x24e` bit 5) and grid (bit 0) is unreachable, since the source only ever
+clears `+0x299`. Those two bits, with the trade-route (8) and names (0x40) bits, now follow the Escape menu's Map Options
+(`galaxy_map::flags_from_options`, F216's XORs into `DATA_008949`).
 
 ## Source map of the pages (work items ui-25 to ui-28, all done)
 

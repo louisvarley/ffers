@@ -359,11 +359,9 @@ The damage/repair slice adds no assets either (the saved words and the
   shipyard View page and the model table use `+0xc`. The value reaches the NPC
   target readout and `npc::Spec`, so changing it is an owner decision (the
   player's own maximum shields do not read it: F413's generators set `+0xe2`).
-- A hull bought in the port (F441) starts with an empty `Loadout`: the source
-  sets `ship+0xd0` to the model's required drive class for free, which the port
-  does not do yet, so the bought ship must have a drive fitted before a jump.
-  F441's free delivered drive is the reason the port's first fit of a drive
-  charges its 10 t against the hold where the source would not.
+- A hull bought in the port (F441) comes with the drive its statistics name
+  (`ship+0xd0`, `Navigator::hull_drive`), as the source delivers it, and an
+  otherwise empty `Loadout`; the hold is the cargo statistic less that drive.
 - F408's drive-service stamp (`DATA_008924`/`DATA_008926`), the mining-machine
   deployment state (F243/F244, the 52-byte records) and passenger missions that
   raise `DATA_008892` remain out of scope; the fitting, removal, refund and mass

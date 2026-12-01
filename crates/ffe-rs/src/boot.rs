@@ -63,9 +63,12 @@ pub fn new_commander(
     nav: &Navigator,
 ) -> Result<(Flight, OriginalFlight), String> {
     validate_assets(cache)?;
-    let ship = nav.new_game.ok_or("Missing source start record.")?.ship;
-    ship_stats(cache, ship)?;
-    OriginalFlight::new_commander(cache, nav)
+    let start = nav.new_game.ok_or("Missing source start record.")?;
+    ship_stats(cache, start.ship)?;
+    let (mut state, model) = OriginalFlight::new_commander(cache, nav)?;
+    // F996: the ship's `+0xa0` seed and `+0x124` registration; the crew requirement.
+    crate::ship_identity::new_game(&mut state, cache, Some(start.start_type));
+    Ok((state, model))
 }
 
 /// The navigation computer's general-equipment bit (bit 5, 0 t). F998 fits it only in the

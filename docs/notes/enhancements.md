@@ -55,6 +55,11 @@ display order.
   thrust minus local gravity, independent of the time step. (Check the JJFFE source.)
 - `enhancement-5` — **Collision test against every body in range.** Test collisions
   against every body in range, not just the current reference body.
+  The deepest penetration wins among stations, planets and moons, but a
+  starport in reach always comes first: its scan already tests its planet's
+  terrain with the port as a sibling. Choosing the planet there sent the
+  autopilot's 1x pad descent into bare terrain and a rough landing without
+  services (owner report at Reorte, 2026-11-27).
 
 ### Mission fixes (one toggle covering all of these)
 
@@ -98,6 +103,12 @@ EXP-046.
   green for neutrals; clicking a row locks that ship, returns to the flight
   view and puts a red square round it (the ship's marker turns red in the
   list). `enhancement-11`'s off-view arrow is a smooth solid arrow with a dark outline.
+  A selected ship's readout (top right) also shows its registration (`Reg:`,
+  F703's `+0x124` or F791 kind 0x12 from its seed) and its commander (`Cmdr:`).
+  The commander is the living galaxy identity's own (`enhancement-21`). For the
+  original's traffic it is an F791 first-or-full name made from the ship's seed;
+  this is presentation only and draws no game random number. Without the Radar
+  Mapper readout or `enhancement-9`, the panel shows the type line with these two.
 - `enhancement-11` — **Edge target indicator.** An arrow/bar showing the direction
   to the target when it is out of view.
 
@@ -211,13 +222,79 @@ EXP-046.
   commodity's base price (`DATA_006169`): F619's price with no supply variance in a
   danger-0 system, whose 0.5 multiplier cancels F619's doubling. Dangerous systems,
   local supply and the black market's doubling move a market off it.
+- `enhancement-20` — **No crew requirement** (group Stations). The original refuses
+  a launch (0x9938, "You cannot launch without the correct number of crew.")
+  unless the crew hired equals the ship's requirement, the hull's crew word less
+  the commander. On, the ship launches with any crew count. Hiring from the
+  bulletin board, the F8 crew roster, dismissal and the weekly wages are unchanged.
+
+### Living galaxy (2026-11-27)
+
+- `enhancement-21` — **Living galaxy** (group Living galaxy, four toggles plus
+  two values). Ships become persistent people (`crates/ffe-rs/src/living/`):
+  every identity has a commander, a registration, a profession (trader,
+  freighter, liner, miner, smuggler, pirate, bounty hunter, police, navy),
+  wealth, a criminal record and bounty, a reputation with the player, morale,
+  hull and fuel, and a journey (origin, destination, cargo). A galaxy-wide
+  roster lives on game-clock timestamps, so time acceleration and save/load
+  gaps only move the clock: a trader that left for Lave is found at Lave.
+  Systems away from the player run as an event queue (departures to real,
+  inhabited neighbours, arrivals, trading, fuel scooping, statistical piracy,
+  arrests and bounty claims, ejection and rescue); the player's system gets
+  real ships linked by `NpcShip::life`. The director has its own random
+  stream, saved with it. The original's F688 traffic still spawns as it always
+  did and counts toward the density; mission ships, contract targets and
+  script ships are never chosen or changed.
+  - **Living galaxy** (`living_galaxy`): the whole thing. Off: nothing runs.
+  - **Persistent NPCs** (`living_persistent`): the roster is saved beside each
+    save as `<save>.galaxy.json`, stamped with the save's clock; a missing or
+    stale sidecar (an older build saved over it) reseeds the galaxy.
+  - **NPC conflict** (`living_conflict`): pirates attack traders (with a
+    mayday and a demand), victims dump cargo, flee or abandon ship, police
+    answer distress calls and launch backup when outnumbered, bounty hunters
+    chase wanted ships, rival navies warn and then fight at borders, smugglers
+    run from patrols, escorts break off when their freighter is lost; pirates
+    may demand the player's cargo (jettisoning enough makes them leave), and
+    police inspect a player carrying illegal goods (a fine, or a fight if the
+    player runs). NPCs remember being shot, helped or paid off.
+  - **Radio chatter** (`living_radio`): every line is caused by an event
+    (clearance requests, departures, maydays, warnings, demands, thanks,
+    ejections), limited per ship, overall and against repeats; it does not
+    stop time acceleration. Each line has a range from the speaking ship to
+    the player (`living::Reach`): ship-to-ship talk (threats, warnings,
+    ejections, bounty claims) within 50 km; traffic control (docking requests,
+    departures, a patrol launching, navy warnings) within 500 km; maydays
+    across the system; and lines said to the player (demands, inspections,
+    thanks) always. A line out of range is not heard and spends none of the
+    limits, so arriving in a system no longer brings a far port's docking
+    calls.
+  - **Living ships give way to the player** (`Navigator::living_gives_way`).
+    The extra traffic fills bays and holds a station's single traffic channel
+    (an arrival's clearance lasts eight game hours while it flies in), so the
+    player was refused far more often. When the player asks to dock (D key or
+    either autopilot path) or to launch and is refused, a living ship holding
+    the channel on its approach gives up its clearance and asks again later;
+    when every bay is taken, a living ship in a bay is sent out to free it.
+    Ships already touching down or launching, the original's traffic and
+    mission ships are never moved. The same helper gives the autopilot paths
+    `enhancement-7`'s full-station fallback, which only the D key had.
+  - `living.density=0|1|2` (quiet, normal, busy) and `living.max_ships=4..100`
+    (default 40, every ship in the player's system) in `config.cfg`.
+  - "Surrender or die" (F377) to a living ship is its choice: a frightened
+    civilian cuts its drive and dumps its cargo, anyone else refuses.
+  - Debug: `--dev` with Ctrl+I shows the locked ship's identity, journey,
+    cargo, morale, record, reputation and why it was spawned; `--living-dump`
+    prints the roster and recent events to stderr on each system entry.
 
 ## Implementation convention
 
 ### Keys
 
-The launcher's **Settings → Enhancements** tab shows one toggle per item, grouped
-under the headers above. Each writes `enhancement.<name>=on|off` into
+The launcher's **Enhancements** page (its own sidebar entry since 2026-11-27)
+shows one card per item: a category column with on/total counts (Combat, Flight,
+Autopilot, Missions, Navigation, Stations, Living galaxy), a search box, All on /
+All off per category, "Turn all off", a "Needs ..." line on a card whose parent
+is off, and the Living galaxy's `living.density` and `living.max_ships`. Each writes `enhancement.<name>=on|off` into
 `saves/config.cfg` (never into a commander save). Writing a config never removes
 the other settings: the launcher loads `config.cfg` with the game's own reader and
 saves the whole file with its writer, so `bind.*`, display and preference pages
@@ -246,6 +323,11 @@ its own options on exit).
 | `enhancement-17` | `enhancement.mission_tracker` | `mission_tracker` | off |
 | `enhancement-18` | `enhancement.autosave` | `autosave` | off |
 | `enhancement-19` | `enhancement.market_average` | `market_average` | off |
+| `enhancement-20` | `enhancement.no_crew` | `no_crew` | off |
+| `enhancement-21` | `enhancement.living_galaxy` | `living_galaxy` | off |
+| `enhancement-21` | `enhancement.living_persistent` | `living_persistent` | off |
+| `enhancement-21` | `enhancement.living_conflict` | `living_conflict` | off |
+| `enhancement-21` | `enhancement.living_radio` | `living_radio` | off |
 
 Values are `on|off` when written; `on|off|true|false|1|0` are accepted when
 read. A missing key keeps the default (off). An unknown `enhancement.*` name is
@@ -281,6 +363,8 @@ entry (`EXP-xxx`, `enhancement`) and a regression test.
 | `enhancement-17` `mission_tracker` | `mission_tracker` module, `enhanced_map::mission_marks`, `screen::{Screen::mission_tracker, draw_mission_tracker}`, `main.rs` flight HUD and map scene | no tracker lines and no map marks; the contracts are only read |
 | `enhancement-18` `autosave` | `saves::{save_auto, auto_path, AUTO_SAVE}`, `main.rs` docking (`Traffic::Docked`) and starport landing | no file is written; `autosave` stays a reserved name |
 | `enhancement-19` `market_average` | `trade::{galactic_average, trend, percent_text}`, `screen::{MarketRow::average, draw_market_averages}` | the market rows are drawn as before |
+| `enhancement-20` `no_crew` | `ship_identity::launch_refusal`, `main.rs` launch paths (F381's request, F1056's pad launch) | the launch is refused with 0x9938 unless the crew count equals the requirement |
+| `enhancement-21` living galaxy | `living::{Director, bridge::Living, sidecar}`, `main.rs` (the frame hook, the save/load hooks, F377, Ctrl+I), `navigation::{add_living_ships, inhabited_neighbours}`, `messages::Source::Radio` | off: `living` stays `None` and nothing is spawned, saved or drawn from the shared pair |
 | `enhancement-14` (always on since 2026-11-25) | `station::DockState::{scroll_by, arrow, wheel}`, `main.rs` docked-screen input | the wheel always scrolls station lists (it is no longer a toggle); the arrows are the original's one-row F355(±1) either way |
 
 `enhancement-10` also closes its list and drops the ship selected through it

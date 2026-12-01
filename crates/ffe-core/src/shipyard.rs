@@ -199,6 +199,16 @@ pub struct Purchase {
     pub model: u32,
     pub cash_tenths: i64,
     pub old_model: u32,
+    /// The bought row's F635 word. F441 gives the ship `+0xa0 = seed * 0x4a0d`
+    /// (F439's View page shows the registration F791 makes from it).
+    pub seed: u16,
+}
+
+impl Purchase {
+    /// F441's `+0xa0` for the bought ship: the stock word times 0x4a0d.
+    pub fn ship_seed(&self) -> u32 {
+        u32::from(self.seed).wrapping_mul(0x4a0d)
+    }
 }
 
 /// F442's buy of `hull` for the player's `old_model` with `cash_tenths`:
@@ -214,6 +224,7 @@ pub fn buy(hull: &Hull, old_model: u32, cash_tenths: i64) -> Option<Purchase> {
         model: hull.model,
         cash_tenths: remaining,
         old_model,
+        seed: hull.seed,
     })
 }
 

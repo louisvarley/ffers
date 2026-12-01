@@ -563,6 +563,7 @@ pub fn original_keys(
             mouse: mouse.packed(),
             mouse_enabled: mouse_held,
             mouse_flip: [!reverse[0], reverse[1]],
+            mouse_roll: false,
             scancodes,
         },
     };

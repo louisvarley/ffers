@@ -210,15 +210,14 @@ device and their output is unchanged.
 
 ## 5. What is missing
 
-1. **Continuous beds.** `Engine`, `Station` and `Wind` are one-shot calls. The
-   mixer implements `station`'s 50-copy loop and `0x10`'s volume/pitch update,
-   but the flight state does not yet call `F1910`/`F1908`'s envelope, so the
-   engine/station/wind beds are short bursts rather than a sustained bed. This
-   is the next audible gap.
-2. **Unreachable cues.** ECM/naval ECM, missile launch/explosion and wind have
-   mapping/tests but no game event yet: the port has no ECM control, missile
-   firing or atmosphere state. Player death (`F770`, `F941`) is not modelled;
-   the only current `F770`-equivalent is the last pirate's death.
+1. **Continuous beds.** The flight frame calls F1910's engine noise every
+   frame (`GameAudio::engine_noise`, sample 0x10's volume/pitch update), and
+   F1014's wind (sample 0x0e) every frame in an atmosphere below 20 km over a
+   parent whose `+0xe0` word is under 0x116, with "Sound effects on" and
+   "Wind noise" set; the mixer leaves a playing voice alone, as F1908 does.
+2. **Cues with game events.** E.C.M./naval E.C.M., missile launch and
+   explosion, the Energy Bomb's explosion and the wind all have their game
+   events now; player death runs F770/F941's sequence (`death.rs`).
 3. **`.mid` override.** The port reads `MUSIC/*.HMP` (or the cached v29 song).
    JJFFE prefers a `.mid` next to the HMP; that is still the documented
    difference.

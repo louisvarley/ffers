@@ -166,8 +166,14 @@ resume transit, instead of orbiting for ever.
   `DATA_006265` entries, whose last code 0xcf the equipment table calls the
   Large Plasma Accelerator.
 - Names are the model-name table (cache v11) plus a serial, e.g.
-  `Cobra Mk III 1`; the original's F703/F791 registration generator is not
-  ported.
+  `Cobra Mk III 1`, for the port's own lists. Since 2026-11-26 every ship also
+  carries F703's `+0x124` registration (`NpcShip::registration`): F791 of
+  `DATA_006267[type]` (`npc::REGISTRATION_KINDS`; 0x12 `AB-123`, 0x13 ` +123A`,
+  0x14 `AB*  1`, 0x0e police) and the F1530 seed F773 drew, which the spawn now
+  keeps in `NpcShip::seed`. The `l` labels and the combat computer show it, and a
+  contract target carries its briefing's. Kind 0x1f (types 8, 9 and 0x11) is not
+  a ported F791 kind and uses 0x12; a ship the port makes outside F773 takes its
+  role's type and an id-based seed.
 
 ### Spawning only in flight (spawn-safety stream)
 
@@ -245,9 +251,14 @@ The port's `State` names the subset it runs and lists its original codes in
   branch) it commits to a `Pass` for 1.4 s instead.
 - **Arrival (F753).** `Transit` switches to `Hold` within `ARRIVE = 0.35e6`
   and zeroes its speed; the hold orbit advances by `speed * 0.35 / radius`.
-- **Escorts (F695/F743).** An escort's target is its leader's position plus
-  `right*+0x102 + up*+0x104 + forward*+0x106`; once the player is within four
-  standoffs it engages the player.
+- **Escorts (F695/F729/F751).** A pirate escort in formation (state 0x0b) is
+  locked to its leader every frame (F729 runs F728: the leader's rows and
+  velocity, at its position plus `right*+0x102 + up*+0x104 + forward*+0x106`,
+  words shifted left 10). It joins the attack, in state 1, when F750 ends the
+  leader's interception or F751 sees the leader in state 1; if the leader dies
+  it heads for a starport (F782/F783/F762). Other escorts (the assassination
+  guards) still fly to their station and engage within four standoffs. See
+  `docs/PORT_LOG.md`, the 2026-11-26 pirate audit.
 - **Fleeing.** A hostile ship whose hull drops to 25 % runs for the jump time
   `+0xfa` (F738/F764; the port's `FLEE_SECONDS` three seconds remains for a
   flee without F776's words) and then `State::Escaped` (F787/F738's hidden

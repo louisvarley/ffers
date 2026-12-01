@@ -81,6 +81,13 @@ impl Combat {
             .map(|index| (index + 1, self.missiles[index]))
     }
 
+    /// F1056's actions 0x10-0x19: the 1-based `pylon` and its missile code
+    /// when that pylon is loaded (`ship+0xd5 + pylon`).
+    pub fn missile_at(&self, pylon: usize) -> Option<(usize, u8)> {
+        let code = *self.missiles.get(pylon.checked_sub(1)?)?;
+        (code != 0).then_some((pylon, code))
+    }
+
     /// F941: clear the pylon word after a successful launch. `pylon` is the
     /// 1-based index [`Combat::first_missile`] returns.
     pub fn take_missile(&mut self, pylon: usize) -> Option<u8> {
@@ -363,9 +370,68 @@ pub fn velocity_marker(camera: &camera::Camera, velocity: [f64; 3]) -> Option<(i
         .then_some((sx as i32, sy as i32))
 }
 
+/// `DATA_007258`: the F5 page's ship-diagram hot areas (x0, y0, x1, y1 and
+/// F1056's action). 0x65 E.C.M., 0x62 Energy Bomb, 0x2f Cloud Analyser
+/// display, 0x64 camera/mining, 0x74 target, 0x63 chaff, and 0x10-0x19 the
+/// ten missile pylons.
+const F5_AREAS: [(i32, i32, i32, i32, u8); 16] = [
+    (0x0c, 0xbe, 0x1c, 0xc5, 0x65),
+    (0x2c, 0x9c, 0x3f, 0xaa, 0x62),
+    (0x12, 0xa9, 0x21, 0xb3, 0x2f),
+    (0x00, 0x9d, 0x13, 0xab, 0x64),
+    (0x18, 0x9e, 0x29, 0xa6, 0x74),
+    (0x11, 0xb3, 0x1b, 0xba, 0x63),
+    (0x10, 0xa6, 0x16, 0xae, 0x10),
+    (0x23, 0xa6, 0x29, 0xae, 0x11),
+    (0x0b, 0xa9, 0x11, 0xb1, 0x12),
+    (0x28, 0xa8, 0x2e, 0xb0, 0x13),
+    (0x03, 0xaa, 0x09, 0xb2, 0x14),
+    (0x2d, 0xab, 0x33, 0xb3, 0x15),
+    (0x03, 0xb6, 0x09, 0xbe, 0x16),
+    (0x26, 0xb5, 0x2c, 0xbd, 0x17),
+    (0x0a, 0xb3, 0x10, 0xbb, 0x18),
+    (0x1f, 0xb2, 0x25, 0xba, 0x19),
+];
+
+/// The F1056 action of a click at the 320 x 200 point (`x`, `y`) on the F5
+/// page. As with `DATA_007259`/`DATA_007684`, a click inside several areas
+/// takes the last in the table, so a pylon wins over the system area around it.
+pub fn f5_action(x: i32, y: i32) -> Option<u8> {
+    F5_AREAS
+        .iter()
+        .rev()
+        .find(|area| (area.0..=area.2).contains(&x) && (area.1..=area.3).contains(&y))
+        .map(|area| area.4)
+}
+
+/// The 1-based pylon F1056's action 0x10-0x19 selects (`+0xc4 = action - 0xf`).
+pub fn f5_pylon(action: u8) -> Option<usize> {
+    (0x10..=0x19)
+        .contains(&action)
+        .then(|| usize::from(action - 0xf))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f5_areas_map_to_f1056_actions() {
+        assert_eq!(f5_action(0x13, 0xaa), Some(0x10));
+        assert_eq!(f5_pylon(0x10), Some(1));
+        assert_eq!(f5_action(0x20, 0xb5), Some(0x19));
+        assert_eq!(f5_pylon(0x19), Some(10));
+        assert_eq!(f5_action(0x10, 0xc0), Some(0x65));
+        assert_eq!(f5_action(0x3a, 0xa0), Some(0x62));
+        assert_eq!(f5_action(0x15, 0xb8), Some(0x63));
+        assert_eq!(f5_action(200, 100), None);
+        assert_eq!(f5_pylon(0x65), None);
+        let mut combat = Combat::default();
+        combat.missiles[2] = 7;
+        assert_eq!(combat.missile_at(3), Some((3, 7)));
+        assert_eq!(combat.missile_at(1), None);
+        assert_eq!(combat.missile_at(0), None);
+    }
 
     fn flight() -> Flight {
         Flight {

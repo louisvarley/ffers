@@ -406,6 +406,17 @@ pub struct Missile {
     /// F599's body-frame thrust words, applied by F717 every frame.
     pub thrust: [f64; 3],
     pub state: State,
+    /// `+0x56`: the frame of reference (an object slot, zero for none). F941
+    /// builds the missile from its launcher's record (F1533's clone), so it
+    /// starts in the launcher's frame; F606 re-chooses it at F732's cadence.
+    #[serde(default)]
+    pub frame: u8,
+    /// `+0x14d`: F732's countdown, also cloned from the launcher.
+    #[serde(default)]
+    pub for_timeout: u8,
+    /// F732's countdown fell below zero at this update, so F606 is due.
+    #[serde(skip)]
+    pub frame_due: bool,
 }
 
 impl Missile {
@@ -462,6 +473,9 @@ impl Missile {
             // units a frame from the launch).
             thrust: [0.0, 0.0, spec.forward / ACCEL_PER_WORD],
             state: State::Flying,
+            frame: 0,
+            for_timeout: 0,
+            frame_due: false,
         }
     }
 
@@ -533,6 +547,17 @@ impl Missile {
                 return Some(Event::Expired {
                     target: self.target,
                 });
+            }
+            // F758 calls F732 on every update that does not explode: `+0x14d`
+            // counts down and, below zero, F606 re-chooses the missile's frame
+            // (applied by the caller, which has the live object list).
+            if behaviour == Behaviour::Guided {
+                if self.for_timeout == 0 {
+                    self.frame_due = true;
+                    self.for_timeout = crate::npc::FOR_TIMEOUT;
+                } else {
+                    self.for_timeout -= 1;
+                }
             }
             if let Some(target) = target {
                 if behaviour == Behaviour::Guided

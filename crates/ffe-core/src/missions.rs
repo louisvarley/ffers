@@ -134,9 +134,34 @@ pub struct Mission {
     /// current-system compare, so it fails at any destination.
     #[serde(default)]
     pub overdue_noticed: bool,
+    /// F1125's `+0x1b`: the best (smallest) F1680 distance class at which the
+    /// base was photographed; F300 calls a class above 0xa "OK" (0x9c2d) and
+    /// one at or below it "excellent" (0x9c2e).
+    #[serde(default)]
+    pub photo_class: Option<u8>,
+    /// F467's record of the briefing: the starport F466 named (F469's
+    /// PLACE) and the departure day F469 printed. Empty/0 for an older save.
+    #[serde(default)]
+    pub place: String,
+    #[serde(default)]
+    pub depart_day: u32,
 }
 
 impl Mission {
+    /// F300's record type, `+0x4 & 0xf`: 0 a civilian removal, then the
+    /// Imperial/Federal pairs for an assassination (1, 2), a photograph
+    /// (3, 4) and a bombing (5, 6). `None` for a contract F300 does not hold.
+    pub fn removal_type(&self) -> Option<u8> {
+        let side = self.side.clamp(1, 2);
+        match (self.kind, self.code) {
+            (Kind::Assassination, _) => Some(0),
+            (Kind::MilitaryStrike, 0x9857) => Some(side),
+            (Kind::MilitaryStrike, 0x9855) => Some(2 + side),
+            (Kind::MilitaryStrike, 0x9856) => Some(4 + side),
+            _ => None,
+        }
+    }
+
     /// The military strike this is (0x9855 photograph, 0x9856 bombing,
     /// 0x9857 assassination), if any.
     pub fn strike(&self) -> Option<u16> {
@@ -506,8 +531,16 @@ pub fn military_offers(
             passengers: 0,
             cargo,
             seed,
-            // F509: 0x2000 plus 0x100 for each rank tier above the first.
-            basic_data: 0x2000 | (tier * 0x100),
+            // F509: 0x2000 plus 0x100 for each rank tier above the first,
+            // with 0x4000 when the military is not the Federation's
+            // (`DATA_009063 != 2`).
+            basic_data: 0x2000
+                | (tier * 0x100)
+                | if world.allegiance == FEDERAL_ALLEGIANCE {
+                    0
+                } else {
+                    IMPERIAL_CONTRACT
+                },
             deadline_days,
             text,
             client: String::new(),
@@ -948,6 +981,15 @@ pub struct Accepted {
     pub text: String,
 }
 
+/// One assassination target due to leave (see [`State::targets_due`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetBrief {
+    pub id: u32,
+    pub place: String,
+    pub side: u8,
+    pub seed: u32,
+}
+
 /// A settled contract: what the caller pays and which page to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
@@ -957,6 +999,57 @@ pub struct Outcome {
     pub reward: u32,
     pub page: Page,
     pub journal: Entry,
+    /// F303's military branch: what F304/F305 award, which the caller applies
+    /// to the commander's career (F307's medal, then F306's points).
+    pub military: Option<MilitaryAward>,
+    /// F300's change to the Elite score (`DATA_008911`) for a civilian
+    /// removal: `+0x200` on success, `-0x200`/`-0x400` on a failure.
+    pub elite: i32,
+}
+
+/// F303's military award (`ffe.asm:24291-24317`): F305 for an Imperial
+/// contract (`basic_data` bit 0x4000, F509's `DATA_009063 != 2`) or F304 for a
+/// Federal one, each with F306's two points and F307's medal from
+/// `DATA_005116`/`DATA_005115` by `(basic_data >> 8) & 3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MilitaryAward {
+    pub imperial: bool,
+    pub points: i32,
+    pub medal: Option<u8>,
+}
+
+/// `DATA_005115` (three bytes, so index 3 reads `DATA_005116[0]`): the Federal
+/// medal bits by contract tier; 0xff is none.
+pub const FEDERAL_MEDALS: [u8; 4] = [0xff, 0x00, 0x01, 0xff];
+/// `DATA_005116`: the Imperial medal bits by contract tier.
+pub const IMPERIAL_MEDALS: [u8; 4] = [0xff, 0x06, 0x07, 0x00];
+/// F303's `mov al,0x2`: the military points F306 adds for a contract.
+pub const MILITARY_CONTRACT_POINTS: i32 = 2;
+/// F509's Imperial flag in `basic_data`.
+pub const IMPERIAL_CONTRACT: u32 = 0x4000;
+/// `DATA_009063`'s Federal value (the allegiance word `>> 6`).
+pub const FEDERAL_ALLEGIANCE: u16 = 2;
+
+/// `DATA_005119`: F300's side code by record type (0xa Federal through F304,
+/// 0xb Imperial through F305), which F300 also passes as the points.
+pub const REMOVAL_SIDES: [u8; 7] = [0x0, 0xb, 0xa, 0xb, 0xa, 0xb, 0xa];
+/// `DATA_005120`: F300's medal bit by record type (0xff none).
+pub const REMOVAL_MEDALS: [u8; 7] = [0xff, 0x8, 0x2, 0x9, 0x3, 0xb, 0x5];
+
+/// F303's award for a military contract's `basic_data`.
+pub fn military_award(basic_data: u32) -> MilitaryAward {
+    let imperial = basic_data & IMPERIAL_CONTRACT != 0;
+    let tier = ((basic_data >> 8) & 3) as usize;
+    let medal = if imperial {
+        IMPERIAL_MEDALS[tier]
+    } else {
+        FEDERAL_MEDALS[tier]
+    };
+    MilitaryAward {
+        imperial,
+        points: MILITARY_CONTRACT_POINTS,
+        medal: (medal != 0xff).then_some(medal),
+    }
 }
 
 fn text_world<'a>(origin: u32, origin_name: &'a str, destinations: &'a [Destination]) -> World<'a> {
@@ -1135,6 +1228,35 @@ impl State {
     /// pays nothing; the reward is paid by [`Self::settle`] on arrival.
     /// The active assassination contracts (civilian and military) whose
     /// target is in `system`.
+    /// F467/F291: the targets due to leave in `system` by `day`: the briefed
+    /// starport, the issuing side and the seed F470's ship is drawn from.
+    pub fn targets_due(&self, system: u32, day: u32) -> Vec<TargetBrief> {
+        self.missions
+            .iter()
+            .filter(|mission| {
+                mission.status == Status::Active
+                    && !mission.done
+                    && (mission.kind == Kind::Assassination || mission.strike() == Some(0x9857))
+                    && mission.destination == system
+                    && day >= mission.depart_day
+            })
+            .map(|mission| TargetBrief {
+                id: mission.id,
+                place: mission.place.clone(),
+                side: mission.side,
+                seed: mission.seed,
+            })
+            .collect()
+    }
+
+    /// F467: keep the briefing's starport and departure day on contract `id`.
+    pub fn brief(&mut self, id: u32, place: &str, depart_day: u32) {
+        if let Some(mission) = self.missions.iter_mut().find(|mission| mission.id == id) {
+            mission.place = place.to_owned();
+            mission.depart_day = depart_day;
+        }
+    }
+
     pub fn targets_in(&self, system: u32) -> Vec<u32> {
         self.missions
             .iter()
@@ -1184,17 +1306,166 @@ impl State {
         Some(text)
     }
 
-    /// The target of assassination contract `id` was destroyed in `system`:
-    /// F303's completion and payment.
-    pub fn target_destroyed(&mut self, id: u32, day: u32, system: u32) -> Result<Outcome, String> {
-        let assassination = self.missions.iter().any(|mission| {
-            mission.id == id
-                && (mission.kind == Kind::Assassination || mission.strike() == Some(0x9857))
-        });
-        if !assassination {
-            return Err("That contract is not paid for a kill.".to_owned());
+    /// The target of assassination contract `id` was destroyed: F300's
+    /// `+0x5` is set, and the contract pays when the player is back in the
+    /// system it was taken in ([`Self::removal_pass`]). Returns the journal line.
+    pub fn target_destroyed(&mut self, id: u32, day: u32) -> Result<String, String> {
+        let mission = self
+            .missions
+            .iter_mut()
+            .find(|mission| {
+                mission.id == id
+                    && mission.status == Status::Active
+                    && (mission.kind == Kind::Assassination || mission.strike() == Some(0x9857))
+            })
+            .ok_or_else(|| "That contract is not paid for a kill.".to_owned())?;
+        mission.done = true;
+        let text = format!(
+            "Target destroyed. Return to {} by the deadline for payment.",
+            mission.origin_name
+        );
+        self.record(day, EntryKind::Accepted, text.clone());
+        Ok(text)
+    }
+
+    /// F1125: the base of photograph contract `id` was photographed at F1680
+    /// distance class `class`; F300 keeps the best (smallest).
+    pub fn photographed(&mut self, id: u32, class: u8) {
+        if let Some(mission) = self.missions.iter_mut().find(|mission| mission.id == id) {
+            mission.photo_class = Some(mission.photo_class.map_or(class, |best| best.min(class)));
         }
-        self.settle(id, day, system)
+    }
+
+    /// F300 (`ffe.asm:23733`): the removal/military list's pass in the system
+    /// a contract was taken in (`+0x30`). An assassination pays once its
+    /// target is dead (0x9c2a) and fails after its deadline (0x9c29); a
+    /// photograph or bombing returned in time pays (0x9c2d/0x9c2e by the
+    /// photograph's class, 0x9c2a for a bombing), and late fails (0x9c2c if
+    /// done, else 0x9c29). A civilian removal moves the Elite score
+    /// (`+0x200` success, `-0x400` failure); a military one awards F304/F305:
+    /// on success `DATA_005119`'s side code as the points (10 Federal, 11
+    /// Imperial) and `DATA_005120`'s medal, on failure -5 or -1 through F305
+    /// whatever the side (the source's own choice). No reputation step.
+    pub fn removal_pass(&mut self, day: u32, system: u32) -> Vec<Outcome> {
+        let ids: Vec<u32> = self
+            .missions
+            .iter()
+            .filter(|mission| {
+                mission.status == Status::Active
+                    && mission.origin == system
+                    && mission.removal_type().is_some()
+            })
+            .map(|mission| mission.id)
+            .collect();
+        let mut outcomes = Vec::new();
+        for id in ids {
+            let Some(index) = self.missions.iter().position(|mission| mission.id == id) else {
+                continue;
+            };
+            let mission = &self.missions[index];
+            let Some(kind) = mission.removal_type() else {
+                continue;
+            };
+            let late = day > mission.deadline_day;
+            let done = mission.done;
+            // (page, points, elite, paid)
+            let result: Option<(u16, i32, i32, bool)> = if kind < 3 {
+                if done {
+                    Some((0x9c2a, 0x0c, 0x200, true))
+                } else if late {
+                    Some((0x9c29, -5, -0x400, false))
+                } else {
+                    None
+                }
+            } else if late {
+                Some(if done {
+                    (0x9c2c, -1, -0x400, false)
+                } else {
+                    (0x9c29, -5, -0x400, false)
+                })
+            } else if done {
+                if kind <= 4 {
+                    let excellent = mission.photo_class.is_some_and(|class| class <= 0xa);
+                    Some(if excellent {
+                        (0x9c2e, 0x14, 0x200, true)
+                    } else {
+                        (0x9c2d, 0x10, 0x200, true)
+                    })
+                } else {
+                    Some((0x9c2a, 0x12, 0x200, true))
+                }
+            } else {
+                None
+            };
+            let Some((page, points, elite, paid)) = result else {
+                continue;
+            };
+            let mission = &mut self.missions[index];
+            let status = if paid {
+                Status::Complete
+            } else if late {
+                Status::Expired
+            } else {
+                Status::Failed
+            };
+            mission.status = status;
+            mission.settled_day = Some(day);
+            let reward = if paid { mission.reward } else { 0 };
+            let text = page_text(
+                page,
+                &[
+                    Var::Int(i64::from(reward)),
+                    Var::Int(i64::from(day)),
+                    Var::System(mission.destination),
+                    Var::Seed(mission.seed),
+                    Var::Int(0),
+                ],
+                mission.origin,
+                &mission.origin_name,
+                mission.destination,
+                &mission.destination_name,
+            );
+            let (military, elite) = if kind == 0 {
+                (None, elite)
+            } else if points >= 0 {
+                let side = REMOVAL_SIDES[usize::from(kind)];
+                let medal = REMOVAL_MEDALS[usize::from(kind)];
+                (
+                    Some(MilitaryAward {
+                        imperial: side != 0xa,
+                        points: i32::from(side),
+                        medal: (medal != 0xff).then_some(medal),
+                    }),
+                    0,
+                )
+            } else {
+                (
+                    Some(MilitaryAward {
+                        imperial: true,
+                        points,
+                        medal: None,
+                    }),
+                    0,
+                )
+            };
+            let journal_kind = match status {
+                Status::Complete => EntryKind::Completed,
+                Status::Failed => EntryKind::Failed,
+                _ => EntryKind::Expired,
+            };
+            self.record(day, journal_kind, text.clone());
+            self.push_page(PageKind::Message, day, text.clone());
+            outcomes.push(Outcome {
+                id,
+                status,
+                reward,
+                page: self.pages.last().cloned().unwrap(),
+                journal: self.journal.last().cloned().unwrap(),
+                military,
+                elite,
+            });
+        }
+        outcomes
     }
 
     /// The passengers of every active contract: `DATA_008892`, the occupied
@@ -1287,6 +1558,9 @@ impl State {
             done: false,
             side: offer.side,
             overdue_noticed: false,
+            photo_class: None,
+            place: String::new(),
+            depart_day: 0,
         };
         self.missions.push(mission);
         self.next_id = id.saturating_add(1);
@@ -1340,6 +1614,7 @@ impl State {
             return Err("That mission is not for this system.".to_owned());
         }
         let late = day > self.missions[index].deadline_day;
+        let mut military = None;
         let (status, text, reward) = if late {
             self.missions[index].status = Status::Expired;
             self.missions[index].settled_day = Some(day);
@@ -1400,11 +1675,10 @@ impl State {
             if !matches!(kind, Kind::MilitaryDelivery | Kind::MilitaryStrike) {
                 self.reputation = self.reputation.saturating_add(1).min(MAX_REPUTATION);
             } else {
-                // F303's seed==0 branch awards the military rank points. The
-                // contract's `basic_data` high bits are F509's tier flags; a
-                // delivery gives the 0x9c33 page and the rank page follows.
-                self.military_points = self.military_points.saturating_add(500);
-                self.rank = rank_for(self.military_points);
+                // F303's seed==0 branch: F304/F305 award F306's two points and
+                // F307's medal ([`military_award`]); the caller applies them
+                // to the career and mirrors the side's word here.
+                military = Some(military_award(basic_data));
             }
             let text = page_text(
                 code,
@@ -1429,38 +1703,15 @@ impl State {
         };
         self.record(day, journal_kind, text.clone());
         self.push_page(PageKind::Message, day, text.clone());
-        if status == Status::Complete
-            && matches!(kind, Kind::MilitaryDelivery | Kind::MilitaryStrike)
-        {
-            // F304/F305's rank page (F306, song 7). The package constructor
-            // does not award a medal: F509's basic_data low bits are 0, so
-            // F303 selects `DATA_005115[0]`/`DATA_005116[0]`, both 0xff, and
-            // F307's medal page is skipped (`test ebx,ebx; jl`). The medal
-            // path exists in `PageKind::Medal` for the medal-bearing military
-            // constructors, which are not ported.
-            let rank_name = RANK_NAMES[usize::from(self.rank.min(8))].to_owned();
-            let rank = page_text(
-                0x9c39,
-                &[
-                    Var::Int(0),
-                    // 0x9c39's `0xff 0x19` is FF30WriteFFCodeV1, slot 1.
-                    Var::Text(rank_name),
-                    Var::System(destination),
-                    Var::Seed(0),
-                    Var::Int(0),
-                ],
-                origin,
-                &origin_name,
-                destination,
-                &destination_name,
-            );
-            self.push_page(PageKind::Rank, day, rank.clone());
-            self.record(day, EntryKind::Rank, rank);
-        }
+        // F304/F305's F307 medal page and F306's rank page (only when the
+        // rank word changes) are the caller's: it holds the career words
+        // (see [`Self::military_notice`]).
         Ok(Outcome {
             id,
             status,
             reward,
+            military,
+            elite: 0,
             page: self.pages.last().cloned().unwrap_or_else(|| Page {
                 kind: PageKind::Message,
                 day,
@@ -1507,26 +1758,14 @@ impl State {
             })
             .map(|mission| mission.id)
             .collect();
-        let removals: Vec<u32> = self
-            .missions
-            .iter()
-            .filter(|mission| {
-                mission.status == Status::Active
-                    && !passenger_list(mission.kind)
-                    && mission.overdue(day)
-            })
-            .map(|mission| mission.id)
-            .collect();
         let due: Vec<u32> = self
             .missions
             .iter()
             .filter(|mission| mission.status == Status::Active && !mission.overdue_noticed)
-            // An assassination is settled by destroying its target, not by
-            // arriving (see `State::target_destroyed`).
+            // Assassinations and strikes are F300's list (`removal_pass`).
             .filter(|mission| {
-                (mission.destination == system
-                    && !matches!(mission.kind, Kind::Assassination | Kind::MilitaryStrike))
-                    || (mission.done && mission.origin == system)
+                (mission.destination == system && passenger_list(mission.kind))
+                    || (mission.done && mission.origin == system && passenger_list(mission.kind))
             })
             .map(|mission| mission.id)
             .collect();
@@ -1536,11 +1775,7 @@ impl State {
                 outcomes.push(outcome);
             }
         }
-        for id in removals {
-            if let Ok(outcome) = self.expire_removal(id, day) {
-                outcomes.push(outcome);
-            }
-        }
+        outcomes.extend(self.removal_pass(day, system));
         for id in due {
             if let Ok(outcome) = self.settle(id, day, system) {
                 outcomes.push(outcome);
@@ -1656,51 +1891,39 @@ impl State {
             id,
             status,
             reward: 0,
+            military: None,
+            elite: 0,
             page: self.pages.last().cloned().unwrap(),
             journal: self.journal.last().cloned().unwrap(),
         })
     }
 
-    /// F300's removal/military list is a separate 0x34-byte record with its own
-    /// deadline page (0x9c29, `ffe.asm:23764-23782`). The port has not modelled
-    /// that pass; this keeps the previous approximation for an overdue
-    /// assassination or military strike: 0x9c29 and one reputation step.
-    fn expire_removal(&mut self, id: u32, day: u32) -> Result<Outcome, String> {
-        let index = self
-            .missions
-            .iter()
-            .position(|mission| mission.id == id)
-            .ok_or_else(|| "No such mission.".to_owned())?;
-        if self.missions[index].status != Status::Active {
-            return Err("That mission is no longer active.".to_owned());
+    /// F307's medal page or F306's rank page after a military award: posted
+    /// and journalled like the completion page. `points` is the side's word
+    /// after the award, mirrored for the offers' rank gate.
+    pub fn military_notice(&mut self, day: u32, kind: PageKind, text: String, points: u32) {
+        self.military_points = points;
+        self.rank = rank_for(points);
+        self.push_page(kind, day, text.clone());
+        self.record(day, EntryKind::Rank, text);
+    }
+
+    /// F485's hand-over to a missing-person advertiser: the active passenger
+    /// contract for `seed` ends without payment or page (the record is simply
+    /// removed; the caller applies the reputation). Returns whether one did.
+    pub fn hand_over(&mut self, seed: u32, day: u32) -> bool {
+        match self.missions.iter_mut().find(|mission| {
+            mission.status == Status::Active
+                && mission.kind == Kind::Passenger
+                && mission.seed == seed
+        }) {
+            Some(mission) => {
+                mission.status = Status::Abandoned;
+                mission.settled_day = Some(day);
+                true
+            }
+            None => false,
         }
-        let mission = &mut self.missions[index];
-        mission.status = Status::Expired;
-        mission.settled_day = Some(day);
-        let text = page_text(
-            0x9c29,
-            &[
-                Var::Int(i64::from(mission.reward)),
-                Var::Int(i64::from(mission.passengers)),
-                Var::System(mission.destination),
-                Var::Seed(mission.seed),
-                Var::Int(i64::from(mission.basic_data)),
-            ],
-            mission.origin,
-            &mission.origin_name,
-            mission.destination,
-            &mission.destination_name,
-        );
-        self.reputation = self.reputation.saturating_sub(1);
-        self.record(day, EntryKind::Expired, text.clone());
-        self.push_page(PageKind::Message, day, text.clone());
-        Ok(Outcome {
-            id,
-            status: Status::Expired,
-            reward: 0,
-            page: self.pages.last().cloned().unwrap(),
-            journal: self.journal.last().cloned().unwrap(),
-        })
     }
 
     /// A deliberate abandonment. F485 removes the contract and takes `-8`
@@ -1739,6 +1962,8 @@ impl State {
             id,
             status: Status::Abandoned,
             reward: 0,
+            military: None,
+            elite: 0,
             page: self.pages.last().cloned().unwrap(),
             journal: self.journal.last().cloned().unwrap(),
         })
@@ -1813,6 +2038,9 @@ impl State {
             done: false,
             side: 0,
             overdue_noticed: false,
+            photo_class: None,
+            place: String::new(),
+            depart_day: 0,
         });
         self.next_id = id.saturating_add(1);
         id
@@ -2503,13 +2731,109 @@ mod tests {
         assert_eq!(state.bases_in(99), [(id, 0x9855)]);
         // Arriving does not pay, and a kill is not a photograph.
         assert!(state.tick(12, 99).is_empty());
-        assert!(state.target_destroyed(id, 12, 99).is_err());
+        assert!(state.target_destroyed(id, 12).is_err());
+        state.photographed(id, 0xc);
+        state.photographed(id, 0x9);
         assert!(state.strike_done(id, 12).is_some());
         assert!(state.bases_in(99).is_empty());
+        let kind = state.missions[0].removal_type().unwrap();
+        assert!(kind == 3 || kind == 4, "a photograph is type 3 or 4");
         let outcomes = state.tick(15, 1);
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].reward, photo.reward);
-        assert_eq!(state.military_points, 500);
+        // F300: class 9 is "excellent" (0x9c2e); the side code is the points
+        // and DATA_005120 the medal.
+        assert!(outcomes[0].journal.text.contains("excellent"));
+        let award = outcomes[0].military.expect("a military award");
+        assert_eq!(award.points, i32::from(REMOVAL_SIDES[usize::from(kind)]));
+        assert_eq!(award.medal, Some(REMOVAL_MEDALS[usize::from(kind)]));
+        assert_eq!(award.imperial, kind == 3);
+    }
+
+    #[test]
+    fn f300_assassination_pays_at_home_and_fails_late() {
+        let mut state = State::default();
+        let mission = |id: u32| Mission {
+            id,
+            kind: Kind::Assassination,
+            code: 0x981f,
+            origin: 1,
+            origin_name: "Ross 154".to_owned(),
+            destination: 7,
+            destination_name: "Hope".to_owned(),
+            reward: 5000,
+            accepted_day: 0,
+            deadline_day: 10,
+            passengers: 0,
+            cargo: String::new(),
+            seed: 3,
+            basic_data: 0,
+            client: String::new(),
+            status: Status::Active,
+            settled_day: None,
+            done: false,
+            side: 0,
+            overdue_noticed: false,
+            photo_class: None,
+            place: String::new(),
+            depart_day: 0,
+        };
+        state.missions.push(mission(1));
+        state.missions.push(mission(2));
+        assert!(state.target_destroyed(1, 4).is_ok());
+        // Not yet home: nothing settles in the target's system.
+        assert!(state.removal_pass(5, 7).is_empty());
+        let paid = state.removal_pass(5, 1);
+        assert_eq!(paid.len(), 1);
+        assert_eq!(
+            (paid[0].id, paid[0].reward, paid[0].elite),
+            (1, 5000, 0x200)
+        );
+        assert!(paid[0].military.is_none());
+        // Contract 2 is still open until its deadline passes at home.
+        let late = state.removal_pass(11, 1);
+        assert_eq!(
+            (late[0].id, late[0].status, late[0].elite),
+            (2, Status::Expired, -0x400)
+        );
+        assert_eq!(state.reputation, 0, "F300 takes no reputation");
+
+        // F467: the target leaves the briefed starport on the briefed day.
+        let mut state = State::default();
+        state.missions.push(mission(3));
+        state.brief(3, "Hope Port", 6);
+        assert!(state.targets_due(7, 5).is_empty());
+        let due = state.targets_due(7, 6);
+        assert_eq!(
+            (due[0].id, due[0].place.as_str(), due[0].seed),
+            (3, "Hope Port", 3)
+        );
+        assert!(state.target_destroyed(3, 7).is_ok());
+        assert!(
+            state.targets_due(7, 8).is_empty(),
+            "a dead target is not placed again"
+        );
+    }
+
+    #[test]
+    fn f303_military_award_reads_the_side_and_tier() {
+        // Tier 0: no medal (`DATA_005115[0]`/`DATA_005116[0]` are 0xff).
+        assert_eq!(
+            military_award(0x2000),
+            MilitaryAward {
+                imperial: false,
+                points: 2,
+                medal: None
+            }
+        );
+        // F509's tiers add 0x100 each: Federal medals 0 and 1.
+        assert_eq!(military_award(0x2100).medal, Some(0));
+        assert_eq!(military_award(0x2200).medal, Some(1));
+        // 0x4000 is an Imperial contract: medals 6 and 7.
+        let imperial = military_award(0x6200);
+        assert!(imperial.imperial);
+        assert_eq!(imperial.medal, Some(7));
+        assert_eq!(military_award(0x6100).medal, Some(6));
     }
 
     #[test]
@@ -2961,23 +3285,26 @@ mod tests {
         assert!(state.is_offer_active(&offer));
         let outcome = state.settle(1, 1, 7).unwrap();
         assert_eq!(outcome.reward, 2000);
-        assert_eq!(state.rank, rank_for(500));
         assert!(!state.is_offer_active(&offer));
         assert!(state.is_offer_known(&offer, 0));
         assert!(!state.is_offer_known(&offer, 1));
-        let rank = state
-            .pages
-            .iter()
-            .find(|page| page.kind == PageKind::Rank)
-            .unwrap();
-        assert!(rank.text.contains("promotion"));
-        assert!(rank.text.contains(RANK_NAMES[usize::from(state.rank)]));
+        // The award is the caller's (F304: Federal, two points, no medal at
+        // tier 0); its pages go through `military_notice`.
+        assert_eq!(
+            outcome.military,
+            Some(MilitaryAward {
+                imperial: false,
+                points: 2,
+                medal: None
+            })
+        );
+        assert!(!state.pages.iter().any(|page| page.kind == PageKind::Rank));
+        state.military_notice(1, PageKind::Rank, "promotion".to_owned(), 16);
+        assert_eq!(state.military_points, 16);
+        assert_eq!(state.rank, rank_for(16));
+        assert!(state.pages.iter().any(|page| page.kind == PageKind::Rank));
         assert_eq!(PageKind::Rank.song(), Some(7));
-        // F307's medal page/song 10 is implemented but a package delivery has
-        // no medal (`DATA_005115[0]` is 0xff); the path is kept for the
-        // medal-bearing constructors.
         assert_eq!(PageKind::Medal.song(), Some(10));
-        assert!(!state.pages.iter().any(|page| page.kind == PageKind::Medal));
     }
 
     #[test]

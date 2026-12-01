@@ -116,6 +116,11 @@ pub struct SystemMap {
     pub selected: Option<usize>,
     /// `t`: the next click is a destination for the autopilot (F982's flag).
     pub navcomp: bool,
+    /// The Map Options' "Names text" and "Orbits": `DATA_008982` bits 2
+    /// and 4 clear, which F977 and F982 test before F975's names and F981's
+    /// orbits.
+    pub names: bool,
+    pub orbits: bool,
 }
 
 /// A far object's dot sprite as F1680 asks F1700 to draw it.
@@ -244,6 +249,8 @@ impl SystemMap {
             focus,
             selected: None,
             navcomp: false,
+            names: true,
+            orbits: true,
         }
     }
 
@@ -621,7 +628,7 @@ impl SystemMap {
             ..Frame::default()
         };
         let camera = self.object_camera();
-        for body in &self.bodies {
+        for body in self.bodies.iter().filter(|_| self.orbits) {
             // F986 draws a ring for stars, planets and moons that orbit something, and the
             // ring model (`RING_MODEL`) is a far object like any other: F1680 does not draw
             // it past its far class, which the ring's size lowers (`+0x7e`).
@@ -637,7 +644,7 @@ impl SystemMap {
             .collect();
         dots.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         frame.dots = dots;
-        for (index, body) in self.bodies.iter().enumerate() {
+        for (index, body) in self.bodies.iter().enumerate().filter(|_| self.names) {
             // F978 names stars, planets and moons only.
             if !matches!(body.kind, Kind::Star | Kind::Planet | Kind::Moon) {
                 continue;

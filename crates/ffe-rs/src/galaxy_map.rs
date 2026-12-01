@@ -21,6 +21,23 @@ pub const START_FLAGS: u16 = 0x69;
 /// Bit 0 of the flags draws the grid; bit 5 draws each star's stalk.
 pub const GRID: u16 = 1;
 pub const STALKS: u16 = 0x20;
+/// The trade-route (8) and names-text (0x40) bits the map options toggle.
+pub const TRADE_ROUTES: u16 = 0x8;
+pub const NAMES: u16 = 0x40;
+
+/// `DATA_008949` from the Escape menu's Map Options (Stalks, Grid, Trade
+/// routes, Names text, Orbits): F216 XORs each option's bit into the word
+/// (`ffe.asm:17779-17795`), so with every option on it is [`START_FLAGS`].
+/// The fifth option is the system map's (`DATA_008982` bit 4).
+pub fn flags_from_options(maps: [bool; 5]) -> u16 {
+    let mut flags = START_FLAGS;
+    for (on, bit) in maps.iter().zip([STALKS, GRID, TRADE_ROUTES, NAMES]) {
+        if !on {
+            flags ^= bit;
+        }
+    }
+    flags
+}
 /// One sector in the 16.16 coordinates of the centre and the stars.
 pub const SECTOR: i32 = 0x1_0000;
 

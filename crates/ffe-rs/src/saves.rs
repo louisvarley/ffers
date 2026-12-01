@@ -605,6 +605,30 @@ pub fn all_saves(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// The Load list: [`all_saves`] and then any original DOS commander files in
+/// `directory` (a valid F170 body, read only). The Delete list keeps
+/// [`all_saves`], so an original file is never offered for deletion.
+pub fn load_list(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = all_saves(directory)?;
+    let mut legacy: Vec<PathBuf> = fs::read_dir(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path.extension().and_then(|e| e.to_str())
+                    != Some(SAVE_EXTENSION.trim_start_matches('.'))
+                && fs::metadata(path).is_ok_and(|meta| {
+                    (LEGACY_MIN_BYTES as u64..=LEGACY_MAX_BYTES as u64).contains(&meta.len())
+                })
+                && fs::read(path).is_ok_and(|bytes| legacy_import(&bytes).is_ok())
+        })
+        .collect();
+    legacy.sort();
+    paths.extend(legacy);
+    Ok(paths)
+}
+
 /// Write a file that must not already exist, via a synced temporary file and a
 /// hard link. Unlike rename, the link refuses to replace an existing name on
 /// every platform.
@@ -1711,6 +1735,24 @@ mod tests {
         let file = legacy_file("", "Sol", "Yellow star");
         let error = legacy_import(&file).unwrap_err();
         assert!(error.contains("no commander name"), "{error}");
+    }
+
+    #[test]
+    fn the_load_list_offers_dos_files_and_the_delete_list_does_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let dos = directory.path().join("FIRSTENC._01");
+        std::fs::write(&dos, legacy_file("Test Pilot", "Sol", "Yellow star")).unwrap();
+        std::fs::write(directory.path().join("notes.txt"), vec![7u8; 0x300]).unwrap();
+        save_named(
+            directory.path(),
+            "mine",
+            &SaveGame::new(Commander::default(), Flight::default(), None),
+        )
+        .unwrap();
+        let load = load_list(directory.path()).unwrap();
+        assert_eq!(load.len(), 2);
+        assert_eq!(load[1], dos);
+        assert!(!all_saves(directory.path()).unwrap().contains(&dos));
     }
 
     #[test]

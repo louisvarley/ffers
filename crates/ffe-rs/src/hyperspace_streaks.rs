@@ -279,8 +279,9 @@ fn rgb(pixel: u32) -> [f32; 3] {
 /// A view `source` (`width` by `height`) as seen at the point (`x`, `y`) when it is zoomed
 /// by `zoom` about the centre and smeared by `smear`: each bright point becomes the head of
 /// a trail running `smear` of its distance in towards the centre, fading along it, as the
-/// field's streaks do. Light below `fill` (the space colour) does not smear, and points
-/// beyond the view's edge are `fill`.
+/// field's streaks do. Light below `fill` (the space colour) does not smear. Points
+/// beyond the view's edge are `fill`, or with `clamp_edges` the nearest edge pixel (the
+/// arrival shows the view shrunk, and its nebula must not end in a visible border).
 #[allow(clippy::too_many_arguments)]
 fn streaked(
     source: &[u32],
@@ -291,13 +292,20 @@ fn streaked(
     zoom: f64,
     smear: f64,
     fill: [f32; 3],
+    clamp_edges: bool,
 ) -> [f32; 3] {
     let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
     let (dx, dy) = (x - cx, y - cy);
     let sample = |s: f64| {
         let scale = (1.0 + smear * s) / zoom;
         let (sx, sy) = (cx + dx * scale, cy + dy * scale);
-        if sx < 0.0 || sy < 0.0 || sx >= width as f64 || sy >= height as f64 {
+        if clamp_edges {
+            let (sx, sy) = (
+                sx.clamp(0.0, width as f64 - 1.0),
+                sy.clamp(0.0, height as f64 - 1.0),
+            );
+            rgb(source[sy as usize * width + sx as usize])
+        } else if sx < 0.0 || sy < 0.0 || sx >= width as f64 || sy >= height as f64 {
             fill
         } else {
             rgb(source[sy as usize * width + sx as usize])
@@ -325,12 +333,16 @@ fn flashed(colour: f32, light: f32) -> u32 {
     (colour + (255.0 - colour) * lit).clamp(0.0, 255.0) as u32
 }
 
-/// After the transit: the departure in reverse. The new system's view in the top `height`
-/// rows of `frame`, already drawn, fades in over [`ARRIVAL_SECONDS`] (`since` the arrival)
-/// as its stars and nebula draw in from the edges with their trails, shrinking to rest,
-/// while the field the jump flew through fades out and the arrival flash clears. `whole` is
-/// the transit's length, so the field carries on from where its last frame left it. Nothing
-/// changes after that.
+/// After the transit: the ship still moving forwards as it slows. The new system's view in
+/// the top `height` rows of `frame`, already drawn, fades in over [`ARRIVAL_SECONDS`]
+/// (`since` the arrival) as its stars and nebula spread out from near the centre with their
+/// trails behind them, growing to rest, while the field the jump flew through fades out and
+/// the arrival flash clears. `whole` is the transit's length, so the field carries on from
+/// where its last frame left it. Nothing changes after that.
+///
+/// The view must grow, not shrink: a view drawn magnified and shrinking to rest, with its
+/// trails running outwards, reads as the ship backing out of the jump (owner report,
+/// 2026-11-27).
 pub fn arrive(frame: &mut [u32], width: usize, height: usize, since: f64, whole: f64, space: u32) {
     let height = height.min(frame.len() / width.max(1));
     if width == 0 || height == 0 || !(0.0..ARRIVAL_SECONDS).contains(&since) {
@@ -339,10 +351,10 @@ pub fn arrive(frame: &mut [u32], width: usize, height: usize, since: f64, whole:
     let u = since / ARRIVAL_SECONDS;
     let left = (1.0 - u) * (1.0 - u);
     let keep = (u * u * (3.0 - 2.0 * u)) as f32;
-    // Magnified at first, so every point it shows is inside the view, settling to 1; the
-    // trails run outwards behind the inward drift and shrink away.
-    let zoom = left.exp();
-    let smear = -0.5 * left;
+    // Shrunk towards the centre at first, growing to 1 as the ship slows; the trails run
+    // inwards, behind the outward drift, as the departure's do, and shrink away.
+    let zoom = (-0.45 * left).exp();
+    let smear = 0.5 * left;
     let flash = FLASH_PEAK * (1.0 - (since / ARRIVAL_FLASH).min(1.0)).powi(2) as f32;
     let profile = Profile::new(if whole.is_finite() { whole } else { 0.0 });
     let mut light = vec![[0.0f32; 3]; width * height];
@@ -368,6 +380,7 @@ pub fn arrive(frame: &mut [u32], width: usize, height: usize, since: f64, whole:
                 zoom,
                 smear,
                 fill,
+                true,
             );
             let cell = light[y * width + x];
             let pixel = std::array::from_fn::<u32, 3, _>(|c| {
@@ -447,7 +460,7 @@ pub fn countdown_text(seconds: f64) -> String {
 
 /// Light the `ink` pixels (the countdown's text, drawn in the game's font) glowing red in
 /// `frame` (`width` by `height`, 0x00RRGGBB), in the manner of Elite Dangerous's jump
-/// countdown: a soft red halo, then the pixels themselves.
+/// countdown: a soft red halo, then the pixels themselves in solid [`INK_RED`].
 pub fn glow_ink(frame: &mut [u32], width: usize, height: usize, ink: &[(i32, i32)]) {
     let height = height.min(frame.len() / width.max(1));
     let (w, h) = (width as i32, height as i32);
@@ -475,13 +488,16 @@ pub fn glow_ink(frame: &mut [u32], width: usize, height: usize, ink: &[(i32, i32
             frame[index] = add(frame[index], [200.0 * a, 28.0 * a, 16.0 * a]);
         }
     }
+    // The letters themselves are opaque: one solid red, whatever streaks lie behind them.
     for &(px, py) in ink {
         if px >= 0 && py >= 0 && px < w && py < h {
-            let index = (py * w + px) as usize;
-            frame[index] = add(frame[index], [255.0, 70.0, 45.0]);
+            frame[(py * w + px) as usize] = INK_RED;
         }
     }
 }
+
+/// The countdown letters' solid colour (0x00RRGGBB).
+pub const INK_RED: u32 = 0x00ff_2018;
 
 /// Draw the streaking view for `elapsed` of `whole` real seconds of transit into the top
 /// `height` rows of `frame` (`width` wide, 0x00RRGGBB pixels), over `space` (the player's
@@ -582,6 +598,7 @@ pub fn draw(
                     before_zoom,
                     before_smear,
                     space,
+                    false,
                 );
                 for c in 0..3 {
                     base[c] += (old[c] - base[c]) * keep;
@@ -723,7 +740,11 @@ mod tests {
         assert_eq!(countdown_text(-1.0), "000.000");
         let mut frame = vec![0u32; W * H];
         glow_ink(&mut frame, W, H, &[(100, 100), (101, 100)]);
-        assert!(frame.iter().any(|p| (p >> 16) == 0xff));
+        assert_eq!(frame[100 * W + 100], INK_RED);
+        // The letters stay solid red over a bright background.
+        let mut bright = vec![0x00ff_ffffu32; W * H];
+        glow_ink(&mut bright, W, H, &[(100, 100)]);
+        assert_eq!(bright[100 * W + 100], INK_RED);
         // Off the frame it draws nothing and does not panic.
         glow_ink(&mut frame, W, H, &[(-400, 500), (0, -1)]);
     }
