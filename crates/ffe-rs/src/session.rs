@@ -101,7 +101,7 @@ pub struct Frame {
 impl Frame {
     /// The live window's input.
     pub fn capture(window: &mut GameWindow, dt: f64) -> Self {
-        Frame {
+        let mut frame = Frame {
             dt,
             size: window.get_size(),
             active: window.is_active(),
@@ -113,7 +113,24 @@ impl Frame {
             left: window.get_mouse_down(MouseButton::Left),
             right: window.get_mouse_down(MouseButton::Right),
             wheel: window.get_scroll_wheel(),
+        };
+        let keys: &[_] = match window.take_graphics_press() {
+            Some(Key::Home) => &[Key::Home],
+            Some(Key::G) => &[Key::LeftCtrl, Key::G],
+            _ => &[],
+        };
+        for &key in keys {
+            if !frame.pressed.contains(&key) {
+                frame.pressed.push(key);
+            }
         }
+        // A fast click can be released while the GPU is presenting. Its
+        // original client coordinates still belong to this input frame.
+        if let Some((x, y)) = window.take_left_press() {
+            frame.left = true;
+            frame.mouse = Some((f32::from(x), f32::from(y)));
+        }
+        frame
     }
 
     /// Apply the player's key bindings: each `(game, physical)` pair makes
@@ -152,6 +169,21 @@ impl Frame {
 
     pub fn is_key_down(&self, key: Key) -> bool {
         self.down.contains(&key)
+    }
+
+    /// Reserve the physical graphics shortcut before applying flight bindings.
+    /// `home_toggles` is false while a map that uses Home is open; Ctrl+G always works.
+    pub fn take_graphics_shortcut(&mut self, home_toggles: bool) -> bool {
+        let home =
+            home_toggles && (self.down.contains(&Key::Home) || self.pressed.contains(&Key::Home));
+        let control = [Key::LeftCtrl, Key::RightCtrl]
+            .into_iter()
+            .any(|key| self.down.contains(&key) || self.pressed.contains(&key));
+        let chord = control && (self.down.contains(&Key::G) || self.pressed.contains(&Key::G));
+        for keys in [&mut self.down, &mut self.pressed, &mut self.repeated] {
+            keys.retain(|&key| !(home && key == Key::Home || chord && key == Key::G));
+        }
+        home || chord
     }
 
     pub fn is_key_pressed(&self, key: Key, repeat: KeyRepeat) -> bool {
@@ -472,6 +504,34 @@ mod tests {
         frame.remap(&bindings);
         assert_eq!(frame.down, [Key::A, Key::W]);
         assert_eq!(frame.pressed, [Key::A]);
+    }
+
+    #[test]
+    fn graphics_chord_consumes_g_even_without_a_new_g_press() {
+        let mut frame = Frame {
+            down: vec![Key::G, Key::RightCtrl, Key::W],
+            pressed: vec![Key::RightCtrl],
+            repeated: vec![Key::G],
+            ..Frame::default()
+        };
+        assert!(frame.take_graphics_shortcut(true));
+        frame.remap(&[(Key::N, Key::G)]);
+        assert_eq!(frame.down, [Key::RightCtrl, Key::W]);
+        assert!(frame.repeated.is_empty());
+        frame.down = vec![Key::G];
+        frame.pressed.clear();
+        assert!(!frame.take_graphics_shortcut(true));
+        assert!(frame.is_key_down(Key::G));
+        frame.down.clear();
+        frame.pressed = vec![Key::LeftCtrl, Key::G];
+        assert!(
+            frame.take_graphics_shortcut(true),
+            "a latched tap may already be released"
+        );
+        frame.pressed = vec![Key::Home];
+        assert!(!frame.take_graphics_shortcut(false), "a map keeps Home");
+        assert!(frame.take_graphics_shortcut(true));
+        assert!(frame.pressed.is_empty());
     }
 
     #[test]

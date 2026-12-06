@@ -1,5 +1,24 @@
 # Port log
 
+## 2026-12-04 - Modern city frame rate; the renderer stays ours
+
+Owner: keep our Modern renderer, remove the Bevy experiment, and bring the city
+views to at least 30 FPS.
+
+- **Cause.** A starport city places hundreds of small FFED3D parts (model 372
+  alone about 330 a frame). Parts under 512 triangles were rebuilt every frame,
+  some 170,000 triangles, and each foundation corner was ray-cast again.
+- **Fix.** Opaque authored city parts are kept on the GPU; foundation corner
+  depths are cached and refreshed a dozen a frame when the terrain changes;
+  vegetation is scattered on worker threads with the same first-wins result.
+- **Draw order.** The renderer separates overlapping surfaces by their order for
+  the first 4,095 primitives of a batch. Keeping every small part on the GPU
+  moved them behind the rest and hid some window lights, so a small part joins
+  them only once the batch has used those layers.
+- **Not changed.** Simulation, Classic, and the settlement draw distance (a
+  shorter one made no difference to the frame time).
+- Figures and what is left: `WORK_HANDOFF.md`.
+
 ## 2026-11-21 - release-1 closed: nine-stage playthrough checkpoints
 
 `release-1` is `done` as accepted at about 90% (242 total, 241 done, 1 remaining:
@@ -5589,3 +5608,374 @@ Checked and closed without a change: the autopilot's slow final leg (about 140 s
 ## 2026-12-01: The burndown consistency check is no longer part of CI
 
 Owner request. CI stopped on `ci/check_burndown.py` whenever `dashboard/burndown.js`, `docs/BURNDOWN.md` and `docs/STATUS.md` disagreed on their counts. The CI step and the script with its tests (`ci/test_check_burndown.py`) are removed. The three files are still kept in step by hand (CLAUDE.md), but nothing fails the build over them. The earlier entries that mention the script are history.
+
+## 2026-12-01: The retrograde marker matches the forward one
+
+Owner request: the amber ring and cross that marks the direction opposite the velocity (`enhancement-16`) looked out of place. It is now F1112's own marker (bitmap 98: a 35 x 35 ring open at the left and right) turned a quarter, so it is open at the top and bottom, drawn in white at the same offset (-19, -18) from the opposite point. The brightness of each pixel of the icon (palette index up to 15) sets its grey, so the edge shading carries over. Same conditions as before: first-person views only, not drawn when the ship is still or the point is off the view. Display only. Not checked in play.
+
+## 2026-12-01: A GPU presenter, as an enhancement
+
+Owner request: apply GPU filtering to improve the picture. Chosen as a toggle (`enhancement-24`, `enhancement.gpu_presenter`, launcher group Graphics, off by default; EXP-067) so the CPU presenter stays the reference. The 320x200 software frame is unchanged and still authoritative; with the toggle on the window gets a `wgpu` surface and the frame is scaled by a fragment shader into the same rectangle `display::fit_rect` gives, so the fit, the pixel aspect and the mouse mapping do not change. New filters: Sharp (sharp bilinear), Smooth (Catmull-Rom) and CRT (beams, aperture mask, vignette; no curvature, so the pointer stays true). Nearest on the GPU equals the CPU scaler bit for bit (tested at four sizes and both fits). The window falls back to the CPU presenter if no adapter or surface is found. Considered and left for later: a higher internal resolution for the 3D view (the rasteriser in `ffe-core::model_fill` is integer-exact and clipped to 320x158, and 320/200 are spelled out in about 50 files), which would plug into this presenter. Checked on the development machine's own adapter only; Linux and macOS surfaces on the minifb window are untested.
+
+## 2026-12-01: Hover panel facts, and an aligned, one-star-at-a-time hyperspace
+
+Owner request, in two parts (both behind their existing toggles: `enhancement-12`, `enhancement-15`).
+
+- **Enhanced map hover.** The panel now says the tech level, the major then minor imports and exports (F843's economy-page rule over the stock flags: class 5+ major, 3-4 minor, flag bit 3 an export, illegal goods left to the black market) and "Government:" for the original's "Government Type:". What the jump needs (the fuel in green, "3 jumps, 3t of fuel" without the old "Course:" prefix, "Out of range" in red) is pinned to the bottom of the panel with a gap above; the rest scrolls a pixel every 0.2 s when it is too long (`enhanced_map::hover_panel`, on the time the pointer has rested on the star). The tech level is the system's one tech byte (F869 `+5`) on the 13 equipment steps: the data has no per-port tech, so the "2-3" span form exists but cannot show yet.
+- **Hyperspace.** H now charges the drive while the ship turns itself to the destination's heading (the galaxy's direction there, read in the system frame, tilted off any body it would point at; `jump_heading`, no game RNG), the controls ignored, and jumps when the charge is done and the nose is within 1.5 degrees. A marked route is flown a star at a time: arrive, line up on the next, charge, jump. A mis-jump, a refused jump or a leg the fuel cannot pay for ends the route where the ship is. The `Navigator::hyperspace_route` single-transit path is unchanged and still used with the toggle off.
+- **Tests:** `jump_heading` (heading, clearing, alignment), `enhanced_map` (tech tiers, imports/exports, scroll cycle). The flight loop's align/stage logic is not unit tested (it is in `main`); it needs a played jump.
+
+## 2026-12-01: No glow on the jump countdown; a slower, eased alignment turn
+
+Owner request: drop the halo round the "CHARGING" text, and asked why the ship did not seem to re-align after the first jump. The re-align does run (the next leg's heading is set on arrival and the log says "Aligning for the jump to ..."), but it was hard to see: along a plotted course the turn between legs is mostly 5 to 40 degrees (measured on ten-leg courses from the new-game start), and at 50 degrees a second that is under a second of a five-second charge. The turn is now eased (`jump_heading::turn_rate`: up to about 29 degrees a second, slowing as the nose closes in) and the countdown reads "ALIGNING" until the nose is on the heading. The countdown letters are drawn in solid red with no halo (`hyperspace_streaks::draw_ink`).
+
+## 2026-12-02: Living planets (`enhancement-25`)
+
+Owner request: populated planets should carry cities and buildings that scale with the system's population, procedurally so planets look different. The original has none (its starports hold their own buildings as child models; the only city object is the orbital one).
+
+- **Population.** The system's population is one byte, 0 to 9, an order of magnitude of people (none, under 1,000, up to over 10 billion; the strings are in the executable after "one registered"). It already gates the bulletin board (jobs need 3 or more). It now sets how many settlements a planet has and how big the biggest is.
+- **Generator** (`ffe_core::settlement`, pure, 12 tests): a profile from the band, the body's climate (airless, frozen, temperate, hot from its temperature and atmosphere) and its seed; settlement anchors (a city beside each starport, the rest clustered round the ports, SplitMix64 from the seed so nothing touches the game's random numbers); a layout per settlement (grid streets over paving, blocks, stepped towers with a lit band, gabled houses, silos, fields by climate, domes on airless worlds, a landing pad); faces with outward normals; `fit` to lift parts onto the ground and drop those over water.
+- **Placement** (`navigation_planet_life.rs`, `Navigator::scenery`): near the surface each planet's settlements within 60 km are stood on the terrain with F879 (`surface_sites` builds the system once for a batch), at the anchor and a 5 x 5 or 7 x 7 grid of points. The terrain query now keeps the heights of the final triangle's corners; zero or less is sea. A water world gets no settlements. Three settlements are placed a frame at most.
+- **Drawing** (`Screen::queue_scenery`): back-face culling, near-plane clipping, sun shading, a horizon test against the planet, a pixel-size cull and a cap of 1,400 parts; the polygons join the frame's depth-keyed object queue with F1777's key, so ships and stations sort with them.
+- **Where I looked.** `tests/planet_life_view.rs` (local, ignored) renders Hope's moon (a town beside the starport), two city-sized worlds and a water world (nothing built), and checks that the frame changes with the scenery and not without. Seen as a still image only; not flown or checked at speed.
+- **Found on the way.** The Hope system's moon has constant terrain height 0x200000, so what looks like a sea in the capture is plain land; only the starport's own dome is on it. A different start has real sea (negative heights), which the survey above handles.
+- **Not built yet.** Surface traffic and flying cars, platform cities on water worlds, roads between settlements, and a smarter fit on steep ground. See `docs/KNOWN_ISSUES.md`.
+
+## 2026-12-02: The market price guide follows the pointer
+
+Owner request: the galactic average shown by `enhancement-19` now belongs to the commodity under the pointer, not only the selected one. `station::list_row_at` maps the logical pointer to a market row (the whole ten-pixel band from x 124 to the edge, scroll-aware, none over the status block); the playable reads it every frame and passes it as `MarketView::hover`; `MarketView::readout_row` picks it, or the selected row when the pointer is off the list. Display only. Tests: `station::tests`, `screen::market_readout_tests`. Not checked by hand in play.
+
+## 2026-12-02: The GPU presenter becomes a rendering mode
+
+Owner request. The GPU presenter of the day before is no longer an enhancement (`enhancement-24` is removed): Settings > Display has a **Rendering mode** drop-down, Software (default) or Hardware, stored as `render=` with the other display options (`display::RenderMode`, `DisplaySettings::render`). The mode decides the filter list: Software offers Nearest, Linear, xBRZ 2x and Scale2x; Hardware adds Sharp, Smooth and CRT (`Filter::available`). Switching back to Software while a Hardware-only filter is chosen sets Nearest. The shaders, the fallback to Software when no adapter is found, and EXP-067's tests are unchanged; an old `enhancement.gpu_presenter` line in `config.cfg` is ignored. Reason: with the toggle off the Hardware-only filters silently showed as Linear (blurry), and a display choice belongs with the display options.
+
+## 2026-12-02: Software is Crisp only; scanlines have no strength
+
+Owner request, after trying the filters: Hardware's Smooth looked poor, and Software should keep nothing but the original's crisp pixels. Software now offers Nearest alone (shown as "Crisp"); Linear, xBRZ 2x, Scale2x, Sharp and Smooth are Hardware's (`Filter::needs_gpu`). The Software presenter always scales with Nearest, so a Hardware window that found no GPU also shows Crisp. The CRT filter is gone: the scanlines option is the CRT look in Hardware (a beam per logical row, an aperture mask and a light vignette over whichever filter is chosen) and a fixed 30% line darkening in Software (`display::SOFTWARE_SCANLINES`). `scanline-intensity` is removed from the settings, the launcher and the in-game page (old files still load; the line is ignored, and `filter=crt` loads as Sharp). The in-game filter rows follow the mode. EXP-067 updated.
+
+## 2026-12-02: Living planets, a richer city and no flicker
+
+Owner feedback after a first look at Hope: the dark lines flickered and the town was a plain circle; the aim was a dense, tall, varied city.
+
+- **Flicker.** The streets and paving were sorted by their own middle point, so as the camera moved they swapped places with the buildings and with each other, and thin strips under two pixels wide aliased. The ground (paving, streets, fields, pads) is now queued first, at one depth key just behind the farthest building and in the order it was made; a street or field under 1.6 pixels across is left out; ground is never darker than a dull day.
+- **A city, not a disc.** Classes are bigger and taller (town 70 m, city 280 m, metropolis 760 m; a town of 100,000 to a million people is now a city, band 4 and 5), with smaller lots in the core. Towers have three tiers and window bands (some lit, some dark glass), drum towers and masts with a beacon are mixed in, mid-rise blocks and low sheds fill the rest, civic domes stand near the middle, and the outline wanders by a few waves. Distance fades colour to the air, windows less; windows read dimmer on the sunlit side. The part cap is 2,400.
+- **Seen.** Hope's launch in the real game (a lit skyline behind the starport at dusk) and stills of two larger cities, from the air and from street level. Not flown at speed; the cost of a 3,000-part metropolis per frame is not measured.
+- **Cost.** A 3,000-part metropolis cost 36 ms a frame at first. Tall parts seen under about 70 pixels tall are now drawn as a plain box and a mast (`Built::far`), window bands under two pixels tall are dropped, and the cap is 1,800 parts: 8 to 13 ms a frame at 150 m to 9 km from one (`planet_life_view.rs`, `what_a_city_costs_a_frame`, release build, local).
+
+## 2026-12-03: Modern engine presentation re-ported from `ffe-rs`
+
+Owner report: half the Modern screens did not work. Audit: the renderer modules had been copied, but the code that feeds them (screen drawing, the presenter, the main-loop wiring and the map vectors) had only partly followed.
+
+- **Ported by hunk**, keeping this checkout's newer Classic screens: Modern drawing is in `screen/modern_scene.rs`; the presenter and Vulkan window surface in `display.rs`; wiring in `main.rs`.
+- **Two GPU presenters.** Classic Hardware keeps `gpu.rs`; Modern makes its own surface, so a switch between them reopens the window (EXP-068).
+- **Compared** by replaying the same input in a scratch build of `../ffe-rs`: intro, docked services, status, galaxy map, flight views, game over. Hyperspace was run here only.
+- **Unchanged.** Classic start and game-over captures are byte-identical to the build before this work; the preferences capture differs only on Advanced Options (the new Graphics pair).
+- **Art installer.** It had flattened the archive's optional `MODS` folders into `MODELS` and `Textures` (an older Hope spaceport, another cockpit panel, other ships) and left out `textures.cfg`. It now takes the base art only. An install made the old way is moved to `ffed3d-previous`, not deleted.
+
+## 2026-12-04: Modern night cities, haze, clouds and weather
+
+Owner request: "Night time city, haze, volumetric clouds and weather."
+
+- **No new switch.** Haze, clouds and weather are the Modern engine's look; lamps and windows come with Living Planets' settlements.
+- **Lamps in the shader,** from per-face coordinates in metres and a per-building seed, so no extra geometry or light sources. Far windows average out to avoid sparkle.
+- **Haze in the shader** per pixel, replacing the per-face colour fade of the settlement queue.
+- **Volumetric clouds only from inside the atmosphere**; the orbital view keeps the layer it had.
+- **Weather** states and their cycle are unchanged; only how they look changed.
+- **Frame time** on the city replay is as before (about 19 ms over the city).
+
+
+## 2026-12-04: Modern Hope spaceport ground and missing-art slab
+
+Owner reports: "the starting space port seems to be floating"; "please remove the big block on hope, on the left".
+
+- **Level the drawn ground, not the port.** The deck is flat and the sim places it; tilting or moving it would disagree with landing and collision. Only Modern's terrain tiles move (EXP-072).
+- **No stand-in for model 272.** One box round its whole outline reads as a slab. Drawing its separate towers from the original shape is the alternative if the gap is not wanted.
+
+## 2026-12-04: Modern towns, generated ground and domed colonies
+
+Owner requests: "try using buildings included in ffe3d to make a slightly bigger town feeling"; "remove the sky scrapers"; "a procedural function for creating settlements on all planets ... procedural floors, including roads, tarmac, landing pads ... buildings inside the domes for airless planets ... ensure the cities.bin only includes models we actually use".
+
+- **Port art first.** The port town copies the port's own FFED3D blocks, so it does not look out of place. The bought building styles were dropped; the modular base kit remains for settlement lots.
+- **Ground generated, not sourced.** Textures are made at run time per climate; no art is added to the repository for them. From far off a texture fades to its mean, so its 16 m repeat does not show as a grid.
+- **Only building-sized pieces get a yard.** A port also lists pieces kilometres across. Paving them made 11,700 ground meshes and cost 13 ms a frame.
+- **Domes are drawn as glass** over the geometry inside, with panes and ribs strong enough to read from the air.
+- **`cities.bin` holds only what is drawn:** the two mesh files and one facade per piece, read from the mesh file's own count. Repeated pieces in the kit are baked once.
+
+## 2026-12-05: Floating buildings, trees against buildings, the Mars Eiffel Tower
+
+Owner report with screenshots (buildings seen through trees, trees under
+buildings, buildings in the air), then "remove effiel tower on mars".
+
+- **In the air.** Settlements were placed with F879, whose latitude and longitude
+  words are about 570 m on Hope. Each settlement now measures a height field from
+  the same query the drawn ground uses (200 samples a frame), and the drawn
+  ground is levelled to it (`modern_terrain/settling.rs`). Floor chunks on a
+  port are lifted at their real ground height.
+- **Trees under buildings.** Plants now skip what a settlement has built, not
+  only a port's clearings.
+- **Seen through trees.** Trees and ground share depth with buildings only while
+  their batches are adjacent. Distant moons are listed between them, so towns and
+  ports were painted over the land in front. `arrange_batches` draws other bodies
+  first and combat effects last.
+- **Orange patches under trees.** The see-through contact shadows were drawn
+  before the ground tiles and cut holes in them; they are now drawn after.
+- **Removed** the unused F879 batch placement and corner-height query.
+- **Eiffel Tower.** First dropped from the Modern view on Mars; then, the same day,
+  moved (EXP-076). Layouts 84 and 90 stand it at ports picked by seed: New York
+  and Olympus Village in Sol. Modern now removes it everywhere and draws one at
+  Paris. Its collision stream is empty. Checked in captures: the old spots show
+  it in Classic and not in Modern.
+
+## 2026-12-05: Living planets: planned settlements, farms, mines and traffic
+
+Owner specification "Living Planets, Intelligent Settlements and Planetary
+Life". Modern only (EXP-077). There is no Bevy: Modern is the project's own
+wgpu renderer.
+
+- **Planning** (`ffe_core::town_plan`, pure and seeded): main roads follow easy
+  ground, side streets branch from them, detached pieces are linked, then pads,
+  farms or mines, squares, buildings by district, yards, lamps, trees, traffic
+  and drones. `ffe_core::planet::Character` reads technology, wealth, economy,
+  security and grime from the system record.
+- **Planet surface.** The cube-sphere quadtree is kept; no rewrite. Beaches,
+  wet margins and surf were added to the streamed terrain shader and the open
+  water's regular pattern broken up. Snow still follows latitude only.
+- **Root causes fixed.** Earth city ports stood in the sea (original coarse
+  height field under its own sea line); port towns sat about 137 m off their
+  port (body rows are not exactly orthonormal); worlds with no open-air
+  starport never showed a settlement; rivers were drawn over fields.
+- **Bought models** (`tools/bake-props.py` to `Cities/props.bin`, packed into
+  `cities.bin`): flying car, mining container, two street lamps, security drone,
+  sphere drone. Van, freight, police and utility vehicles and farm and courier
+  drones are built from simple shapes.
+- **Cost.** With the bought props a city view had grown to 1.05 million
+  vertices. Containers were thinned from 1,238 to 660 triangles, and containers
+  and lamps beyond 450 m draw plain forms; the same view is 304 thousand.
+  Distant vehicles and drones are simplified. Traffic is a function of the game
+  clock: nothing is simulated.
+
+## 2026-12-06: Optional Frontier: Elite II intro
+
+Owner request: the Elite II intro drawn by our renderer, in Classic and Modern,
+with a choice of Elite II, First Encounters or no intro (EXP-078).
+
+- **Source.** The player's own DOS copy (`elite2/` or `--elite-ii DIR`). The
+  intro's scenes and its model bank are read from `EL2M08.OVL`; one release is
+  accepted by SHA-256. Layout and renderer behaviour were learned from
+  FrontierC (MIT, credited in `docs/THIRD_PARTY.md`); its code is not copied.
+- **Format.** FE2's model streams are First Encounters' one generation earlier,
+  so `ffe_content::fe2_intro` translates them and the existing engine draws
+  them. Two behaviours differ: children inherit the parent's selected basis, and
+  FE2's keep-view child bit is cleared.
+- **Planet.** FE2 draws it with one command that cannot be expressed as ours, so
+  `screen/elite_ii.rs` paints it per pixel: sea, coastline, day and night, rim
+  and the daylight sky.
+- **Modern.** The same frames go to the Modern engine. Replacement art is keyed
+  by First Encounters model numbers and is dropped for this intro.
+- **Check.** `tests/elite_ii_view.rs` (local) runs the whole intro every two
+  seconds in both renderers without a model error.
+
+## 2026-12-06: Floating control tower on Mars
+
+Owner report with a screenshot (EXP-079). Model 366, the control tower, is
+placed by the port layout on top of model 252, a 98 m mound. FFED3D has art for
+the tower and none for the mound, and Modern draws nothing for a port part
+without art, so the tower hung over the flat ground tiles. The same happens on
+models 292 and 237. `modern_station::surface_plinths` now finds parts others
+stand on and draws their raised faces from the player's model data where no art
+replaces them. Checked in the real game at Olympus Village, before and after.
+Not looked at: Fortress Saskatoon and the Moon city, and some small parts at
+Fortress Saskatoon and Old Curie that stand raised with nothing found under them.
+
+## 2026-12-06: Tank and colony models; domes only without air
+
+Owner added two kinds of asset pack and reported houses and roads on airless
+planets (EXP-080, EXP-081).
+
+- **Packs used.** The industrial storage tank pack (Blender file) and the sci-fi
+  colony pack (OBJ). The separate sphere and black vertical tank archives and the
+  colony pack's own tanks are not used: the tank pack covers them. Only the used
+  meshes and textures are baked into `cities.bin` (`tools/bake-props.py`).
+- **Placing.** `town_plan/fittings.rs`: tank farms on industrial silo lots, tanks
+  at mines, drums in stockyards, and equipment about places by their technology
+  and size.
+- **Domes.** `town_plan/domes.rs` replaces the old sealed layout. Climates
+  Airless and Frozen both get it. Domes are 32 to 130 m, joined by tubes.
+- **Bug found.** `living_planets/view.rs` returned early when no building was in
+  view, so paving, roads and equipment vanished away from buildings. Removed.
+- **Check.** `ffe-core` tests; `tests/planet_life_view.rs` (local) and a still of
+  the Ross 154 moon.
+
+## 2026-12-06: The Elite II intro drawn by First Encounters
+
+Owner request: planets, buildings, ships and stations drawn as First Encounters
+draws them in Classic, and with the Modern renderer in Modern (EXP-078). This
+replaces the first version above, whose planet and shapes were our own drawing
+of Elite II's.
+
+- **Choreography.** Elite II's scene programs still place and move everything.
+  The viewer holds both model banks; Elite II's calls are pointed at the First
+  Encounters model where one exists. All but the two ships have identical
+  vertices, so the match is exact.
+- **World.** `screen/elite_ii.rs` draws each moment through the flight view.
+  Surface scenes stand at the Earth starport with the highest Sun (New Moscow);
+  Elite II's own ground model is left out. In space, Earth is put where the
+  intro's planet was and the Sun where its light came from.
+- **Engines.** Object word 15 is what First Encounters' ships read as main
+  thrust; it is set in every scene but landing and the pad.
+- **Modern.** Three faults found in the frames. Weather hid the port: the intro
+  now draws with clear weather. A shape with no GPU form made the layering treat
+  every face painted before it as backdrop, putting the runway under the planet:
+  `take_backdrop` sets such shapes aside first on the ground. Art without a
+  starport's sky fill was black on its shaded sides: `intro_town` in
+  `modern3d.rs` gives the surface scenes that lighting.
+- **Earth's colour.** Classic Earth is sand with a pink sky. Checked: Sol's Earth
+  is model 129 (surface material 4, heavy haze) from the original's own system
+  data; the models either side (125, 128, 131) draw blue and green with the same
+  code, and fans describe the original's Earth as a brown ball. Left as it is.
+- **Check.** `tests/elite_ii_view.rs` (local), Classic, Modern and Modern with
+  `FFED3D_DIR`, every two seconds of the intro. Not watched in the game window.
+
+## 2026-12-06: Accurate Earth
+
+Owner: "Add an enhancement for accurate realistic earth ... placing cities in their
+right places. With land masses correct." Then yes to downloading Natural Earth
+`ne_50m_land` and elevation data. Recorded as EXP-082.
+
+- **Data.** `tools/earth/pack_earth.py` makes `ffe-core/assets/earth.bin` (land
+  mask 4096 x 2048 run-length coded; land heights 2048 x 1024 square-root coded).
+  `ffe_core::earth` reads it once and gives land/sea, elevation, a sea depth made
+  from the distance to the coast, and a globe colour.
+- **Engine hook.** `Terrain::midpoint` takes each node's direction and, for Earth
+  only with the setting on, sets the coarse height from the map and adds the
+  original's noise to it above level 1. Relief is shifted 2 bits less (about 2x
+  more) and the detail limits are raised 12x. `distance()` (collision) and
+  `draw()` (Classic, +2 levels) share it, and Modern's surface tiles read the
+  same Terrain.
+- **Model.** Earth's model word becomes 128: 129's material 4 with its thick haze
+  is what made Earth brown; 128 is blue-green with a real-size radius.
+- **Ports.** `navigation::real_earth` writes each Earth starport's longitude and
+  latitude words from `earth::CITIES`, snapped to land with `nearest_inland`.
+  Checked: London, Paris, Tokyo and New Moscow exact; coastal ports a few km in.
+- **Modern orbit.** `OrbitalMeshes::earth_globe`: 6 faces x 64 tiles, each vertex
+  coloured from the map.
+- **Setting.** `--accurate-earth on|off` (default on) calls `earth::set_enabled`
+  at start; the launcher saves `accurate_earth=on|off`. Tests and the reference
+  harness leave it off, so every reference hash is unchanged.
+- **Checked.** `ffe-core` and `ffe-rs` suites, launcher config tests, lint on
+  three targets; local `tests/earth_view.rs` stills (Classic and Modern, orbit and
+  the Elite II ground scenes) and the starport placement test. Not flown by hand.
+
+## 2026-12-06: Factory, slum tower and housing collection (EXP-083)
+
+Owner: the factory, slum and housing packs are "all for use on procedurally
+generated worlds".
+
+- **Baking.** `tools/bake-props.py` gained an FBX scene reader (`Scene`: model
+  transforms, material to texture links, embedded textures) and bakes `factory`
+  (34 m wide), `slum` (24 m), `home-0..9` and `cabin-0..3` (13 to 14 m), each with
+  a plainer `-far` shape. Houses carry only flat material colours; the glowing
+  ones (emissive, neon, windows) keep the alpha that gives light. The factory's
+  file has no embedded textures, so its materials are painted by name.
+- **Planner.** `FittingKind::{Factory, Slum, Home, Cabin}`; `Fitting::paint` picks
+  the house design. They are placed by `Planner::works_and_homes` after all other
+  equipment so earlier random draws are unchanged. Sizes in `FittingKind::size`
+  keep them off roads, buildings and each other (`clear` test).
+- **Renderer.** `modern_props::fitting_model` names the model from the fitting.
+  The prop count limit went from 64 to 256 in `modern_props` and `ffe-tools`.
+- **Packing.** `python -I tools/bake-props.py` then `ffe-tools pack-cities`
+  (cities.bin 10.5 to 13.9 MB). The model files stay in the ignored `assets/new`.
+- **Not used.** The platform and road pack is made of long curved raised road
+  slabs (28 to 150 m) and a pylon; roads here are planned, so none was placed.
+- **Checked.** Planner tests (new `bought_houses_works_and_tenements...`), the
+  props drawn from the baked file; the in-game Modern settlement stills were too
+  dark to judge, so placement is not seen in a lit frame.
+
+## 2026-12-06: Built-in intro, no Elite II folder needed (EXP-084)
+
+Owner: yes to "writing intro code using Elite II's so we dont need it".
+
+- **What it is.** `screen/flyby.rs`: `Flyby` (a Sol `Navigator` and the chosen
+  port) and `Screen::draw_flyby`. The camera follows model 56 on a path of its own:
+  height over the port falls geometrically from 9 planet radii to 450 m, with the
+  stand-off along the ground; the flight view draws the real discs, Sun, port,
+  and (Modern) the settlements through `Navigator::scenery`. `Showcase` is the
+  choice between it and the player's `EliteIi`; `main.rs` keeps its one intro
+  variable.
+- **Not Elite II's.** The choreography is authored here. No Elite II data,
+  extracted table or code is embedded or committed (CLAUDE.md forbids committing
+  original data). The loader for the player's own copy stays, used when the
+  folder loads.
+- **Modern at range.** With Accurate Earth, Modern draws Earth as its mapped
+  globe beyond 1.6 radii (`real_globe_range` in `modern_scene.rs`); the streamed
+  tiles were too coarse up there to hold the coasts.
+- **Launcher.** The choice is labelled "Frontier"; the saved value is still
+  `elite-ii`.
+- **Checked.** `tests/flyby_view.rs` (local): 12 frames in Classic and in Modern.
+  Not watched running in the game window; no music or timing change (it shares the
+  Elite II intro's clock and theme).
+
+### Follow-up: Modern clouds and old planets in the intros (2026-12-06)
+
+Owner: Modern clouds for the Frontier intro; old planets and ships flash through
+in both Modern intros.
+
+- The built-in intro no longer forces clear weather: Modern's own clouds draw
+  round Earth. (The Elite II intro still does, so weather does not hide its port.)
+- `Screen::showcase` (set by both intros): a planet whose ground tiles are not
+  ready is drawn as Modern's globe, never as the original's planet model, which
+  is what flashed while tiles streamed in. The built-in intro also prefetches the
+  ground under its port (`terrain_approach`). The real-Earth globe is used out to
+  1.12 radii (was 1.6), which removes the pop between globe and coarse tiles.
+- Ships (found after the owner's screenshots and "the Eagle fighters at the end use
+  old models"): `draw_frame_layered` treats every shape before the last solid-less,
+  non-point shape as the classic backdrop and clears its solid so the classic
+  raster draws it. A ship's degenerate polygons (child 215) have no solid, so in
+  Elite II scenes 18-20, 25 and the whole closing space battle the ship's other
+  faces were pushed into that backdrop and drawn classic (grey hulls, pixelated
+  cyan glows) beside the FFED3D replacements. In `showcase` scenes the backdrop is
+  now empty (their planets are Modern's), so every ship is its replacement.
+- Elite II's own cloud and hill scenery (child model 1117, slot 93, no First
+  Encounters counterpart) is left out of Modern's frame, which has its own clouds
+  and ground. Classic is unchanged.
+- Stars looked fixed in the built-in intro: the camera sat on a straight line with
+  the speed dust hidden. The flight now banks in the first half, the camera velocity
+  is passed to the dust, and the dust is drawn, so the field streams past.
+  The flight view's HUD (altitude readout, crosshair) is not drawn in showcases.
+
+## 2026-12-06: The road pack in settlements (EXP-085)
+
+Owner: use the bought sci-fi platform road pack (licensed).
+
+- `tools/bake-props.py` reads the pack's bridge and lamp (their base colour and
+  glow maps come from the pack's own texture archive) into `props.bin` as `gateway`
+  and `road-lamp`; `ffe-tools pack-cities` packs them.
+- `town_plan::fittings::gateways` stands one `FittingKind::Gateway` across each
+  approach road, on a stretch straight for 20 m either way, 35 m from any
+  junction, with open ground and no building at its feet; lamps and trees under a
+  foot are removed. It draws nothing from the random stream and runs after the
+  roads, so the rest of a plan is unchanged.
+- In the most advanced places the streets' (not the avenues') lamp is the pack's.
+- Not used: the road and platform sections. The pack's roads are rigid 115 m
+  slabs with a plain dark deck, and ours follow the ground; its texture adds nothing to the
+  generated advanced deck. Say if you want elevated roads (the platform sections)
+  and where they should go.
+
+### Follow-up: one style of dome (EXP-086)
+
+Owner: the greenhouses on Ross 154 and airless worlds came in two styles.
+`modern3d::glass_shell` drew a latitude/longitude grid of teal panes with pale ribs
+for a settlement's domes (white bubbles when small), while the starport's own
+domes use the original biodome (model 387: dark struts, faint panes). A
+settlement's dome now draws that same model (`geodesic_shell`, using
+`modern_station::SHELL_TEMPLATE`, kept when a model viewer is built) stretched
+over its footing and height; the old grid remains only if the model is missing.
+Checked in rendered frames of Ross 154 at 500 m to 1.5 km.
+
+### 2026-12-06 follow-up: domes at night, survey of the living planets
+
+The glass domes (a colony's and a starport's greenhouse) now take a `night` amount (1 - daylight) in `modern3d::greenhouse`: struts mix from the cold day tint to amber `[0.62, 0.50, 0.34]`, and the panes from teal to a warm `[0.74, 0.52, 0.26]` with a little more alpha, so the geodesic domes of Ross 154 glow after dark. Day frames are unchanged. Surveyed every playable start's settlement day and night (starts 0, 4 and 5 share one Advanced system, 1 is the airless Settled colony, 2 the ocean port, 3 has no open-air port; 6 and up are unsupported): the existing lamp, window and air-glow lighting reads well, so no further procedural-design changes were made. `planet_life_view` skips starts with no open-air starport.
+
+### 2026-12-06 follow-up: modelled houses and flats
+
+The bulk of a town was procedural boxes (gables and wall blocks) with only a handful of bought houses at its outskirts. `modern_props::dwellings` now takes the gabled houses and small wall blocks out of the lots Modern draws and stands the housing collection's homes (cabins on the frontier) on them, and the dense apartment lots become the cyberpunk tenement (every one in poor, grimy places, about 30% elsewhere). Each is stretched to its lot (0.62 to 1.12) and turned so its front faces the nearest road. Memory is capped: the 110 houses and 14 tenements nearest the town's middle carry the detailed model (with the plain one beyond 450 m), the rest the plain distant one always, and at most 1,800 lots are replaced. The Classic frame and the plan are unchanged. `planet_life_view` gained `FFE_FOCUS`, `FFE_RANGE`, `FFE_HEIGHT` and `FFE_SCALE` for close views.

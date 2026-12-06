@@ -563,6 +563,41 @@ pub fn visible_rows(pitch: i32, heights: &[i32]) -> usize {
     rows
 }
 
+/// Modern shows the launch label and icon as one action in Services.
+pub fn launch_label_hit(screen: Screen, scroll: usize, x: i32, y: i32) -> Option<Hot> {
+    let layout = layout(screen);
+    (screen == Screen::Services
+        && scroll == 0
+        && (layout.entry_x..320).contains(&x)
+        && (LIST_TOP..LIST_TOP + layout.pitch).contains(&y))
+    .then_some(Hot::Row(0))
+}
+
+/// The left edge of a docked list: the first button column of [`hot_areas_with_heights`].
+pub const LIST_LEFT: i32 = 124;
+
+/// The row of a `rows`-long list, scrolled to `scroll`, under the logical point `(x, y)`: the
+/// whole ten-pixel (or `layout(screen).pitch`) band of each visible row from [`LIST_LEFT`] to
+/// the right edge, not only its buttons. `None` over the status block, the header, the gaps
+/// below the last row and anywhere off the list.
+pub fn list_row_at(screen: Screen, scroll: usize, rows: usize, x: i32, y: i32) -> Option<usize> {
+    if !(LIST_LEFT..320).contains(&x) {
+        return None;
+    }
+    let pitch = layout(screen).pitch;
+    let mut top = LIST_TOP;
+    for row in scroll..rows {
+        if top + pitch >= LIST_BOTTOM {
+            break;
+        }
+        if (top..top + pitch).contains(&y) {
+            return Some(row);
+        }
+        top += pitch;
+    }
+    None
+}
+
 pub fn layout(screen: Screen) -> Layout {
     match screen {
         Screen::Services | Screen::Shipyard | Screen::Bulletin | Screen::Military => Layout {
@@ -1334,6 +1369,44 @@ pub fn hint(screen: Screen, bulletin_rows: usize, ship_rows: usize) -> &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modern_launch_label_hits_only_the_first_services_row() {
+        assert_eq!(
+            launch_label_hit(Screen::Services, 0, 155, 19),
+            Some(Hot::Row(0))
+        );
+        assert_eq!(
+            launch_label_hit(Screen::Services, 0, 155, LIST_TOP + 33),
+            None
+        );
+        assert_eq!(launch_label_hit(Screen::Services, 1, 155, 19), None);
+        assert_eq!(launch_label_hit(Screen::Shipyard, 0, 155, 19), None);
+    }
+
+    #[test]
+    fn a_point_over_a_market_row_names_that_row() {
+        // Ten-pixel rows from y 15: row n spans 15 + 10n ..= 24 + 10n, from x 124 to the edge.
+        let at = |scroll, rows, x, y| list_row_at(Screen::Market, scroll, rows, x, y);
+        assert_eq!(at(0, 20, 200, 15), Some(0));
+        assert_eq!(at(0, 20, 200, 24), Some(0));
+        assert_eq!(at(0, 20, 200, 25), Some(1));
+        assert_eq!(at(0, 20, 319, 44), Some(2));
+        // A scrolled list names the real row, not the visible one.
+        assert_eq!(at(5, 20, 150, 15), Some(5));
+        assert_eq!(at(5, 20, 150, 35), Some(7));
+        // Not over the status block, the header, past the last row or beyond the list.
+        assert_eq!(at(0, 20, 123, 20), None);
+        assert_eq!(at(0, 20, 320, 20), None);
+        assert_eq!(at(0, 20, 200, 14), None);
+        assert_eq!(at(0, 3, 200, 45), None);
+        assert_eq!(at(0, 20, 200, LIST_BOTTOM), None);
+        // Only as many rows as the list has room for.
+        let visible = layout(Screen::Market).visible();
+        let last = LIST_TOP + 10 * (visible as i32 - 1);
+        assert_eq!(at(0, 40, 200, last), Some(visible - 1));
+        assert_eq!(at(0, 40, 200, last + 10), None);
+    }
 
     #[test]
     fn screens_have_the_original_geometry() {

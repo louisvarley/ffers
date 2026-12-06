@@ -170,6 +170,7 @@ fn docked_screens_draw_at_the_original_layout() {
             .collect(),
         scroll: 0,
         selected: 0,
+        hover: None,
         cash: 1000,
         used: 0,
         capacity: hold,

@@ -39,6 +39,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/docs"
 
 cp target/release/ffe-launcher target/release/ffe-rs "$app/Contents/MacOS/"
 chmod +x "$app/Contents/MacOS/ffe-launcher" "$app/Contents/MacOS/ffe-rs"
+# The converted city models (ffe-tools pack-cities); not in the repository.
+if [ -f cities.bin ]; then cp cities.bin "$app/Contents/MacOS/"; else echo "warning: no cities.bin in this package" >&2; fi
 
 # The icon: an .icns made from the launcher's PNG.
 iconset="$dist/ffers.iconset"

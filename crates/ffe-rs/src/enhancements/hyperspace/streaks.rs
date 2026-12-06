@@ -27,6 +27,9 @@ pub const MIN_SECONDS: f64 = 9.0;
 pub const MAX_SECONDS: f64 = 45.0;
 /// Seconds the drive charges after H before the jump starts.
 pub const CHARGE_SECONDS: f64 = 5.0;
+/// Seconds after H that a ship still turning toward the destination is let jump anyway: a
+/// turn of half a circle takes four, so this is only a guard against a ship that cannot turn.
+pub const ALIGN_GIVE_UP_SECONDS: f64 = 30.0;
 
 /// How long, in real seconds, a jump of `distance` (hundredths of a light year) made in `legs`
 /// jumps plays: 7 s and 0.35 s a light year, half a second more for each leg after the first,
@@ -345,28 +348,23 @@ fn flashed(colour: f32, light: f32) -> u32 {
 /// 2026-11-27).
 pub fn arrive(frame: &mut [u32], width: usize, height: usize, since: f64, whole: f64, space: u32) {
     let height = height.min(frame.len() / width.max(1));
-    if width == 0 || height == 0 || !(0.0..ARRIVAL_SECONDS).contains(&since) {
+    let Some(Arrival {
+        keep,
+        left,
+        flash,
+        travelled,
+        trail,
+        scale,
+    }) = arrival(since, whole).filter(|_| width > 0 && height > 0)
+    else {
         return;
-    }
-    let u = since / ARRIVAL_SECONDS;
-    let left = (1.0 - u) * (1.0 - u);
-    let keep = (u * u * (3.0 - 2.0 * u)) as f32;
+    };
     // Shrunk towards the centre at first, growing to 1 as the ship slows; the trails run
     // inwards, behind the outward drift, as the departure's do, and shrink away.
     let zoom = (-0.45 * left).exp();
     let smear = 0.5 * left;
-    let flash = FLASH_PEAK * (1.0 - (since / ARRIVAL_FLASH).min(1.0)).powi(2) as f32;
-    let profile = Profile::new(if whole.is_finite() { whole } else { 0.0 });
     let mut light = vec![[0.0f32; 3]; width * height];
-    field_light(
-        &mut light,
-        width,
-        height,
-        profile.distance(profile.whole) + ARRIVAL_SPEED * since,
-        ARRIVAL_SPEED * TRAIL,
-        // The cruise's dimming, then gone as the view takes over.
-        0.55 * (1.0 - keep),
-    );
+    field_light(&mut light, width, height, travelled, trail, scale);
     let fill = rgb(space);
     let source = frame[..width * height].to_vec();
     for y in 0..height {
@@ -401,28 +399,12 @@ fn field_light(
     trail: f64,
     scale: f32,
 ) {
-    if scale <= 0.0 {
-        return;
-    }
-    let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
-    for particle in particles() {
-        let head = NEAR + (particle.depth - travelled).rem_euclid(DEPTH);
-        let tail = head + trail;
-        // Stars fade in from the far end of the field rather than appearing.
-        let emerge = ((NEAR + DEPTH - head) / (DEPTH * 0.35)).clamp(0.0, 1.0);
-        let near = 0.06 + 1.1 * (1.0 - head / (NEAR + DEPTH)).powf(2.5);
-        let intensity = particle.brightness * (emerge * near) as f32;
-        if intensity <= 0.0 {
-            continue;
-        }
-        let angle = particle.angle + particle.swirl * travelled;
-        let (sin, cos) = angle.sin_cos();
-        let project = |depth: f64| {
-            let scale = particle.radius * FOCAL / depth;
-            [cx + cos * scale, cy + sin * scale * PIXEL_ASPECT]
-        };
-        let (a, b) = (project(tail), project(head));
-        let colour = particle.colour.map(|c| c * intensity * scale);
+    for Segment {
+        tail: a,
+        head: b,
+        light: colour,
+    } in field(width, height, travelled, trail, scale)
+    {
         let Some((low, high)) = clip(a, b, width as f64, height as f64) else {
             continue;
         };
@@ -448,6 +430,162 @@ fn field_light(
     }
 }
 
+/// One star or mote of the field as it shows: from `tail` to `head` on a view `width` by
+/// `height` (logical pixels, unclipped), and the light it carries.
+pub struct Segment {
+    pub tail: [f64; 2],
+    pub head: [f64; 2],
+    pub light: [f32; 3],
+}
+
+/// The field with the ship `travelled` field units in and trails `trail` units long, its light
+/// scaled by `scale`.
+pub fn field(
+    width: usize,
+    height: usize,
+    travelled: f64,
+    trail: f64,
+    scale: f32,
+) -> impl Iterator<Item = Segment> {
+    let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
+    let shown = if scale > 0.0 { particles() } else { &[] };
+    shown.iter().filter_map(move |particle| {
+        let head = NEAR + (particle.depth - travelled).rem_euclid(DEPTH);
+        let tail = head + trail;
+        // Stars fade in from the far end of the field rather than appearing.
+        let emerge = ((NEAR + DEPTH - head) / (DEPTH * 0.35)).clamp(0.0, 1.0);
+        let near = 0.06 + 1.1 * (1.0 - head / (NEAR + DEPTH)).powf(2.5);
+        let intensity = particle.brightness * (emerge * near) as f32;
+        if intensity <= 0.0 {
+            return None;
+        }
+        let angle = particle.angle + particle.swirl * travelled;
+        let (sin, cos) = angle.sin_cos();
+        let project = |depth: f64| {
+            let scale = particle.radius * FOCAL / depth;
+            [cx + cos * scale, cy + sin * scale * PIXEL_ASPECT]
+        };
+        Some(Segment {
+            tail: project(tail),
+            head: project(head),
+            light: particle.colour.map(|c| c * intensity * scale),
+        })
+    })
+}
+
+/// A transit at one moment: what both engines draw it from.
+pub struct Moment {
+    /// Seconds into the transit.
+    pub t: f64,
+    /// Field units travelled, and the length of a trail.
+    pub travelled: f64,
+    pub trail: f64,
+    /// 0 at rest, 1 at the cruise's speed.
+    pub rush: f32,
+    /// The field's brightness (it dims through the cruise, and fades in over a view).
+    pub scale: f32,
+    /// How far space has brightened and its glows show.
+    pub lift: f32,
+    /// How much of the view that was showing is left.
+    pub keep: f32,
+    /// The black hole's radius in logical pixels.
+    pub hole: f64,
+    /// The arrival flash's light.
+    pub flash: f32,
+    /// The space colour, and it brightened at full speed (0 to 255).
+    pub space: [f32; 3],
+    pub bright: [f32; 3],
+}
+
+/// The transit `elapsed` of `whole` real seconds in, over `space`; `departing` when there is a
+/// view to stretch away.
+pub fn moment(elapsed: f64, whole: f64, space: u32, departing: bool) -> Moment {
+    let profile = Profile::new(whole);
+    let t = if elapsed.is_finite() {
+        elapsed.clamp(0.0, profile.whole)
+    } else {
+        0.0
+    };
+    let rush = profile.rush(t) as f32;
+    // Through the cruise the brightness and the streaks dim to about half.
+    let dim = 1.0 - 0.45 * profile.cruised(t) as f32;
+    // The view that was showing stays while the speed gathers, and has gone once the cruise
+    // begins; the extra field fades in among it.
+    let (keep, appear) = if departing && profile.accelerate > 0.0 {
+        let s = (t / profile.accelerate).clamp(0.0, 1.0);
+        (
+            (1.0 - s * s * (3.0 - 2.0 * s)) as f32,
+            (t / FIELD_APPEARS).min(1.0) as f32,
+        )
+    } else {
+        (0.0, 1.0)
+    };
+    let space = rgb(space);
+    // Space at full speed: the space colour lifted a little towards blue (the owner found
+    // the first, lighter blue too strong).
+    let bright = space.map(|c| c * 1.6);
+    let bright =
+        std::array::from_fn::<f32, 3, _>(|c| (bright[c] + [14.0, 24.0, 44.0][c]).min(255.0));
+    let flash = if profile.whole > 0.0 {
+        let s = ((t - (profile.whole - FLASH)) / FLASH).clamp(0.0, 1.0) as f32;
+        s * s * FLASH_PEAK
+    } else {
+        0.0
+    };
+    Moment {
+        t,
+        travelled: profile.distance(t),
+        trail: profile.speed(t) * TRAIL,
+        rush,
+        scale: dim * appear,
+        lift: rush * dim,
+        keep,
+        // The black hole in the middle opens with the speed and grows a little in the cruise.
+        hole: f64::from(rush) * (8.0 + 7.0 * profile.cruised(t)),
+        flash,
+        space,
+        bright,
+    }
+}
+
+/// The new system's view `since` seconds after a transit of `whole`.
+pub struct Arrival {
+    /// How much of the new view shows (0 to 1).
+    pub keep: f32,
+    /// How much is left of the view's zoom and smear (1 to 0).
+    pub left: f64,
+    /// The flash's light.
+    pub flash: f32,
+    /// Where the field has got to, the length of its trails and its brightness.
+    pub travelled: f64,
+    pub trail: f64,
+    pub scale: f32,
+}
+
+/// `None` once the arrival is over.
+pub fn arrival(since: f64, whole: f64) -> Option<Arrival> {
+    if !(0.0..ARRIVAL_SECONDS).contains(&since) {
+        return None;
+    }
+    let u = since / ARRIVAL_SECONDS;
+    let keep = (u * u * (3.0 - 2.0 * u)) as f32;
+    let profile = Profile::new(if whole.is_finite() { whole } else { 0.0 });
+    Some(Arrival {
+        keep,
+        left: (1.0 - u) * (1.0 - u),
+        flash: FLASH_PEAK * (1.0 - (since / ARRIVAL_FLASH).min(1.0)).powi(2) as f32,
+        travelled: profile.distance(profile.whole) + ARRIVAL_SPEED * since,
+        trail: ARRIVAL_SPEED * TRAIL,
+        // The cruise's dimming, then gone as the view takes over.
+        scale: 0.55 * (1.0 - keep),
+    })
+}
+
+/// How much of a flash's `light` shows over a colour, 0 to 1.
+pub fn flash_cover(light: f32) -> f32 {
+    1.0 - (-light * 1.3).exp()
+}
+
 /// The countdown's text for `seconds`: `XXX.XXX`, never below zero.
 pub fn countdown_text(seconds: f64) -> String {
     let seconds = if seconds.is_finite() {
@@ -458,37 +596,12 @@ pub fn countdown_text(seconds: f64) -> String {
     format!("{seconds:07.3}")
 }
 
-/// Light the `ink` pixels (the countdown's text, drawn in the game's font) glowing red in
-/// `frame` (`width` by `height`, 0x00RRGGBB), in the manner of Elite Dangerous's jump
-/// countdown: a soft red halo, then the pixels themselves in solid [`INK_RED`].
-pub fn glow_ink(frame: &mut [u32], width: usize, height: usize, ink: &[(i32, i32)]) {
+/// Draw the `ink` pixels (the countdown's text, drawn in the game's font) in solid
+/// [`INK_RED`] in `frame` (`width` by `height`, 0x00RRGGBB), whatever lies behind them: no
+/// halo, so the letters keep the font's own edges.
+pub fn draw_ink(frame: &mut [u32], width: usize, height: usize, ink: &[(i32, i32)]) {
     let height = height.min(frame.len() / width.max(1));
     let (w, h) = (width as i32, height as i32);
-    let mut glow = vec![0.0f32; width * height];
-    for &(px, py) in ink {
-        for oy in -2..=2 {
-            for ox in -2..=2 {
-                let (gx, gy) = (px + ox, py + oy);
-                if gx < 0 || gy < 0 || gx >= w || gy >= h {
-                    continue;
-                }
-                let d2 = (ox * ox + oy * oy) as f32;
-                glow[(gy * w + gx) as usize] += (-d2 / 1.6).exp() * 0.22;
-            }
-        }
-    }
-    let add = |pixel: u32, rgb: [f32; 3]| -> u32 {
-        let base = self::rgb(pixel);
-        let out = std::array::from_fn::<u32, 3, _>(|c| (base[c] + rgb[c]).clamp(0.0, 255.0) as u32);
-        out[0] << 16 | out[1] << 8 | out[2]
-    };
-    for (index, amount) in glow.iter().enumerate() {
-        if *amount > 0.0 {
-            let a = amount.min(1.0);
-            frame[index] = add(frame[index], [200.0 * a, 28.0 * a, 16.0 * a]);
-        }
-    }
-    // The letters themselves are opaque: one solid red, whatever streaks lie behind them.
     for &(px, py) in ink {
         if px >= 0 && py >= 0 && px < w && py < h {
             frame[(py * w + px) as usize] = INK_RED;
@@ -517,44 +630,27 @@ pub fn draw(
         return;
     }
     let before = before.filter(|view| view.len() >= width * height);
-    let profile = Profile::new(whole);
-    let t = if elapsed.is_finite() {
-        elapsed.clamp(0.0, profile.whole)
-    } else {
-        0.0
-    };
-    let travelled = profile.distance(t);
-    let trail = profile.speed(t) * TRAIL;
-    let rush = profile.rush(t) as f32;
-    // Through the cruise the brightness and the streaks dim to about half.
-    let dim = 1.0 - 0.45 * profile.cruised(t) as f32;
+    // The view that was showing stretches its light into streaks that rush outwards (the
+    // same smear as the field's trails).
+    let Moment {
+        t,
+        travelled,
+        trail,
+        rush,
+        scale,
+        lift,
+        keep,
+        hole,
+        flash,
+        space,
+        bright,
+    } = moment(elapsed, whole, space, before.is_some());
     let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
-    // The black hole in the middle opens with the speed and grows a little in the cruise.
-    let hole = f64::from(rush) * (8.0 + 7.0 * profile.cruised(t));
-    let space = [(space >> 16) & 0xff, (space >> 8) & 0xff, space & 0xff].map(|c| c as f32);
-    // Space at full speed: the space colour lifted a little towards blue (the owner found
-    // the first, lighter blue too strong).
-    let bright = space.map(|c| c * 1.6);
-    let bright =
-        std::array::from_fn::<f32, 3, _>(|c| (bright[c] + [14.0, 24.0, 44.0][c]).min(255.0));
     let mut light = vec![[0.0f32; 3]; width * height];
-    // The view that was showing stays while the speed gathers, its light stretching into
-    // streaks that rush outwards (the same smear as the field's trails), and has gone once
-    // the cruise begins; the extra field fades in among it.
-    let (keep, appear) = match before {
-        Some(_) if profile.accelerate > 0.0 => {
-            let s = (t / profile.accelerate).clamp(0.0, 1.0);
-            (
-                (1.0 - s * s * (3.0 - 2.0 * s)) as f32,
-                (t / FIELD_APPEARS).min(1.0) as f32,
-            )
-        }
-        _ => (0.0, 1.0),
-    };
     let before_zoom = (travelled / 60.0).exp();
     let before_smear = 0.7 * f64::from(rush);
 
-    field_light(&mut light, width, height, travelled, trail, dim * appear);
+    field_light(&mut light, width, height, travelled, trail, scale);
 
     // The glow of the tunnel at speed: pink light to the left, a cool wash to the right and
     // a ring of dust cloud round the dark centre.
@@ -562,14 +658,7 @@ pub fn draw(
         let d2 = ((x - gx) / size).powi(2) + ((y - gy) / size).powi(2);
         (-d2).exp() as f32
     };
-    let flash = if profile.whole > 0.0 {
-        let s = ((t - (profile.whole - FLASH)) / FLASH).clamp(0.0, 1.0) as f32;
-        s * s * FLASH_PEAK
-    } else {
-        0.0
-    };
     let rotation = t * 0.9;
-    let lift = rush * dim;
     for y in 0..height {
         for x in 0..width {
             let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -739,14 +828,17 @@ mod tests {
         assert_eq!(countdown_text(12.3456), "012.346");
         assert_eq!(countdown_text(-1.0), "000.000");
         let mut frame = vec![0u32; W * H];
-        glow_ink(&mut frame, W, H, &[(100, 100), (101, 100)]);
+        draw_ink(&mut frame, W, H, &[(100, 100), (101, 100)]);
         assert_eq!(frame[100 * W + 100], INK_RED);
+        // No halo: the pixels beside the letters stay as they were.
+        assert_eq!(frame[100 * W + 99], 0);
+        assert_eq!(frame[101 * W + 100], 0);
         // The letters stay solid red over a bright background.
         let mut bright = vec![0x00ff_ffffu32; W * H];
-        glow_ink(&mut bright, W, H, &[(100, 100)]);
+        draw_ink(&mut bright, W, H, &[(100, 100)]);
         assert_eq!(bright[100 * W + 100], INK_RED);
         // Off the frame it draws nothing and does not panic.
-        glow_ink(&mut frame, W, H, &[(-400, 500), (0, -1)]);
+        draw_ink(&mut frame, W, H, &[(-400, 500), (0, -1)]);
     }
 
     #[test]

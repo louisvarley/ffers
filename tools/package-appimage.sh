@@ -24,6 +24,8 @@ rm -rf "$appdir" "$dist/$name.AppImage"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/ffers/docs"
 
 cp target/release/ffe-launcher target/release/ffe-rs "$appdir/usr/bin/"
+# The converted city models (ffe-tools pack-cities); not in the repository.
+if [ -f cities.bin ]; then cp cities.bin "$appdir/usr/bin/"; else echo "warning: no cities.bin in this package" >&2; fi
 doc="$appdir/usr/share/doc/ffers"
 cp LICENSE README.md recomplauncher.json "$doc/"
 cp docs/CONTROLS.md docs/LEGAL.md docs/THIRD_PARTY.md docs/LGPL.md "$doc/docs/"

@@ -2346,7 +2346,7 @@ fn expand_at(
     // enhancement-7 (fix 4): the Alioth flower briefing states its hidden
     // 3252 deadline; every other text is returned untouched.
     if texts.mission_fixes {
-        crate::mission_fixes::decorate_briefing(entry.code, out)
+        crate::enhancements::mission_fixes::decorate_briefing(entry.code, out)
     } else {
         out
     }

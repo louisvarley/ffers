@@ -48,10 +48,13 @@ from the game's own music with a bundled sound bank). This happens once.
 The launcher checks your game folder, remembers your choices and starts the game.
 
 - **Play:** shows the release it found and whether every file checks out. Pick a starting
-  location (Gateway/Hope, Ross 154, Sol/Mars or Lave Station), optionally skip the intro, and press
+  location (Gateway/Hope, Ross 154, Sol/Mars or Lave Station), choose the intro (First Encounters,
+  Elite II from your own copy of that game, or none), and press
   **Launch**. If you have the CD, it also finds the optional game videos.
-- **Settings:** window size, full screen, video filter (Nearest, Linear, xBRZ 2x, Scale2x), pixel
-  aspect, an optional CRT scanline effect, the control scheme and the optional enhancements below.
+- **Settings:** window size, full screen, rendering mode (Software, the default, scales with the
+  processor and keeps the original's crisp pixels; Hardware uses the graphics card and adds the
+  Linear, xBRZ 2x, Scale2x, Sharp and Smooth filters), pixel aspect, scanlines (a CRT look in
+  Hardware mode), the control scheme and the optional enhancements below.
 - **About:** the verification report, links to your saves folder and the last game log, and update
   settings.
 
@@ -106,7 +109,7 @@ search box, and each card says what it needs. They never change your own saves (
 | | Mission fixes | Assassination kill credit, hitch-hiker completion, early medals, the hidden Alioth deadline, blocked docking bays, and dialogues under accelerated time. |
 | Navigation | Enhanced galaxy map | A clearer, modern galaxy map with multi-jump route planning, system information, and markers for Sol and your current location. **Best with Elite Dangerous hyperspace.** |
 | | Elite Dangerous hyperspace | Hyperspace with streaking stars, a countdown and new sounds, inspired by Elite Dangerous. |
-| Stations | Market price guide | Each market price gets a green down arrow when it is cheap against the galactic average, an orange up arrow when it is dear, and a dash within 10%. |
+| Stations | Market price guide | Each market price gets a green down arrow when it is cheap against the galactic average, an orange up arrow when it is dear, and a dash within 10%. Point at a commodity to see its galactic average. |
 | | Autosave on docking | Saves automatically to its own Autosave slot each time you dock or land at a starport. |
 | | No crew requirement | Larger ships can launch without their full crew. |
 | Living galaxy | Living galaxy | Named NPCs with jobs and real journeys between systems, added on top of the original's traffic. The page also sets its traffic density and the most living ships near you at once. |
@@ -140,6 +143,7 @@ You need the [Rust toolchain](https://rustup.rs) (1.85 or later) and your instal
 | How | What it does |
 |---|---|
 | `launcher.bat` | Builds and opens the launcher (Windows). |
+| `tidy.bat` | Frees disk space by deleting cached build output (`-Preview` lists it first, `-Deep` also clears all of `target\`). Never touches your game, saves or music. |
 | `play.bat` | Builds the game and starts it on `.\game` (Windows). Errors stay on screen. |
 | `cargo build --release --locked -p ffe-rs -p ffe-launcher` | Builds both programs into `target/release/` on any platform. Run `ffe-launcher`. |
 | `target\release\ffe-rs.exe --root .` | Runs the game directly. `--game <folder>` picks another game folder. |
@@ -148,6 +152,7 @@ Command-line options:
 
 ```
 ffe-rs [--game DIR] [--root DIR] [--start 0..5|sol] [--skip-intro] [--load SAVE.json]
+       [--intro first-encounters|elite-ii|none] [--elite-ii DIR]
        [--record FILE] [--replay FILE [--replay-exit]] [--prepare-music]
 ffe-rs --help | --version
 ```

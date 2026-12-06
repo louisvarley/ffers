@@ -1,6 +1,413 @@
 # Work handoff
 
-## Active — owner request 2026-11-23: galaxy-map bugs + enhanced map (toggle-gated)
+## Delivered - built-in intro and bought houses (owner requests 2026-12-06)
+
+Uncommitted. **Built-in intro** (EXP-084): `screen/flyby.rs`, chosen with the
+launcher's "Frontier" intro or `--intro elite-ii` without an Elite II folder;
+local frames from `tests/flyby_view.rs`. **Factory, slum tower, houses**
+(EXP-083): `python -I tools/bake-props.py`, then `ffe-tools pack-cities`; the road
+and platform pack is not used (see `KNOWN_ISSUES.md`). Neither has been seen in a
+lit in-game frame; owner playtest wanted.
+
+## Delivered - accurate Earth (owner request 2026-12-06)
+
+**ID:** `enhancement-26` / EXP-082. World setting, on by default,
+`--accurate-earth on|off`. Uncommitted. Details in `PORT_LOG.md`, data in
+`DATA_SOURCES.md`.
+
+- `ffe_core::earth` (+ `assets/earth.bin`, `tools/earth/pack_earth.py`), the
+  `Terrain` hook, `navigation::real_earth`, Modern's orbit globe, launcher toggle.
+- With the setting off nothing changes; the reference tests run with it off.
+- **Checks:** workspace tests and lint pass; local stills checked in both engines.
+  Not flown by hand. To look: `tests/earth_view.rs` (`FFE_MODERN=1`,
+  `FFED3D_DIR`, `FFE_SHOT_DIR`).
+- **Open:** see "Accurate Earth" in `KNOWN_ISSUES.md`. The simulation near Earth
+  differs from the original with it on, so owner playtest of landing at London
+  and docking is wanted.
+
+## Delivered - living planets overhaul (owner specification 2026-12-05)
+
+**ID:** `modern-restore-1` / `enhancement-25`. Modern only, display only
+(EXP-077). Uncommitted. Details in `PORT_LOG.md`.
+
+- Planner `ffe_core::town_plan` and `ffe_core::planet`; renderer glue in
+  `enhancements/living_planets/`, `modern_floor.rs`, `modern_city.rs`,
+  `modern_props.rs`.
+- After changing a bought prop: `python -I tools/bake-props.py`, then
+  `cargo run --release -p ffe-tools -- pack-cities`.
+
+**Checks:** workspace tests and the five local settlement tests pass; lint
+passes on Windows, Linux and macOS targets. Seen in stills only (Hope, Mars,
+Paris at night, an Earth farm town, a Ganymede domed colony and mine yard); not
+flown by hand. On four Mars views the city adds 0 to 4 ms to frame capture and
+2 to 6 ms to GPU draw and readback; run-to-run variation is large (RTX 3090).
+
+**Open:** see "Living planets" in `KNOWN_ISSUES.md`. The licence of the five
+newly used models should be confirmed before a release carries them.
+
+## Delivered - buildings, trees and the Mars Eiffel Tower (owner bugs 2026-12-05)
+
+**ID:** `modern-restore-1` / `enhancement-25`. Modern renderer only, display
+only. Uncommitted.
+
+- Buildings sit on the drawn ground: each settlement measures a smoothed height
+  field and the ground is levelled to it (EXP-075, `modern_terrain/settling.rs`).
+- Trees keep off buildings and paving.
+- Ground and trees now hide the buildings behind them: distant moons were drawn
+  between them and split the depth test (`modern3d.rs` `arrange_batches`).
+- Orange hexagonal holes under trees fixed (contact shadows drawn after ground).
+- Modern draws the Eiffel Tower at Paris only, not at New York or Mars (EXP-076).
+- Earth city ports in water: fixed later the same day (see above).
+
+**Checks:** workspace tests and the five local settlement tests pass; lint
+passes on all three targets. City replay medians unchanged (11 to 18 ms, RTX
+3090); the first seconds on the pad cost about 3 ms more while ground is
+measured. One local test now compares town textures without the original coarse
+ground, which that harness cannot replace.
+
+**Open:** no collision with the levelled ground; airless worlds still draw
+buildings over hills; not flown by hand.
+
+## Active - Modern terrain continuity
+
+**ID:** `modern-restore-1` (existing, in progress). Start with Hope's disappearing
+hills before changing settlement layouts. Terrain visibility currently uses a
+bound computed before port grading and skirt generation. Accept this first fix
+when the culling bound covers the displaced geometry, off-screen rejection and
+shadow retention still work, and the targeted regression passes. Reuse the Hope
+streaming fixture where local data permits. Files: `modern_terrain/renderer.rs`,
+`modern_terrain/grading.rs`. Verify with
+`cargo test --offline -p ffe-rs --lib modern_terrain`.
+
+**Implemented:** tile culling and nearby shadow retention account for port
+grading, skirts and geological relief. Dense-cover clearance is measured
+against the graded triangles. Regressions cover both mismatches. All 13 terrain
+tests pass, including two with the local world cache. Targeted formatting,
+strict library lint and diff checks pass.
+
+**Open:** the Hope GPU fixture passed the pad, pitch and sky checks and reached
+377 m on both runs. It timed out at 25 m waiting for the detailed cover, even
+with graded clearance. The original fly-past and look-back symptom remains
+unverified. Next, trace clearance, local error and tile resolution at 25 m to
+distinguish a rejected cover from a cover missing from the rendered batches.
+Run `cargo test --offline -p ffe-rs --lib hope_streamed_terrain_covers_the_pad -- --ignored --nocapture`
+with `FFE_WORLD_CACHE=.cache/ui11/data.bin` and `FFED3D_DIR=ffed3d`.
+
+## Delivered - towns, generated ground and domed colonies (owner requests 2026-12-04)
+
+**ID:** `modern-restore-1` / `enhancement-25`. Modern renderer only, display
+only. Classic and the simulation are unchanged. Uncommitted.
+
+- **Port towns.** A starport grows into a town from copies of its own FFED3D
+  blocks, with stand-ins for buildings without art (`modern_town.rs`).
+- **Ground.** The flat tile art is replaced by generated paving, streets,
+  yards, lanes, tarmac, landing pads and gardens, textured at run time for the
+  kind of world (`modern_floor.rs`). Settlements are floored the same way.
+- **Settlements.** Every solid world of a populated system is settled; worlds
+  without a starport far less. Size and count follow the population byte.
+- **Airless worlds.** Clear domes with buildings inside, smaller domes beside
+  the large ones, tubes between them, masts, tanks and landing pads
+  (`ffe_core::settlement`, `modern3d.rs` `glass_shell`).
+- **Bought models.** Only the modular base kit is used: 10 pieces on settlement
+  lots, shipped converted in `cities.bin` (3.6 MB). The three building styles
+  and the skyscraper pack are not used. `node tools/bake-city-packs.cjs`, then
+  `ffe-tools pack-cities`. This replaces the 39-model description below.
+
+**Seen:** stills of the Hope port, a frozen world, a murky-atmosphere world and
+a domed colony. The colony was a temporary test placement on the frozen world.
+Frame times, city replay, 1920x1080, vsync off, RTX 3090, median: Hope 12 to
+18 ms, murky world 11 to 15 ms, frozen world 5 to 7 ms.
+
+**Geometry:** a Mars city now draws up to about 215,000 building triangles
+(was under 60,000); the local test budgets were raised to match.
+
+**Checks:** workspace tests 1452 passed, 453 ignored (the music rendering test
+skipped); the local city view tests pass; lint passes on all three targets. The
+stills predate a last fix that restores some garden plots in port towns.
+
+**Not verified:** a real airless world; flight through a town at speed in the
+game window; weaker GPUs. **Open:** towns, ground and domes are a picture only,
+with no collision.
+
+**Before pushing `cities.bin`:** the owner says the models are licensed; check
+that the licence permits the converted file in a public repository.
+
+## Delivered - Hope spaceport on the ground, giant slab removed (owner request 2026-12-04)
+
+**ID:** `modern-restore-1`. Modern renderer only, display only.
+
+- **Floating port.** The Hope starport (model 86) is one flat deck on ground
+  that slopes 3 to 4 percent, so its corners stood 100 to 160 m off the ground.
+  Modern now levels the drawn ground to just under the deck and blends back over
+  900 m (`modern_terrain/grading.rs`). Settlement buildings in the blend move
+  with the ground; none are built, and no trees grow, on port ground.
+- **Slab.** The 820 x 425 x 845 m dark box was the stand-in for model 272, a
+  tile of many separate towers with no FFED3D art. It is no longer drawn.
+
+**Seen:** Hope from the pad, in the launch and from temporary cameras outside
+the port, before and after.
+
+**Not verified:** other planets' starports, frame time since the change, a night
+view from outside the port, flying into the space where model 272 stood.
+**Limits:** within the blend, outside the deck, the drawn ground differs from
+the ground the game collides with, by up to about 100 m or more. The towers of
+model 272 are not drawn but the game may still treat them as solid. Smaller
+plain stand-in boxes remain in the port.
+
+## Delivered - night cities, haze, volumetric clouds and weather (owner request 2026-12-04)
+
+**ID:** `modern-restore-1`. Modern renderer only, display only. Classic and the
+simulation are unchanged. No new switch: haze, clouds and weather are part of
+Modern; city windows and lamps follow Living Planets.
+
+- **Night.** Settlement walls and city facades have lit rooms, roads and paving
+  have lamp pools, window bands glow, starports are floodlit and the lamps tint
+  the haze and cloud bases (`ffe-render` `lamp_light`, `SettlementFace`,
+  `MeshInstance::windows`; `living_planets/view.rs` gives the coordinates).
+- **Haze.** Thickens with distance and thins with height, takes the horizon sky
+  colour, closes in for fog, rain, storm and snow (`GroundAir`). It replaces the
+  settlement queue's own colour fade; the 6500 draw distance is unchanged.
+- **Clouds.** Seen from inside the atmosphere the layer is ray-marched with
+  self-shading, broad patches under a solid cover and darker storms. From space
+  it is unchanged.
+
+**Seen:** replayed Hope launch at day, dusk, night and with the five forced
+weathers (`--dev`, NumPad+). Frame times, a Mars city replay, 1920x1080, vsync
+off, RTX 3090: pad 10 to 11 ms, over the city 19 to 20 ms, low pass about 18 ms,
+alike by day, night and storm. Tests 1436 passed, 453 ignored; lint passed on
+all three targets.
+
+**Not verified:** other planets, climates and starports; the on-screen game
+window at speed; street lamp pools and lightning in a picture; weaker GPUs.
+**Open:** by day the far skyline is still plain boxes without windows; a few
+untextured starport blocks stay black at night. Next candidates: daytime
+windows, more local lights, ambient occlusion, traffic and beacons.
+
+## Delivered - city frame rate; stay on our renderer (owner 2026-12-04)
+
+**ID:** `modern-restore-1`. **Decision:** the Modern engine stays our own
+renderer. The Bevy experiment (never committed) is removed: `tools/bevy-modern`,
+its live and capture adapters and their hooks.
+
+**Direction (owner):** procedural cities, fog and haze, lighting, effects, more
+life. Night lighting and haze followed (above). Later candidates: more than
+`MAX_LOCAL_LIGHTS` (16) local lights, ambient occlusion, traffic and beacons.
+
+**Frame rate:** target 30 FPS, ideally 60, around the cities. The cost was the
+starport city, not mainly the procedural settlements: small FFED3D parts were
+rebuilt face by face and every foundation was ray-cast again each frame. Small
+opaque city parts now stay on the GPU (`modern3d.rs`, once the batch has used up
+the renderer's draw-order layers), foundation depths are cached
+(`modern_station.rs`) and vegetation is scattered on up to eight threads.
+Frame times, Mars start, 1920x1080, vsync off, RTX 3090: on the pad 88 to
+about 11 ms, facing the starport 137 to 15 ms (p95 about 31), over a procedural
+city 26 to 19 ms, low pass 30 to 24 ms. Shortening the settlement draw distance
+(6500 to 2000) changed neither time nor face count, so haze was not tied to it.
+Six replay frames match the old ones apart from blinking beacons.
+
+**Open:** the low pass is about 41 FPS. Its cost is nearby geometry: scene build
+about 8 ms and encoding about 6 ms of per-frame vertex buffers. Not measured:
+other planets and starports, and the vsynced game window on screen (a window
+opened from the agent's shell was throttled by the system).
+
+## Delivered - city façades and Mars building detail (owner request 2026-12-03)
+
+**ID:** `enhancement-25` art extension. Modern Living Planets selects a
+stable palette per settled atmospheric body. Cities now use repeat sampling,
+projected window rows and dusk fill. Style 1 blends the supplied metal art into
+its façade. `node tools/bake-city-packs.cjs` prepares all 39 models and their
+distant variants. Airless and legacy scenery use their existing materials.
+Files: city bake tools, `modern_city.rs`, living-planets view, retained renderer
+and `planet_life_view.rs`. Three palette tests, five surface tests, release Clippy
+and the release game build passed. Inspected the Hope GPU frame and verified
+integer UV shifts preserve it. Four Mars views went from 178k–180k to 27k–56k
+authored triangles. The release fixture includes GPU readback, so its timing
+does not measure live game FPS. Dashboard counts unchanged.
+
+## Active - owner request 2026-12-02: restore Modern graphics with FFED3D assets
+
+**ID:** `modern-restore-1` (owner-authorized scope; add one dashboard item when the port boundary is confirmed).
+
+**Update 2026-12-03 (audit and re-port, delivered; supersedes the notes below
+where they differ).** Two causes of the broken Modern screens:
+(1) only the renderer modules had been copied, not the screen drawing,
+presenter and main-loop wiring that feed them — re-ported by hunk
+(`screen/modern_scene.rs`, `display.rs`, `main.rs`, map vectors);
+(2) the launcher's installer merged the archive's optional `MODS` folders over
+the base art and skipped `textures.cfg` — fixed; a faulty install is moved to
+`ffed3d-previous` and rebuilt from the retained ZIP. This checkout's `ffed3d/`
+was rebuilt and its models, textures and `textures.cfg` match `../ffe-rs`.
+Verified: replays against a scratch build of `../ffe-rs` (intro, docked,
+status, galaxy, flight, game over); a live Vulkan window; Home/Ctrl+G and
+menu switching; Classic and Modern flight traces identical; Classic start and
+game-over captures byte-identical to before; lint clean on all three targets;
+`cargo test --workspace` 1430 passed, 0 failed (music test skipped).
+Not verified: hyperspace and station launch were run here but not compared side
+by side; docking, surface landing and planet approach not scripted; the
+launcher's repair flow not clicked through; no owner playtest. Cache-gated
+(`--ignored`) tests: none that passed before this work fails now (the remaining
+failures also occur on the pre-change code); the 10 Modern art tests pass when
+given their inputs. Nothing is committed.
+
+**Current gap / active slice:** complete the Modern rendering port and runtime
+parity with sibling `../ffe-rs`, including model and UI presentation. The core
+renderer modules and replacement model path are present, but the 2026-12-03
+audit found missing Modern presenter routing on several screens and missing
+local art files in this checkout. Representative flight, surface, model and
+menu scenes still need runtime review; compare Classic output at the completion
+gate.
+
+**Acceptance:** port and wire the remaining sibling Modern renderer code,
+including model and facility rendering, the Modern HUD/effects/weather and
+other supported visual paths. Modern runs from the selected FFED3D art assets;
+Classic rendering and simulation stay unchanged. Launcher offers Classic in
+Software or Hardware and Modern in Hardware only; selecting Modern downloads
+FFED3D-AJ once to `FFED3DAJ.zip` at
+the launcher/game root (`find_root()`), preserves/reuses that archive across retries, installs the
+required art under ignored `ffed3d/`, and verifies the installed layout before
+reporting success. Configure the SourceForge download route for the visible
+root file `FFED3DAJ.zip` and use its exact local byte length for progress. A
+later launch detects the installation and does not prompt again. Verify a
+representative Modern scene with models and a planet, and check that Classic
+software and hardware retain their existing output.
+
+**Task contract update (2026-12-03, delivered):** restored the reference's
+approach-aware terrain selection by storing the target port's body-local pad
+position and passing it to `TerrainStreamer::select`. Non-starport targets
+continue using camera-centred selection. Files: `crates/ffe-rs/src/{screen,
+main}.rs`. Evidence: `cargo check --offline -p ffe-rs -p ffe-launcher`,
+`cargo test --offline -p ffe-rs --lib modern_terrain` (7 passed, 2 local-cache
+tests skipped), and `git diff --check`.
+
+**Task contract update (2026-12-03, delivered):** Modern replacement models render
+without their intended skins because the archive filter excludes PNG files
+under `MODELS`, and the installed marker currently lets that incomplete art
+pass validation. Acceptance: preserve model skin PNGs during extraction,
+verify representative model skins exist before reporting installation success,
+and allow the retained `FFED3DAJ.zip` to repair an existing incomplete install.
+Files: `crates/ffe-launcher/src/ffed3d_assets.rs`. Smallest verification:
+installer fixture tests (2 passed), `git diff --check`, and inspection of the
+retained ZIP confirming it includes `MODELS/74/skin.png`. The earlier local
+install audit found that skin missing; the current checkout now has it. The
+wider Modern task still needs its representative in-game scene check.
+
+**Task contract update (2026-12-03, active parity audit):** the owner reports
+original-looking ground/thrust/background art, missing or black screen text, a
+large blue face following the view, and aiming/thrust reticles that differ from
+the reference. Audit found missing Modern presenter routing and missing local
+art; these are fixed below. Ship and NPC draw paths pass model IDs into the
+replacement lookup, and the current/sibling FFED3D model mesh paths match.
+Acceptance: verify a representative flight, surface, menu and model scene
+against sibling `../ffe-rs`, then check Classic software/hardware output. Keep
+this within `modern-restore-1`; leave open until those runtime comparisons
+confirm parity.
+
+**Task contract update (2026-12-03, active screen isolation fix):** whole-screen
+Modern pages (`draw_map`, `draw_nav_list`, preferences, model viewer/lab) retain
+the previous flight `modern_world` in this checkout, unlike sibling `screen.rs`.
+That lets the stale 3-D scene overwrite the galaxy map and ship/model screens.
+The status ship preview also fails to clear already-captured flight batches
+before recording the preview mesh. Acceptance: isolate both whole-screen pages
+and the status ship preview; add targeted regression checks; verify these views
+no longer composite unrelated flight geometry. Files:
+`crates/ffe-rs/src/screen.rs` and its renderer tests. Smallest verification:
+`cargo test --offline -p ffe-rs --lib modern_screen_isolation` plus
+`cargo check --offline -p ffe-rs`.
+
+**Progress (2026-12-03):** implemented the whole-screen clears and status-preview
+scene reset in `screen.rs`. The surface route had another concrete omission:
+Hope rendered as a model but emitted no captured face batch, causing
+`attach_modern_terrain` to return before adding its streamed terrain. It now
+creates a terrain batch slot when needed and derives the companion atmosphere
+and terrain scale from the same planet scale used by the fallback renderer.
+The ignored Hope GPU fixture now captures 88 terrain meshes and reaches its
+foundation comparison (28 changed pixels); it then fails a separate fixture
+assertion because `world.local_atmosphere` is absent in its zenith view.
+That run is not a passing surface verification. The new map/nav isolation test
+passes (1/1), `cargo check --offline -p ffe-rs -p ffe-launcher` and targeted
+rustfmt checks pass. Still need a final GPU composite/runtime view of the map,
+ship overview and ground before closing `modern-restore-1`.
+
+**Task contract update (2026-12-03, delivered parity fixes; item remains open):**
+routed all seven legacy presentation call sites through the Modern screen/text
+presenter, and enabled Modern 3-D capture for intro and game-over. Restored the
+sibling's 88 local art files (216,872,797 bytes) to ignored `assets/`; runtime
+capture logs confirm high-resolution cockpit art, AGENCYR text and both panel
+sheets load from it. Current and sibling FFED3D `MODELS` trees have the same
+150 `model.x` paths; the current player and NPC ship draw paths pass each
+ship's model ID into that replacement lookup. Verification: `cargo test
+--offline -p ffe-rs --lib modern3d` (25 passed, 5 ignored), `cargo test
+--offline -p ffe-rs --lib modern_terrain` (7 passed, 2 ignored), `cargo test
+--offline -p ffe-launcher ffed3d_assets::tests` (2 passed), `cargo check
+--offline -p ffe-rs -p ffe-launcher`, and capture runs for station start and NPC
+traffic. Those PPM files are pre-presenter logical-screen captures, not the
+final Modern GPU composite, so they do not certify the visual fix. The blue sky
+face, reticle behavior, surface/thrust parity and final model visuals remain
+open for actual-window runtime verification. `git diff --check` passes.
+
+**Relevant files:** sibling `../ffe-rs/crates/ffe-rs/src/{screen,modern_station,
+modern,modern3d,modern_world,modern_art,modern_weather,modern_present}.rs`,
+`../ffe-rs/crates/ffe-render/`; current `crates/ffe-rs/src/{screen,
+modern_station,modern,modern3d,modern_world,modern_art,modern_weather,
+modern_present}.rs`, `crates/ffe-render/`, `crates/ffe-launcher/src/`.
+
+**Smallest verification:** targeted renderer/facility tests and
+`cargo check --offline -p ffe-rs -p ffe-launcher`; at the completion gate also
+compare Classic output and capture a Modern model/facility/planet scene.
+
+**Progress:** confirmed the sibling Modern engine already contains high-
+resolution GPU models, planets, atmosphere, stations, and FFED3D asset reading.
+The owner's Internet Archive item lists `FFED3DAJ.zip` as a direct download
+(about 1.1 GB), and the owner has now uploaded the same-named ZIP to the
+SourceForge FRS root (`https://sourceforge.net/projects/ffe3d/files/`). The
+launcher downloads it in the background when Modern is selected and filters
+the archive to model/texture data only. The modal estimates download percentage
+from bytes written against the exact local archive size, then advances through
+extraction and installation; failures offer a retry. It
+stages extracted art, preserves existing local art files, writes a completion
+marker, and never extracts or executes bundled binaries. Ported the `ffe-render`
+crate, FFED3D conversion/content readers,
+Modern renderer and terrain support modules into this checkout. The launcher now
+has a Classic/Modern graphics choice; Modern forces Hardware in both its UI and
+config loader. The live presenter runs the Modern high-resolution post-process
+and a GPU 3-D pass, and the screen keeps captured face batches for it. Planet
+terrain streaming is connected to the captured GPU scene: current-system bodies
+are supplied to the streamer, the three nearest indexed terrain bodies are
+selected, and their meshes/rivers plus view-space ground bases are attached to
+the corresponding captured model batch. Model planets pass atmosphere shells;
+distant planets and moons use a GPU sphere; the star's light is dimmed by bodies
+between it and the camera. Selected ships and stations retain model placement
+for FFED3D replacements. Facility assemblies, crisp HUD, dynamic weather/clouds,
+speed dust, star lighting, effects, intro/game-over/ship-preview captures, and
+the Modern dashboard are now connected. A final source audit found and restored
+the reference's approach-aware terrain selection for an open-air starport target.
+The source's Modern renderer modules match this checkout byte-for-byte except
+for one Rust float-inference annotation needed by this build. External DNS is blocked in this execution
+environment, so the archive download and live progress display could not be
+exercised. The owner then reported the installer reached completion but
+re-offered the download. The cause was an extraction safety check applied to
+the absolute Windows destination path, which always contains a drive/root
+component and rejected every file. The check now validates the ZIP-relative
+path. The completed archive is retained at the game root, partial downloads
+resume with curl retries, retries reuse a valid archive, and installation
+success requires the installed layout to pass `is_installed`. A local archive
+fixture test passes. The owner confirms the SourceForge ZIP download works;
+external DNS is unavailable here, so the launcher-to-mirror transfer itself
+could not be exercised from this environment.
+`cargo check --offline -p ffe-rs -p ffe-launcher` passes;
+`cargo test --offline -p ffe-rs --lib the_display_sidecar_round_trips_and_bad_files_are_ignored`
+and `cargo test --offline -q -p ffe-rs --lib modern_graphics_always_requests_hardware`
+pass. The 2026-12-03 follow-up also passes `cargo test --offline -p ffe-rs --lib
+modern_terrain` (7 passed, 2 local-cache tests skipped),
+`cargo check --offline -p ffe-rs -p ffe-launcher`, and `git diff --check`.
+`cargo fmt --all -- --check` previously reported formatting differences across
+the checkout, including imported files; do not apply a workspace-wide fmt to
+this mixed diff. Remaining completion gate: capture a representative Modern
+model/facility/planet scene and compare Classic software/hardware output; no
+automated Modern scene reference check is present. Confirm the SourceForge
+transfer on a network-enabled machine separately.
+
+## Parked - owner request 2026-11-23: galaxy-map bugs + enhanced map (toggle-gated)
 
 **Scope (owner, new work; not an existing dashboard ID).** Two bugs on the
 galaxy map / hyperjump, then an "enhanced galaxy map" feature set added as
@@ -1641,3 +2048,33 @@ provide this file and the selected ID rather than the entire conversation.
 **Evidence:** `cargo test -p ffe-core` (270 lib + every integration target passed), `cargo test -p ffe-rs --lib` (299 passed, 28 ignored), new synthetic cases `navigation::tests::{the_waypoint_detour_only_applies_with_the_enhancement, the_braking_enhancement_brakes_from_retro_thrust, the_local_gravity_points_toward_the_body, every_body_collision_scan_finds_the_deepest_body}` and `autopilot::tests` x4. `cargo check -p ffe-rs --lib --bin ffe-rs`, core/ffe-rs lib clippy `-D warnings` and `rustfmt --check` on `autopilot.rs`/`navigation.rs` pass. `tests/autopilot.rs` ignored cache cases (4) pass. `cargo fmt --check` reports only other developers' unformatted `missile.rs`/`main.rs` hunks (ECM/NPC-speed work).
 
 **Limits:** the braking override covers body targets, not stations or ship targets; F603 gravity is the target body's own mass. Enhancement-5 still runs one F569 scan per frame and chooses the deepest intersecting body; testing every model stream simultaneously would need multiple integration steps.
+
+## Done - Elite II intro (owner request, 2026-12-05, built 2026-12-06)
+
+`--intro first-encounters|elite-ii|none`, `--elite-ii DIR` and the launcher's
+Intro row (EXP-078; PORT_LOG 2026-12-06). Later the same day the owner asked for
+it to be drawn by First Encounters, Classic and Modern: done. Uncommitted.
+
+- Code: `ffe-content/src/fe2_intro.rs`, `ffe-rs/src/model_viewer/elite_ii.rs`
+  (model counterparts), `ffe-rs/src/screen/elite_ii.rs` (staging in the flight
+  view), `intro_town` in `ffe-rs/src/modern3d.rs`, `run_intro` in
+  `ffe-rs/src/main.rs`, `ffe-launcher`.
+- Local check: `FFE_WORLD_CACHE=... FFE_ELITE_II=... FFE_SHOT_DIR=... cargo test
+  --release -p ffe-rs --test elite_ii_view -- --ignored`; add `FFE_MODERN=1` and
+  `FFED3D_DIR=...` for Modern with the art.
+- The owner's FE2 folder is read only. Never copy its data into the project.
+- For the owner to judge: the ship stand-ins and the intro running in the game
+  window. The Classic Earth is brown on purpose: the original draws it so.
+- Open points are listed in KNOWN_ISSUES.md ("Elite II intro").
+
+## Done - tank and colony models, dome colonies (owner request, 2026-12-06)
+
+EXP-080, EXP-081; PORT_LOG 2026-12-06. Uncommitted.
+
+- The new packs are in `assets/new/` (not in git). After changing them run
+  `tools/bake-props.py` (needs the packs), then `cargo run --release -p
+  ffe-tools -- pack-cities --assets assets --out cities.bin`.
+- Only `cities.bin` ships. Model authors are not yet credited by name: the owner
+  has not given them.
+- Open points are in KNOWN_ISSUES.md ("Modern towns and domed colonies").
+

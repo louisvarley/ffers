@@ -266,6 +266,7 @@ fn child_only_slots_execute_with_a_parent_instance() {
     ];
     let environment = ChildEnvironment {
         models: &table,
+        inherit_basis: false,
         shades: [[0; 3]; 8],
         light: [0x3000, -0x5000, 0x2000],
         arena: 0,

@@ -6,7 +6,7 @@
 //! range sphere (`0xaa`, scaled by the drive's range) and the selection marker (`0xa9`). The
 //! camera is a matrix built from two accumulators and a zoom depth; the star nearest the centre
 //! (within a quarter of a sector) is the selection.
-use crate::model_viewer::{AnimationInputs, Frame, ModelViewer, Shape};
+use crate::model_viewer::{AnimationInputs, Frame, ModelViewer, Shape, Solid};
 use ffe_core::frames::vec_mat_mul;
 use ffe_core::model_execute::child_culled;
 use ffe_core::sector::{self, position, Tables as SectorTables};
@@ -122,6 +122,47 @@ pub struct GalaxyMap {
     pub dirty: bool,
     /// The range of the player's drive in its units (`DATA_008907`); the sphere's radius.
     pub reach: i32,
+}
+
+/// Original map geometry and label positions, ready for the Modern renderer.
+#[derive(Default)]
+pub struct MapVectors {
+    pub(crate) batches: Vec<Vec<Solid>>,
+    pub(crate) labels: Vec<((i32, i32), Vec<u8>)>,
+    pub(crate) crosshair: Option<[i32; 2]>,
+}
+
+pub(crate) const CROSSHAIR_RADIUS: i32 = 14;
+
+fn selection_crosshair([x, y, depth]: [i32; 3]) -> Vec<Solid> {
+    let view_offset = |offset| (i64::from(depth) * i64::from(offset) / 256) as i32;
+    let path = |points: &[[i32; 2]], [dx, dy]: [i32; 2]| Solid {
+        views: points
+            .iter()
+            .map(|&[along, across]| {
+                [
+                    x + view_offset(along * dx - across * dy),
+                    y + view_offset(along * dy + across * dx),
+                    depth,
+                ]
+            })
+            .collect(),
+        rgb: [243, 222, 174],
+        texture: None,
+        path: true,
+        outline: None,
+        flame: None,
+        sprite: None,
+    };
+    [[1, 0], [0, 1], [-1, 0], [0, -1]]
+        .into_iter()
+        .flat_map(|axis| {
+            [
+                path(&[[4, 0], [CROSSHAIR_RADIUS, 0]], axis),
+                path(&[[CROSSHAIR_RADIUS, -2], [CROSSHAIR_RADIUS, 2]], axis),
+            ]
+        })
+        .collect()
 }
 
 /// The system code of sector (`x`, `y`) as F841 makes it: `x` in bits 0..12, `y` in 13..25.
@@ -244,6 +285,52 @@ impl GalaxyMap {
         let mut shapes = Vec::new();
         self.visit_frames(viewer, tables, |_, _, frame| shapes.extend(frame.shapes))?;
         Ok(shapes)
+    }
+
+    pub fn render_vectors(
+        &self,
+        viewer: &ModelViewer,
+        tables: &SectorTables,
+    ) -> Result<MapVectors, String> {
+        let mut vectors = MapVectors::default();
+        self.visit_frames(viewer, tables, |model, position, frame| {
+            if model == MARKER_MODEL {
+                let [x, y, depth] = position;
+                if depth > 0 {
+                    let project = |value| (i64::from(value) * 256 / i64::from(depth)) as i32;
+                    vectors.crosshair = Some([160 + project(x), 79 - project(y)]);
+                    vectors.batches.push(selection_crosshair(position));
+                }
+                return;
+            }
+            let solids: Vec<_> = frame
+                .solids
+                .into_iter()
+                .flatten()
+                .filter(|solid| solid.texture.is_none() && solid.flame.is_none())
+                .map(|mut solid| {
+                    if solid.path || solid.views.len() == 2 {
+                        solid.rgb = match model {
+                            GRID_MODEL => [39, 61, 83],
+                            SPHERE_MODEL => [70, 145, 158],
+                            STAR_MODEL => solid.rgb.map(|channel| 24 + channel / 3),
+                            _ => [82, 72, 119],
+                        };
+                    }
+                    solid
+                })
+                .collect();
+            if !solids.is_empty() {
+                vectors.batches.push(solids);
+            }
+            vectors
+                .labels
+                .extend(frame.shapes.into_iter().filter_map(|shape| match shape {
+                    Shape::Label(point, text) => Some((point, text)),
+                    _ => None,
+                }));
+        })?;
+        Ok(vectors)
     }
 
     fn visit_frames(

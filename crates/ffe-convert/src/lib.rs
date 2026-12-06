@@ -2,7 +2,9 @@ use std::io::Write;
 
 pub mod avi;
 pub mod embedded;
+pub mod ffed3d;
 pub mod model_extents;
+pub mod xfile;
 
 const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;

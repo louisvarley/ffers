@@ -169,7 +169,9 @@ fn stop_penalty(code: u32, systems: Option<&ffe_core::galaxy::Tables>) -> i64 {
     if tables.market(code).population == 0 {
         return 3_000;
     }
-    i64::from(crate::enhanced_map::Threat::from_patrol(tables.details(code).bytes[1]).rank()) * 400
+    i64::from(
+        crate::enhancements::galaxy_map::Threat::from_patrol(tables.details(code).bytes[1]).rank(),
+    ) * 400
 }
 
 /// The galaxy's stars as [`plot`] wants them: the sectors' stars near a star, generated

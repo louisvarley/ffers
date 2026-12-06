@@ -348,6 +348,7 @@ fn executed_reference_child_models() {
     });
     let environment = ChildEnvironment {
         models: &models,
+        inherit_basis: false,
         shades,
         light: [0x3000, -0x5000, 0x2000],
         arena: 0,

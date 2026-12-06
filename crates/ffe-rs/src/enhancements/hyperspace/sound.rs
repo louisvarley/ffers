@@ -15,9 +15,9 @@ use ffe_audio::Audio;
 use std::sync::Arc;
 
 /// The embedded clips: ramp up, drone, ramp down.
-const RAMP_UP_WAV: &[u8] = include_bytes!("../assets/hyperspace/ramp_up.wav");
-const DRONE_WAV: &[u8] = include_bytes!("../assets/hyperspace/drone.wav");
-const RAMP_DOWN_WAV: &[u8] = include_bytes!("../assets/hyperspace/ramp_down.wav");
+const RAMP_UP_WAV: &[u8] = include_bytes!("../../../assets/hyperspace/ramp_up.wav");
+const DRONE_WAV: &[u8] = include_bytes!("../../../assets/hyperspace/drone.wav");
+const RAMP_DOWN_WAV: &[u8] = include_bytes!("../../../assets/hyperspace/ramp_down.wav");
 /// The seconds the drone overlaps each ramp, fading.
 pub const OVERLAP: f64 = 1.0;
 /// The level the clips play at (the effects scale, `0..=63`); the effects volume applies.
@@ -32,7 +32,7 @@ const DOWN: usize = 2;
 const LATE_START: f64 = 0.5;
 /// The ramp up's lead-in, played while the drive charges: the owner's clip has this much
 /// before its rise.
-pub const LEAD: f64 = crate::hyperspace_streaks::CHARGE_SECONDS;
+pub const LEAD: f64 = crate::enhancements::hyperspace::streaks::CHARGE_SECONDS;
 
 /// The three clips as mono PCM at the mixer's rate.
 #[derive(Debug, Clone)]

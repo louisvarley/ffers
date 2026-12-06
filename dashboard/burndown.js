@@ -16,7 +16,7 @@
 window.FFE_BURNDOWN = {
   project: "ffe-rs",
   unit: "work items",
-  updated: "2026-11-26",
+  updated: "2026-12-04",
   milestones: [
     {
       id: "parity-audit",
@@ -331,6 +331,14 @@ window.FFE_BURNDOWN = {
       tasks: [
         { id: "classic-split-1", title: "Remove the Modern GPU engine, FFED3D art/models, assets.bin packs, the launcher and the Classic/Modern graphics switch", status: "done", version: "classic" },
         { id: "classic-split-2", title: "Strip the Modern-only side data the executor and viewer still record (Solid/Shell/plume/surface views, core terrain radial-detail hooks)", status: "done", version: "classic" }
+      ]
+    },
+    {
+      id: "modern-restore",
+      title: "Owner-approved Modern graphics restoration with FFED3D assets",
+      status: "in-progress",
+      tasks: [
+        { id: "modern-restore-1", title: "Restore the optional hardware-only Modern renderer, FFED3D art download, model replacements and richer planet presentation while preserving Classic output", status: "in-progress" }
       ]
     },
     {
@@ -1887,5 +1895,115 @@ window.FFE_BURNDOWN = {
       remaining: 0,
       note: "Living galaxy (enhancement-21, the plan's phases 3-5) added and done: five items for the identities and director, the off-screen journeys, the linked ships and sidecar save, NPC conflict and the radio with the player's part (EXP-064). Off by default. Total 288; done 288, remaining 0."
     },
+    {
+      date: "2026-12-02",
+      remaining: 1,
+      note: "Owner-authorized Modern restoration opened as modern-restore-1 after confirming the sibling ffe-rs checkout contains the removed renderer and FFED3D paths. Ported the render crates/modules, added the Classic/Modern launcher selection (Modern forces Hardware), connected captured planet terrain and FFED3D replacements, and added an art-only OneDrive installer that preserves local files. Build check passes; network download and visual acceptance remain. Total 289; done 288, remaining 1."
+    },
+    {
+      date: "2026-12-02",
+      remaining: 1,
+      note: "The Modern art download popup now shows curl's live percentage and labels extraction and installation phases, with retry on failure. Build check and live download/UI acceptance remain pending. Total 289; done 288, remaining 1."
+    },
+    {
+      date: "2026-12-02",
+      remaining: 1,
+      note: "Switched the FFED3D installer from FrontierAstro's OneDrive share to the owner's direct Internet Archive file URL; the item visibly lists FFED3DAJ.zip at about 1.1 GB. Network transfer remains to be confirmed. Total 289; done 288, remaining 1."
+    },
+    {
+      date: "2026-12-02",
+      remaining: 1,
+      note: "Changed FFED3D download progress from parsing curl's display text to measuring the staged archive file against its expected 1.05 GB size; the percentage is capped at 99% until curl succeeds. Compile and network/UI verification pending. Total 289; done 288, remaining 1."
+    },
+    {
+      date: "2026-12-02",
+      remaining: 1,
+      note: "Byte-based FFED3D transfer progress compiles: the launcher polls the growing archive file every 200 ms, estimates against 1.05 GB and reaches 100% only after successful completion. Live transfer/UI still needs user-side confirmation. Total 289; done 288, remaining 1."
+    },
+    {
+      date: "2026-12-03",
+      remaining: 1,
+      note: "Modern engine presentation re-ported from ffe-rs (screen drawing, presenter, main-loop wiring, map vectors) and compared by replay with a build of the original: intro, docked, status, galaxy, flight and game-over screens match. Classic captures unchanged. modern-restore-1 stays open for the owner playtest. Total 289; done 288, remaining 1."
+    },
+    {
+      date: "2026-12-04",
+      remaining: 1,
+      note: "Modern night cities (windows, street lamps, floodlight), distance haze, volumetric clouds and darker weather; display only, frame time on the city replay unchanged. Hope spaceport ground levelled and the missing-art slab removed. modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-04",
+      remaining: 1,
+      note: "Modern port towns, generated ground on every settled world, domed airless colonies and a cities.bin of only the pieces drawn; display only. modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-05",
+      remaining: 1,
+      note: "Owner-reported Modern bugs fixed: buildings seated on the drawn ground, trees kept off them, towns hidden by land and trees in front, holes under trees closed, Eiffel Tower removed from Mars. modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-05",
+      remaining: 1,
+      note: "Modern living planets overhaul: planned road networks and settlements by technology and economy, farms, mines, hover traffic, drones, lamps, beaches and surf; Earth city ports no longer stand in water; display only, seen in stills and local tests. modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: optional Frontier: Elite II intro from the player's own copy, drawn by our renderer in Classic and Modern, with an Elite II / First Encounters / None choice. Not a milestone item; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner-reported Modern bug fixed: the control tower on Mars stands on its mound again. Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: storage tank and colony models placed, and airless and ice worlds given linked dome colonies only. Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: the optional Elite II intro is now drawn by First Encounters (its planets, port, city and ships) in Classic and by the Modern renderer in Modern. Checked in rendered frames only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: Accurate Earth world setting (real coastlines, relief and cities in Classic and Modern; EXP-082). Not a milestone item; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: bought factory, slum tower and housing models placed on procedural settlements (EXP-083). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: a built-in intro (flight in to Earth's starport) so the Elite II folder is not needed (EXP-084). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner reports on the intros: Modern clouds, no old planets, ships, clouds or hills flashing in, moving stars, Eagle fighters as Modern models. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: the bought road pack's bridge towers stand as a gateway over spaceport approach roads, and its lamp lights advanced streets (EXP-085). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: one style of glass dome on Ross 154 and other airless worlds (settlement domes drawn like the starport's greenhouse; EXP-086). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: glass domes glow warm at night (colony and starport greenhouse), and the living planets' day and night views were surveyed (EXP-086 follow-up). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: a town's houses and apartments are the bought sci-fi/cyberpunk models in Modern (EXP-087). Display only; modern-restore-1 stays open for the owner playtest."
+    }
   ]
 };

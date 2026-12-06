@@ -46,7 +46,21 @@ BUNDLED = """\
 | Item | Where | Terms |
 |---|---|---|
 | GeneralUser GS v2.0.3 SoundFont (32 MB) | `crates/ffe-audio/assets/soundfont/GeneralUser-GS.sf2`, compiled into the executable with `include_bytes!` (`crates/ffe-audio/src/render.rs`); licence text beside it | Free for use in software projects and to modify or repackage. The author states he cannot be certain where every sample came from, though none came from commercial banks; see the licence file. Ship that file with the package. |
+| Real Earth map (land mask and heights) | `crates/ffe-core/assets/earth.bin`, compiled into the executable | Natural Earth land (public domain) and AWS/Mapzen terrain tiles (SRTM, GEBCO, ETOPO1 and others); see `docs/DATA_SOURCES.md`. |
+| Factory hall, slum tower and housing collection (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner (2026-12-06); the owner has said the models in `cities.bin` are licensed, but these three packs' terms are not checked here. |
+| Sci-fi platform road pack: bridge towers and lamp (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner, who has confirmed (2026-12-06) that they are licensed to use it. |
 | Launcher icon and background | `crates/ffe-launcher/assets/` | Project assets. |
+| Modular sci-fi base pieces (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner, who has licensed them for release with the game. Only the converted pieces the game draws are included, not the source files. |
+| Flying car, mining container, street lamps, security drone, sphere drone, industrial storage tanks, oil drums and pallets, colony habitat, hangar, domes, solar panels, masts, dish and generator (converted, simplified meshes and textures) | `cities.bin`, beside the game | Supplied by the owner in `assets/new`, to be packaged with the game (`tools/bake-props.py`). Confirm each licence before a release. |
+
+## Learned from
+
+The Frontier: Elite II intro (`crates/ffe-content/src/fe2_intro.rs` and
+`crates/ffe-rs/src/screen/elite_ii.rs`) reads the player's own copy of that game.
+Its file layout and how its renderer reads it were learned from
+[FrontierC](https://github.com/Trugath/FrontierC), MIT licence, Copyright (c)
+2026 Elliot Stirling. The code here is this project's own, and no Elite II data
+is bundled.
 
 No original game data, music, videos or generated caches are bundled; `tools/package.ps1`
 refuses to build a package that contains any.

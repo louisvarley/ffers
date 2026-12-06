@@ -980,3 +980,6 @@ pub fn read(bytes: &[u8]) -> Result<VerifiedCache, String> {
     }
     Ok(VerifiedCache { manifest, files })
 }
+pub mod art_pack;
+
+pub mod fe2_intro;

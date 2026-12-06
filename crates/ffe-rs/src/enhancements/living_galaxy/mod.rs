@@ -59,8 +59,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn from_config(config: &crate::settings::Config) -> Self {
-        let e = config.enhancements;
+    /// `e` is the switches that act now (`catalog::active`); the traffic numbers
+    /// come from `config`.
+    pub fn from_config(config: &crate::settings::Config, e: crate::settings::Enhancements) -> Self {
         Self {
             enabled: e.living_galaxy,
             persistent: e.living_persistent,

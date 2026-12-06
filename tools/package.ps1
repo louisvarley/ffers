@@ -71,6 +71,15 @@ foreach ($file in $files) {
     Copy-Item -LiteralPath $from -Destination (Join-Path $stage $file.To)
 }
 
+# The converted city models (ffe-tools pack-cities). Made from models the owner
+# licensed, so they are not in the repository: a build without them still works.
+$cities = Join-Path $root 'cities.bin'
+if (Test-Path -LiteralPath $cities) {
+    Copy-Item -LiteralPath $cities -Destination (Join-Path $stage 'cities.bin')
+} else {
+    Write-Warning 'No cities.bin: this package will not have the city models.'
+}
+
 # Third-party licences: the inventory must be current and acceptable, and the package
 # carries every linked crate's licence and notice files.
 python (Join-Path $root 'tools\third-party.py') --check

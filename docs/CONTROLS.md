@@ -191,6 +191,17 @@ the yaw keys/axis and the pitch keys/axis, and flips the mouse x and y.
   (`ffe_rs::settings`). A missing or malformed file falls back to Classic. The
   other preference values remain session-only.
 
+## Classic and Modern graphics
+
+- **Ctrl+G** switches between Classic and Modern graphics while playing, and so
+  does **Home** except while the enhanced galaxy map or the system map is open
+  (Home re-centres those maps). The same choice is the `Graphics` pair on
+  `Escape` -> `Advanced Options`.
+- Modern is Hardware-only and needs the FFED3D art: the `ffed3d` folder beside
+  the game, or `--ffed3d DIR`. Switching reopens the game window.
+- The choice is stored in `saves/config.cfg` once the new picture has been
+  drawn; a switch made on a menu is stored when the 3-D view is next shown.
+
 ## Display (port extension)
 
 - **Alt+Enter** toggles a borderless full-screen window, in the game and on the
@@ -272,6 +283,10 @@ The developer capability is still available behind `--dev` or `FFE_DEV=1`:
 Ctrl+F11 screenshot, Ctrl+F12 model viewer, Ctrl+Shift+F12 model lab and O
 prototype flight. The CLI `--capture*`, `--smoke-frames`, `--skip-intro` and
 `--start 0..5|sol` inputs are unchanged for the oracles and evidence runs.
+
+The intro is chosen with `--intro first-encounters|elite-ii|none` (the launcher's
+Play page, Intro). The Elite II intro needs your own DOS copy of Frontier: Elite
+II in `elite2/`, or `--elite-ii DIR`. Any key or click ends either intro.
 
 ## Remaining differences and owner decisions
 

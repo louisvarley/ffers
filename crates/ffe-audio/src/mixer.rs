@@ -301,7 +301,18 @@ pub const SAMPLE_TABLE: [SampleDesc; 40] = [
 ];
 
 /// The descriptor for an original sample-table index.
+/// Modern's synthesized thunder, outside the original sample table.
+pub const THUNDER_SAMPLE: u8 = SAMPLE_TABLE.len() as u8;
+
 pub fn sample_desc(code: u8) -> Option<SampleDesc> {
+    if code == THUNDER_SAMPLE {
+        return Some(SampleDesc {
+            name: "modern-thunder",
+            loops: 1,
+            pitch_mod: 0,
+            voice: -1,
+        });
+    }
     SAMPLE_TABLE.get(usize::from(code)).copied()
 }
 

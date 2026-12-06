@@ -18,6 +18,8 @@ FORBIDDEN_PREFIXES = (
     "legacy/",
     "jjffe-master/",
     "ffed3d-master/",
+    "elite2/",
+    "frontier-elite-ii",
     "to-be-upscaled/",
     "upscaled/",
     "extracted/",

@@ -98,7 +98,7 @@ pub const MAP_LABELS: [&str; 5] = ["Stalks", "Grid", "Trade routes", "Names text
 /// and no resolution choice; these are presentation extensions.
 pub const WINDOW_SCALE_LABELS: [&str; 5] = ["1x", "2x", "3x", "4x", "5x"];
 pub const FIT_LABELS: [&str; 2] = ["Pixel-perfect", "Fill window"];
-pub const FILTER_LABELS: [&str; 4] = ["Nearest", "Linear", "xBRZ 2x", "Scale2x"];
+pub const FILTER_LABELS: [&str; 4] = ["Crisp", "Linear", "xBRZ 2x", "Scale2x"];
 pub const ASPECT_LABELS: [&str; 2] = ["4:3 DOS", "Widescreen"];
 
 /// The original's "Sound Effects" rows (`DATA_004965`).
@@ -177,6 +177,8 @@ pub enum Action {
     Map(usize),
     Sound(usize),
     Modern(bool),
+    /// Port addition: the engine that shows the frame (`modern::Graphics`).
+    Graphics(crate::modern::Graphics),
     /// Port addition: the Custom control scheme (bindings from the launcher).
     Custom,
     /// Port-only docking approach choices (indices into the tables above).
@@ -192,7 +194,6 @@ pub enum Action {
     /// CRT scanline effect toggle.
     Scanlines,
     /// Scanline intensity adjustment.
-    ScanlineIntensity,
     Save,
     Load,
     Delete,
@@ -585,6 +586,25 @@ impl Prefs {
                     true,
                     15,
                 ));
+                // Port addition: Classic shows the original's pixels; Modern hands the
+                // same frame to the separate modern engine. Presentation only.
+                for (index, graphics) in [
+                    crate::modern::Graphics::Classic,
+                    crate::modern::Graphics::Modern,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    rows.push(row(
+                        176,
+                        38 + 10 * index as i32,
+                        graphics.label(),
+                        Action::Graphics(graphics),
+                        Mark::Radio(self.display.graphics == graphics),
+                        true,
+                        15,
+                    ));
+                }
                 // Port addition: the presentation page. The original has no
                 // resolution option; this row and page are port extensions.
                 rows.push(row(
@@ -670,6 +690,10 @@ impl Prefs {
                         3 => Filter::Scale2x,
                         _ => Filter::Nearest,
                     };
+                    // Software mode offers Crisp alone; Hardware has the rest.
+                    if !filter.available(self.display.render) {
+                        continue;
+                    }
                     rows.push(row(
                         176,
                         66 + 10 * index as i32,
@@ -714,18 +738,6 @@ impl Prefs {
                     true,
                     15,
                 ));
-                // Show intensity slider when scanlines are enabled
-                if self.display.scanlines {
-                    rows.push(row(
-                        32,
-                        106,
-                        "Intensity",
-                        Action::ScanlineIntensity,
-                        Mark::Action,
-                        true,
-                        15,
-                    ));
-                }
                 rows.push(main_menu(32, 136));
             }
             _ => {}
@@ -830,6 +842,12 @@ impl Prefs {
                     text: "Controls:",
                     colour: 15,
                 });
+                texts.push(Text {
+                    x: 176,
+                    y: 28,
+                    text: "Graphics (Ctrl+G):",
+                    colour: 15,
+                });
             }
             DOCKING => {
                 texts.push(Text {
@@ -894,23 +912,6 @@ impl Prefs {
                     text: "Pixels:",
                     colour: 16,
                 });
-                // Show scanline intensity percentage if scanlines enabled
-                if self.display.scanlines {
-                    let intensity_pct = (self.display.scanline_intensity * 100.0) as i32;
-                    texts.push(Text {
-                        x: 132,
-                        y: 116,
-                        text: match intensity_pct {
-                            20 => "20%",
-                            30 => "30%",
-                            50 => "50%",
-                            70 => "70%",
-                            90 => "90%",
-                            _ => "?%",
-                        },
-                        colour: 16,
-                    });
-                }
                 texts.push(Text {
                     x: 32,
                     y: 148,
@@ -957,6 +958,10 @@ impl Prefs {
                 self.custom = false;
                 Activate::None
             }
+            Action::Graphics(graphics) => {
+                self.display.graphics = graphics;
+                Activate::None
+            }
             // Custom reads the Modern keys, with the bindings the launcher saved.
             Action::Custom => {
                 self.modern = true;
@@ -993,18 +998,6 @@ impl Prefs {
             }
             Action::Scanlines => {
                 self.display.scanlines = !self.display.scanlines;
-                Activate::None
-            }
-            Action::ScanlineIntensity => {
-                // Cycle through intensities: 0.2, 0.3, 0.5, 0.7, 0.9
-                self.display.scanline_intensity =
-                    match (self.display.scanline_intensity * 10.0) as i32 {
-                        2 => 0.3,
-                        3 => 0.5,
-                        5 => 0.7,
-                        7 => 0.9,
-                        _ => 0.2,
-                    };
                 Activate::None
             }
             Action::Close => {
@@ -1309,6 +1302,16 @@ mod tests {
         prefs.escape();
         prefs.page = DISPLAY;
         assert_eq!(prefs.display, DisplaySettings::default());
+        // Software mode lists Crisp alone; the other filters are Hardware's.
+        assert_eq!(
+            prefs
+                .rows()
+                .iter()
+                .filter(|row| row.x == 176 && row.y >= 66 && row.y <= 96)
+                .count(),
+            1
+        );
+        prefs.display.render = crate::display::RenderMode::Hardware;
         let rows = prefs.rows();
         assert!(!rows
             .iter()

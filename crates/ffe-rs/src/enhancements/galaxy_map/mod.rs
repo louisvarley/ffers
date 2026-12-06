@@ -5,7 +5,8 @@
 //!
 //! Docs: `docs/notes/galaxy-map.md` and `docs/notes/enhancements.md`.
 
-use crate::course;
+pub mod course;
+
 use crate::galaxy_map::{sector_code, Selected};
 use crate::navigation::{RouteCheck, RouteProblem};
 use ffe_core::sector::{self, Tables as SectorTables};
@@ -82,6 +83,9 @@ pub struct EnhancedMap {
     /// The last course plotted, so pointing at a far star plots it once rather than every
     /// frame, and the click after it reuses it.
     course: std::cell::RefCell<Option<CourseMemo>>,
+    /// The star the pointer has rested on and since when: the hover panel's text scrolls
+    /// on this clock, which restarts whenever the pointer moves to another star.
+    hover_since: Option<(u32, std::time::Instant)>,
 }
 
 /// A plotted course and what it was plotted for.
@@ -105,6 +109,7 @@ impl EnhancedMap {
             selected: None,
             route: Vec::new(),
             course: std::cell::RefCell::default(),
+            hover_since: None,
         }
     }
 
@@ -805,6 +810,8 @@ pub struct SceneContext<'a> {
     /// The tonnes a jump of a distance burns, whatever the hold carries (see
     /// [`PlanContext::fuel`]).
     pub leg_fuel: &'a dyn Fn(i32) -> Option<i32>,
+    /// A commodity's name by its market index (the hover's imports and exports).
+    pub commodity_name: &'a dyn Fn(usize) -> Option<String>,
     pub date: String,
     /// The mouse, in view coordinates, when it is over the screen.
     pub mouse: Option<(i32, i32)>,
@@ -926,7 +933,24 @@ pub fn scene(map: &mut EnhancedMap, ctx: &SceneContext<'_>) -> crate::screen::En
             (course_problem(problem, total, ctx.drive_fuel), THREAT_HIGH)
         }
     });
-    let hover = hovered_plot.map_or_else(Vec::new, |plot| hover_lines(&plot, map, &pairs, ctx));
+    // The hover text scrolls on the time the pointer has rested on this star.
+    let hover_seconds = match hovered_plot {
+        Some(plot) => match map.hover_since {
+            Some((code, since)) if code == plot.code => since.elapsed().as_secs_f64(),
+            _ => {
+                map.hover_since = Some((plot.code, std::time::Instant::now()));
+                0.0
+            }
+        },
+        None => {
+            map.hover_since = None;
+            0.0
+        }
+    };
+    let (hover, hover_footer) = hovered_plot.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |plot| hover_lines(&plot, map, &pairs, ctx),
+    );
     let legend: Vec<(u8, &'static str)> = vec![
         (FEDERATION, "Federation"),
         (EMPIRE, "Empire"),
@@ -949,12 +973,17 @@ pub fn scene(map: &mut EnhancedMap, ctx: &SceneContext<'_>) -> crate::screen::En
         date: ctx.date.clone(),
         route_summary,
         hover,
+        hover_footer,
+        hover_seconds,
         legend,
         hint: HINT.to_vec(),
         page: None,
         missions: Vec::new(),
     }
 }
+
+/// Lines of hover text, each with its colour.
+type HoverText = Vec<(String, u8)>;
 
 /// The red the map uses for what cannot be done (the unpopulated colour).
 const PROBLEM: u8 = UNPOPULATED;
@@ -963,14 +992,15 @@ const PROBLEM: u8 = UNPOPULATED;
 /// player's system, whether anyone lives there (green "Populated" or red "Unpopulated"),
 /// for a populated system the original map's own text (its government, economy,
 /// allegiance and population, the lines F843's people page writes) and how dangerous it
-/// is to arrive in, then F869's description of the system and, last, what the jump
-/// would need: the fuel, or why it cannot be made (in red).
+/// is to arrive in, then F869's description of the system. What the jump would need
+/// (the fuel in green, or why it cannot be made in red) comes back apart, as the panel's
+/// footer, which stays at the bottom while the rest scrolls.
 fn hover_lines(
     plot: &Plot,
     map: &EnhancedMap,
     route: &[(u32, [i32; 3])],
     ctx: &SceneContext<'_>,
-) -> Vec<(String, u8)> {
+) -> (HoverText, HoverText) {
     let name = (ctx.name_of)(plot.code).unwrap_or_default();
     let distance = sector::distance(map.home, plot.position);
     let mut lines = vec![(
@@ -1005,10 +1035,18 @@ fn hover_lines(
                 for line in people.split(['\r', '\n']) {
                     let line = line.trim();
                     if !line.is_empty() {
-                        lines.push((line.to_owned(), 15));
+                        // The original's heading is "Government Type:"; the map says
+                        // just "Government:".
+                        let line = line.replacen("Government Type:", "Government:", 1);
+                        lines.push((line, 15));
                     }
                 }
             }
+            let (low, high) = tech_levels(tables, plot.code);
+            lines.push((tech_text(low, high), 15));
+            let (imports, exports) = trade_goods(&market.stock, ctx.commodity_name);
+            lines.push((trade_text("Imports", &imports), 15));
+            lines.push((trade_text("Exports", &exports), 15));
             if let Some(threat) = system_threat(plot.code, tables) {
                 lines.push((format!("Danger: {}", threat.label()), threat.colour()));
             }
@@ -1021,8 +1059,130 @@ fn hover_lines(
             }
         }
     }
-    lines.extend(jump_line(plot, map, route, ctx));
-    lines
+    let footer = jump_line(plot, map, route, ctx).into_iter().collect();
+    (lines, footer)
+}
+
+/// The starport tech levels, lowest first, that a populated system's ports run at, on the
+/// 1 to 13 scale of the equipment thresholds (F383 offers an item once the port's tech byte
+/// reaches the item's own, and the 13 items' bytes are evenly spaced). The data holds one
+/// tech byte per system (F869's `+5`), so both ends agree today; the map shows a span the
+/// moment a system's ports differ.
+pub fn tech_levels(tables: &ffe_core::galaxy::Tables, code: u32) -> (u8, u8) {
+    let level = tech_tier(tables.tech_level(code));
+    (level, level)
+}
+
+/// The equipment thresholds' tech bytes (`+0x13` of the 13 distinct equipment records).
+const TECH_STEPS: [u16; 13] = [19, 39, 58, 78, 98, 117, 137, 156, 176, 196, 215, 235, 255];
+
+/// A tech byte as a level from 1 to 13: how many of the equipment steps it reaches (a port
+/// below the first still counts as level 1).
+pub fn tech_tier(byte: u16) -> u8 {
+    TECH_STEPS
+        .iter()
+        .filter(|step| byte >= **step)
+        .count()
+        .max(1) as u8
+}
+
+/// "Tech Level: 5" for one level, "Tech Levels: 2-3" for a span.
+pub fn tech_text(low: u8, high: u8) -> String {
+    if low == high {
+        format!("Tech Level: {low}")
+    } else {
+        format!("Tech Levels: {low}-{high}")
+    }
+}
+
+/// The goods a system's stock string marks as imported and exported, the major ones (supply
+/// class 5 or more) before the minor ones (3 or 4), as F843's economy page sorts them: a
+/// good whose flag bit 3 is set is cheap and plentiful there (an export), one without it is
+/// scarce and dear (an import). Illegal goods (bit 7) are the black market's, not listed.
+pub fn trade_goods(
+    stock: &[u8],
+    name_of: &dyn Fn(usize) -> Option<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut imports: [Vec<String>; 2] = Default::default();
+    let mut exports: [Vec<String>; 2] = Default::default();
+    for (index, flags) in stock.iter().take(ffe_core::market::GOODS).enumerate() {
+        if flags & 0x80 != 0 {
+            continue;
+        }
+        let class = flags & 7;
+        let rank = match class {
+            5.. => 0,
+            3 | 4 => 1,
+            _ => continue,
+        };
+        let Some(name) = name_of(index) else { continue };
+        let list = if flags & 8 != 0 {
+            &mut exports
+        } else {
+            &mut imports
+        };
+        list[rank].push(name);
+    }
+    let [major, minor] = imports;
+    let imports = major.into_iter().chain(minor).collect();
+    let [major, minor] = exports;
+    (imports, major.into_iter().chain(minor).collect())
+}
+
+/// "Imports: A, B" (or "Imports: none").
+pub fn trade_text(heading: &str, goods: &[String]) -> String {
+    if goods.is_empty() {
+        format!("{heading}: none")
+    } else {
+        format!("{heading}: {}", goods.join(", "))
+    }
+}
+
+/// The hover panel's layout for `body` wrapped text rows over `footer` rows pinned at the
+/// bottom in `available` pixels: how many body rows show at a time, how far the text has
+/// scrolled (in pixels) and the panel's height. A body that fits is not scrolled; a longer
+/// one pauses at the top, moves down a pixel every [`HOVER_PIXEL_SECONDS`], pauses at the
+/// end and starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelLayout {
+    pub shown: usize,
+    pub scroll: usize,
+    pub height: usize,
+}
+
+pub const HOVER_ROW: usize = 9;
+const HOVER_PAD: usize = 3;
+/// The blank space between the scrolling text and the footer.
+pub const HOVER_GAP: usize = 6;
+pub const HOVER_PAUSE_SECONDS: f64 = 2.0;
+/// Seconds for the text to move down one pixel.
+pub const HOVER_PIXEL_SECONDS: f64 = 0.2;
+
+pub fn hover_panel(body: usize, footer: usize, available: usize, seconds: f64) -> PanelLayout {
+    let footer_px = if footer == 0 {
+        0
+    } else {
+        HOVER_GAP + footer * HOVER_ROW
+    };
+    let room = available.saturating_sub(2 * HOVER_PAD + footer_px) / HOVER_ROW;
+    let shown = body.min(room.max(1));
+    let hidden = (body - shown) * HOVER_ROW;
+    let scroll = if hidden == 0 {
+        0
+    } else {
+        let cycle = 2.0 * HOVER_PAUSE_SECONDS + hidden as f64 * HOVER_PIXEL_SECONDS;
+        let at = seconds.max(0.0) % cycle - HOVER_PAUSE_SECONDS;
+        if at <= 0.0 {
+            0
+        } else {
+            ((at / HOVER_PIXEL_SECONDS) as usize).min(hidden)
+        }
+    };
+    PanelLayout {
+        shown,
+        scroll,
+        height: 2 * HOVER_PAD + shown * HOVER_ROW + footer_px,
+    }
 }
 
 /// The original's text as plain characters: its column-tab code (`0xfd` and the column
@@ -1072,7 +1232,7 @@ fn jump_line(
     if let Err(RouteProblem::Fuel { needed, .. }) = (ctx.check_route)(&trial) {
         return Some((format!("Insufficient Fuel ({needed}t required)"), PROBLEM));
     }
-    Some((fuel_line(&report), 15))
+    Some((fuel_line(&report), POPULATED))
 }
 
 /// The line for a star beyond one jump: the most efficient course to it and the fuel it
@@ -1112,7 +1272,7 @@ fn course_line(
     let course_fuel = fuel_from(map.route_end().1, &trial[route.len()..]);
     let jumps = stops.len();
     match (ctx.check_route)(&trial) {
-        Ok(_) => (format!("Course: {jumps} jumps, {course_fuel}t of fuel"), 15),
+        Ok(_) => (format!("{jumps} jumps, {course_fuel}t of fuel"), POPULATED),
         Err(RouteProblem::Fuel { .. }) => (
             format!(
                 "Out of range: need {}t, have {}t",
@@ -1302,6 +1462,56 @@ mod tests {
             plain_text(raw),
             "Government Type: Feudal\rEconomy Type: Small Mining"
         );
+    }
+
+    #[test]
+    fn tech_bytes_map_onto_thirteen_levels_and_spans_read_as_a_range() {
+        assert_eq!(tech_tier(0), 1);
+        assert_eq!(tech_tier(18), 1);
+        assert_eq!(tech_tier(19), 1);
+        assert_eq!(tech_tier(38), 1);
+        assert_eq!(tech_tier(39), 2);
+        assert_eq!(tech_tier(137), 7);
+        assert_eq!(tech_tier(255), 13);
+        assert_eq!(tech_text(5, 5), "Tech Level: 5");
+        assert_eq!(tech_text(2, 3), "Tech Levels: 2-3");
+    }
+
+    #[test]
+    fn imports_and_exports_come_from_the_stock_flags_major_goods_first() {
+        // Index: 0 minor import, 1 major import, 2 minor export, 3 major export,
+        // 4 weak (class 2: not traded), 5 an illegal export (not listed).
+        let stock = [3u8, 5, 3 | 8, 6 | 8, 2, 0x80 | 5 | 8];
+        let name = |index: usize| Some(format!("G{index}"));
+        let (imports, exports) = trade_goods(&stock, &name);
+        assert_eq!(imports, ["G1", "G0"]);
+        assert_eq!(exports, ["G3", "G2"]);
+        assert_eq!(trade_text("Imports", &imports), "Imports: G1, G0");
+        assert_eq!(trade_text("Exports", &[]), "Exports: none");
+    }
+
+    #[test]
+    fn the_hover_panel_scrolls_slowly_only_when_the_text_is_too_long() {
+        // 154 - 32 = 122 px: with a 2-row footer (6 gap + 18) and 6 padding, 10 rows fit.
+        let fits = hover_panel(8, 2, 122, 50.0);
+        assert_eq!((fits.shown, fits.scroll), (8, 0));
+        assert_eq!(fits.height, 6 + 8 * 9 + 6 + 2 * 9);
+        // Too long: the panel fills the space, the footer keeps its place, and the text
+        // waits two seconds, then moves a pixel every 0.2 s to the end, waits and starts over.
+        let long = |seconds| hover_panel(14, 2, 122, seconds);
+        assert_eq!(long(0.0).shown, 10);
+        assert_eq!(long(0.0).height, 6 + 10 * 9 + 6 + 2 * 9);
+        assert_eq!(long(1.9).scroll, 0);
+        assert_eq!(long(2.0 + HOVER_PIXEL_SECONDS - 0.01).scroll, 0);
+        assert_eq!(long(2.0 + HOVER_PIXEL_SECONDS + 0.01).scroll, 1);
+        assert_eq!(long(2.0 + 1.0 + 0.01).scroll, 5, "five pixels a second");
+        // Four hidden rows are 36 pixels: 7.2 s of scrolling.
+        let end = 2.0 + 36.0 * HOVER_PIXEL_SECONDS;
+        assert_eq!(long(end + 0.5).scroll, 36, "rests on the last rows");
+        let cycle = 2.0 * HOVER_PAUSE_SECONDS + 36.0 * HOVER_PIXEL_SECONDS;
+        assert_eq!(long(cycle + 0.5).scroll, 0, "and starts again");
+        // No footer: no gap.
+        assert_eq!(hover_panel(3, 0, 122, 0.0).height, 6 + 27);
     }
 
     #[test]

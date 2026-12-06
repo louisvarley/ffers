@@ -8,7 +8,8 @@ use crate::indexed::{palette_rgb6, BitmapFont, IndexedImage, LOGICAL_HEIGHT, LOG
 use crate::intro_text::IntroText;
 use crate::messages::MessageLog;
 use crate::model_lab::{LabView, ModelLab};
-use crate::model_viewer::{AnimationInputs, Frame, ModelViewer, Shape, THRUST_GLOBAL};
+use crate::model_viewer::{AnimationInputs, Frame, ModelViewer, Shape, Solid, THRUST_GLOBAL};
+use crate::modern3d::{HudShape, SurfaceLamps};
 use crate::prefs::{self, Mark, Prefs};
 use crate::scanner;
 use crate::station::{self, DockRow, DockView, Screen as StationScreen, Status};
@@ -19,6 +20,36 @@ use ffe_core::model_fill::{fill_polygon, fill_quad, fill_triangle};
 use ffe_core::model_lighting::pack;
 use ffe_core::model_line::{draw_curve, draw_line};
 use std::io::Cursor;
+
+// Each enhancement's drawing lives in its folder under `enhancements/`; the modules
+// are declared here so they can reach the screen's own fields.
+#[path = "enhancements/edge_indicator/view.rs"]
+mod edge_indicator_view;
+mod elite_ii;
+#[path = "enhancements/flight_markers/view.rs"]
+mod flight_markers_view;
+mod flyby;
+#[path = "enhancements/galaxy_map/modern.rs"]
+mod galaxy_map_modern;
+#[path = "enhancements/galaxy_map/view.rs"]
+mod galaxy_map_view;
+#[path = "enhancements/hyperspace/modern.rs"]
+mod hyperspace_modern;
+#[path = "enhancements/hyperspace/view.rs"]
+mod hyperspace_view;
+#[path = "enhancements/living_planets/traffic.rs"]
+mod living_planets_traffic;
+#[path = "enhancements/living_planets/view.rs"]
+mod living_planets_view;
+#[path = "enhancements/market_average/view.rs"]
+mod market_average_view;
+#[path = "enhancements/mission_tracker/view.rs"]
+mod mission_tracker_view;
+pub use elite_ii::EliteIi;
+pub use flyby::{Flyby, Showcase};
+mod modern_scene;
+#[path = "enhancements/targeting_computer/view.rs"]
+mod targeting_computer_view;
 
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
@@ -43,6 +74,65 @@ pub struct Disc {
     pub model: Option<(u32, u32)>,
     /// The object's rows in flight space.
     pub orientation: [[f64; 3]; 3],
+}
+
+/// The speed dust's closest spacing: ten flight units (97 m).
+const DUST_CELL: f64 = 10.0;
+/// How many times farther apart each layer of speed dust is than the one before.
+const DUST_SPREAD: f64 = 8.0;
+/// How many spacings the speed dust reaches each way from the ship.
+const DUST_REACH: u32 = 5;
+/// The share of the speed dust's places that hold a mote.
+const DUST_CHANCE: f64 = 0.8;
+
+/// A place of the speed dust, hashed (SplitMix64): the same place always holds the same mote.
+fn dust_hash(at: [i64; 3], layer: usize) -> u64 {
+    let mut z = (at[0] as u64)
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add((at[1] as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f))
+        .wrapping_add((at[2] as u64).wrapping_mul(0x1656_67b1_9e37_79f9))
+        .wrapping_add(layer as u64);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A star's glow when its colour is not known.
+const STAR_WHITE: [u8; 3] = [255, 244, 228];
+
+/// A star's colour from its drawn model: its most saturated colour (an orange or red star's
+/// rim), or for a white star its brightest; never a green-led one.
+fn star_hue(frame: &Frame) -> Option<[u8; 3]> {
+    let mut colours: Vec<[u8; 3]> = frame.solids.iter().flatten().map(|s| s.rgb).collect();
+    for shape in &frame.shapes {
+        match shape {
+            Shape::Fill(_, rgb)
+            | Shape::Flat(_, rgb)
+            | Shape::Polygon(_, rgb)
+            | Shape::Spans(_, rgb)
+            | Shape::Point(_, rgb) => colours.push(*rgb),
+            Shape::Gouraud(_, corners) => colours.extend(corners.iter().copied()),
+            _ => {}
+        }
+    }
+    let value = |c: &[u8; 3]| c.iter().map(|v| f32::from(*v)).fold(0.0, f32::max);
+    let saturation = |c: &[u8; 3]| {
+        let high = value(c);
+        let low = c.iter().map(|v| f32::from(*v)).fold(255.0, f32::min);
+        if high > 0.0 {
+            (high - low) / high
+        } else {
+            0.0
+        }
+    };
+    // No star is green: a green-led colour is never its own.
+    colours.retain(|[r, g, b]| g <= r || g <= b);
+    let vivid = colours
+        .iter()
+        .filter(|c| saturation(c) > 0.25 && value(c) > 64.0)
+        .max_by(|a, b| (saturation(a) * value(a)).total_cmp(&(saturation(b) * value(b))));
+    let rgb = vivid.or_else(|| colours.iter().max_by(|a, b| value(a).total_cmp(&value(b))))?;
+    Some(*rgb)
 }
 
 /// A station of the system in the flight view: its own model at its place in the
@@ -147,12 +237,12 @@ pub struct EnhancedGalaxy {
     /// The player's own system: its projected point and the line to it from
     /// the middle of the view.
     pub home: (i32, i32),
-    pub home_pointer: crate::enhanced_map::Pointer,
+    pub home_pointer: crate::enhancements::galaxy_map::Pointer,
     /// Sol's projected point (possibly off-view) and its distance from home.
     pub sol: (i32, i32, i32),
     pub sector: String,
     /// The grid under the stars (see `EnhancedMap::grid_lines`).
-    pub grid: Vec<crate::enhanced_map::GridLine>,
+    pub grid: Vec<crate::enhancements::galaxy_map::GridLine>,
     pub date: String,
     /// The route's total distance and fuel, when a route is set.
     pub route_summary: Option<(String, u8)>,
@@ -160,6 +250,11 @@ pub struct EnhancedGalaxy {
     /// the view: its name and distance, whether it is inhabited, the original map's
     /// facts about it, how dangerous it is, its description and what a jump there needs.
     pub hover: Vec<(String, u8)>,
+    /// What the jump there needs (the fuel in green, or why not in red): pinned to the
+    /// bottom of the hover panel, with a gap above it, while `hover` scrolls.
+    pub hover_footer: Vec<(String, u8)>,
+    /// Real seconds the pointer has rested on the star: the clock the hover text scrolls on.
+    pub hover_seconds: f64,
     /// What the dot colours mean: (colour, name).
     pub legend: Vec<(u8, &'static str)>,
     /// The controls along the top of the view, each kept whole on its line.
@@ -168,7 +263,7 @@ pub struct EnhancedGalaxy {
     /// place of the map, as the original map's pages are.
     pub page: Option<crate::map_pages::Page>,
     /// `enhancement-17`: the active contracts' destinations.
-    pub missions: Vec<crate::enhanced_map::MissionMark>,
+    pub missions: Vec<crate::enhancements::galaxy_map::MissionMark>,
 }
 
 /// One commodity line of the station's market screen.
@@ -191,12 +286,24 @@ pub struct MarketView {
     /// The first visible row (the original's `D9050`).
     pub scroll: usize,
     pub selected: usize,
+    /// `enhancement-19`: the row the pointer is over, if any (an index into `rows`).
+    pub hover: Option<usize>,
     pub cash: i32,
     pub used: i32,
     pub capacity: i32,
     /// F454's illegal-goods market: `station` holds the `0x98d7` company name
     /// instead of the starport name, and the title is that name alone.
     pub black_market: bool,
+}
+
+impl MarketView {
+    /// The commodity whose galactic average is shown: the row under the pointer, else the
+    /// selected one.
+    pub fn readout_row(&self) -> usize {
+        self.hover
+            .filter(|row| *row < self.rows.len())
+            .unwrap_or(self.selected)
+    }
 }
 
 /// Rows of the market list shown at once (the original's 10-pixel rows from
@@ -558,6 +665,9 @@ pub struct ShipViewFrame {
     pub spin: u32,
 }
 
+/// A port town's ground: its station's seed and model, and the kind of world.
+type PortKey = (u32, u32, u8);
+
 pub struct Screen {
     pub pixels: Vec<u32>,
     frame: Vec<u32>,
@@ -570,6 +680,7 @@ pub struct Screen {
     font: BitmapFont,
     palette: [u32; 128],
     indexed: Box<[u8; 64000]>,
+    stars: Vec<[f64; 3]>,
     /// The flight view's background: the original's space colour
     /// (`DATA_008815..817`, set by the Graphic Detail page), RGB.
     pub sky: u32,
@@ -585,22 +696,129 @@ pub struct Screen {
     /// frame's scene. The original clears the next upper view to it and leaves
     /// the stars out while it is set; `None` uses [`Screen::sky`].
     surface_sky: Option<u32>,
+    /// The glyphs drawn since the presenter last took them, for the modern
+    /// engine's replacement font ([`crate::modern::TextLayer`]).
+    text_layer: crate::modern::TextLayer,
     /// The original's "Background stars" option; off leaves the sky empty.
     pub stars_visible: bool,
     /// The original's "Lock external view to ship" option (camera offset axis).
     pub lock_external: bool,
-    /// The Others page's "Space dust, clouds etc": off leaves F1035's dust clouds out.
-    pub dust_visible: bool,
+    /// Modern graphics with a GPU: the flight view's model faces are set aside for the modern
+    /// engine (`crate::modern3d`) instead of being drawn into the frame. Set by the caller each
+    /// frame; Classic leaves it off and the frame is the original's.
+    pub capture: bool,
+    /// The Elite II intro's scene, drawn with the flight view's objects; the
+    /// console and every readout are then left off.
+    director: Option<elite_ii::Director>,
+    director_error: Option<String>,
     /// F1751's detail words (`DATA_008812/8813`) from the Graphics page's "Level of Shape
     /// Detail" radio (`prefs::shape_detail_words`); the default High reads `[1, 1]`.
     pub shape_detail: [i32; 2],
+    /// The faces set aside so far this frame, one batch per object.
+    batches: Vec<Vec<Solid>>,
+    city_geometry: Vec<(usize, Vec<ffe_render::MeshInstance>)>,
+    glass_shells: Vec<(usize, crate::modern3d::GlassShell)>,
+    footprints: Vec<crate::modern3d::Footprint>,
+    /// Settlement paving moved with the ground levelled for a port, by the
+    /// settlement's floors and how often that ground has changed.
+    levelled_floors: std::collections::HashMap<(usize, u64), living_planets_view::LevelledFloors>,
+    /// Generated ground of the port towns seen, by station seed, model and kind.
+    port_floors:
+        std::collections::HashMap<PortKey, std::sync::Arc<Vec<crate::modern_floor::Chunk>>>,
+    /// The lamps of the queued settlement faces, by batch.
+    lamps: Vec<(usize, Vec<Option<SurfaceLamps>>)>,
+    /// How much lamp light the settlements in view give the night air (0..1).
+    settlement_glow: f32,
+    /// Each batch's object model and view-space placement, for FFED3D's replacement models.
+    batch_models: Vec<Option<crate::modern3d::Replacement>>,
+    facility_parts: std::collections::HashMap<usize, crate::modern3d::FacilityParts>,
+    /// The planets' atmospheres so far this frame, by the batch they go over.
+    atmospheres: Vec<(usize, crate::model_viewer::Shell)>,
+    /// The light each object's batch was drawn in, by batch.
+    lights: Vec<(usize, [i32; 3])>,
+    /// How much of the star each object's batch sees past the planets (1 all), by batch.
+    eclipses: Vec<(usize, f32)>,
+    /// The batches of the bodies (star, planets, moons) this frame.
+    body_batches: Vec<usize>,
+    /// The system's bodies this frame for the eclipses: camera-space centre and radius in
+    /// flight units, and whether it is the star.
+    casters: Vec<([f64; 3], f64, bool)>,
+    /// The objects' view units per flight unit (`model_scale`), this frame.
+    object_scale: f64,
+    local_atmosphere: Option<(usize, f32)>,
+    terrain_scales: Vec<(usize, f32)>,
+    ground_bases: Vec<(usize, crate::modern3d::GroundBasis)>,
+    terrain_streamer: Option<crate::modern_terrain::TerrainStreamer>,
+    terrain_meshes: Vec<(usize, Vec<ffe_render::MeshInstance>)>,
+    terrain_rivers: Vec<(usize, Vec<crate::modern_terrain::ViewRiver>)>,
+    pub terrain_view_width: usize,
+    terrain_approach: Option<(u32, u32, [f64; 3])>,
+    clouds: Vec<(usize, ffe_render::Clouds)>,
+    pub weather_seconds: f64,
+    pub water_view: Option<crate::modern_water::WaterView>,
+    pub weather_thunder: Option<(u32, u8)>,
+    pub weather_override: crate::modern3d::WeatherOverride,
+    /// An intro is being drawn: a planet whose ground tiles are not ready is drawn
+    /// as Modern's globe, never as the original's model.
+    pub(super) showcase: bool,
+    /// Drawing the bodies themselves (they cast the eclipses, and are not shaded by them).
+    in_discs: bool,
+    /// The star in view this frame, for the modern engine's glare and flare.
+    star: Option<crate::modern3d::Star>,
+    stellar_batches: Vec<(Option<usize>, crate::modern3d::Star)>,
+    orbital_bodies: Vec<(usize, crate::modern_terrain::OrbitalBody)>,
+    /// Each star's colour for its glow, glare and flare, by its model and seed: worked out once
+    /// from a fixed close render of its model (`star_colour`), so it is the same from any angle
+    /// or distance, and when the model is too far away to be drawn.
+    star_colours: std::collections::HashMap<(u32, u32), [u8; 3]>,
+    /// The Others page's "Space dust, clouds etc": with the modern engine, the speed dust
+    /// ([`Self::speed_dust`]) in place of the original's dust clouds.
+    pub dust_visible: bool,
+    /// For tests: the real seconds the next frame's speed dust takes instead of the clock's.
+    pub dust_step: Option<f64>,
+    /// How far the ship has gone in its own frame, for the speed dust (flight units), and when
+    /// the dust was last drawn.
+    dust_travel: [f64; 3],
+    dust_clock: Option<std::time::Instant>,
+    /// The speed dust this frame.
+    dust: Vec<crate::modern3d::DustStreak>,
+    /// The next object drawn gives off light (a beam, an explosion, a hit's sparks).
+    emissive: bool,
+    /// The batches that give off light, this frame.
+    glowing: Vec<usize>,
+    /// The next object drawn is on fire (an explosion).
+    on_fire: bool,
+    /// The batches on fire, this frame.
+    burning: Vec<usize>,
+    /// The generated sky for the modern engine, this frame.
+    sky_view: Option<crate::modern3d::SkyView>,
+    /// Their textures' bitmaps so far this frame, each once.
+    bitmaps: Vec<crate::modern3d::WorldBitmap>,
+    /// The bitmaps read so far, so they are not read again every frame.
+    bitmap_memory: Vec<crate::modern3d::WorldBitmap>,
+    /// Shapes an object draws after its first set-aside face (lights, glows, labels): in the
+    /// original's painter order they lie over its faces, so they are drawn after the world
+    /// phase, over the 3-D view.
+    deferred: Vec<Shape>,
     /// Classic: the flight view's objects' shapes with their F1777 depth keys, in allocation
     /// order, while the original's one queue is being filled (see [`Self::flush_object_queue`]).
     object_queue: Option<Vec<(u32, Shape)>>,
+    /// The last flight view's set-aside faces and world-phase frame (`capture` only).
+    world: Option<crate::modern3d::World>,
     /// The system's bodies as discs (set by the caller each frame).
     pub discs: Vec<Disc>,
     /// The system's stations (set by the caller each frame, in system flight).
     pub stations: Vec<SystemStation>,
+    /// `enhancement-25`: the settlements near the player on a populated planet
+    /// (set by the caller each frame; empty when the enhancement is off).
+    pub scenery: Vec<crate::navigation::Patch>,
+    pub city_models: Option<std::sync::Arc<crate::modern_city::CityModels>>,
+    /// Modern only: grow a surface starport into a town on this kind of world,
+    /// built to this level of technology (set by the caller).
+    pub port_town: Option<(ffe_core::settlement::Climate, ffe_core::planet::Tier)>,
+    /// The seed of the Sol port where Modern stands the Eiffel Tower (Paris), when
+    /// in Sol (set by the caller). Classic draws the original layouts.
+    pub eiffel_port: Option<u32>,
     port_pads: Option<ffe_core::pads::Pads>,
     /// The system's NPC ships (set by the caller each frame).
     pub ships: Vec<SystemShip>,
@@ -665,6 +883,8 @@ pub struct Screen {
     /// The enhanced (flat) galaxy map, drawn instead of [`Self::galaxy`] when
     /// the enhancement is on.
     pub enhanced_galaxy: Option<EnhancedGalaxy>,
+    /// Hardware geometry for this frame's galaxy map (Modern graphics).
+    pub map_vectors: Option<crate::galaxy_map::MapVectors>,
     /// The original's 3D system map, drawn in place of the galaxy map.
     pub system_map: Option<SystemMapScene>,
     /// The galaxy map's console selection (`F834`/`F840`), applied on top of
@@ -679,6 +899,8 @@ pub struct Screen {
     /// `enhancement-13`: draw the first-person laser as a fixed bottom-to-reticle
     /// sight line instead of the beam from the gun mount.
     pub fixed_laser: bool,
+    /// `fixed_laser`'s line, held until the modern engine's world phase ends.
+    sight_line: Option<u32>,
     /// `enhancement-16`: F1112's velocity marker in every first-person view, and a
     /// retrograde marker opposite it.
     pub velocity_markers: bool,
@@ -707,7 +929,7 @@ pub struct Screen {
     pub target_speed: Option<String>,
     /// `enhancement-10`: the NPC targeting list's rows. Empty unless the
     /// enhancement is on and the list is open.
-    pub combat_labels: Vec<crate::combat_computer::CombatLabel>,
+    pub combat_labels: Vec<crate::enhancements::targeting_computer::CombatLabel>,
     /// `enhancement-10`: draw the port-only NPC targeting button this frame.
     pub npc_button: bool,
     /// `enhancement-10`: draw the NPC targeting list this frame.
@@ -715,10 +937,10 @@ pub struct Screen {
     /// `enhancement-10`: the ship selected in the list, for the row highlight.
     pub npc_list_selected: Option<u32>,
     /// `enhancement-10`: the embedded button artwork, decoded once.
-    npc_icon: Option<crate::combat_computer::NpcIcon>,
-    npc_icon_pressed: Option<crate::combat_computer::NpcIcon>,
+    npc_icon: Option<crate::enhancements::targeting_computer::NpcIcon>,
+    npc_icon_pressed: Option<crate::enhancements::targeting_computer::NpcIcon>,
     /// `enhancement-11`: the off-view target arrow, when the toggle is on.
-    pub edge_indicator: Option<targeter::EdgeIndicator>,
+    pub edge_indicator: Option<crate::enhancements::edge_indicator::EdgeIndicator>,
     /// `enhancement-7`: draw F312's full medal list (all set bits, in two
     /// columns) instead of the port's first three.
     pub mission_fixes: bool,
@@ -755,6 +977,8 @@ pub struct Screen {
     /// The console's mutable `DATA_005100` state, derived from the view and ship
     /// each frame and drawn in table order.
     pub console: Console,
+    modern_dashboard: Option<crate::modern_panel::Dashboard>,
+    pub modern_console: bool,
     /// F270's three bar bitmaps (primary 275, 274, 273), when cached.
     gauges: [Option<IndexedImage>; 3],
     /// The original console view icons (secondary bitmaps 63..81), when cached.
@@ -786,14 +1010,22 @@ pub struct Screen {
     pub hyperspace_streaks: Option<(f64, f64)>,
     /// `enhancement-15`: real seconds since a streaking jump arrived and the jump's whole
     /// length, while the new view streaks into place
-    /// ([`crate::hyperspace_streaks::ARRIVAL_SECONDS`]); the caller sets it each frame.
+    /// ([`crate::enhancements::hyperspace::streaks::ARRIVAL_SECONDS`]); the caller sets it each frame.
     pub hyperspace_arrival: Option<(f64, f64)>,
     /// `enhancement-15`: real seconds left while the drive charges after H; the caller sets
     /// it each frame.
     pub hyperspace_charge: Option<f64>,
+    /// `enhancement-15`: the ship is still turning to the jump's heading; the caller sets it
+    /// each frame.
+    pub hyperspace_aligning: bool,
+    /// The star the drive is charging for, named in the "ALIGNING TO ..." label.
+    pub hyperspace_target: Option<String>,
     /// The last flight view drawn (its scene, before the HUD): the streaking jump starts
     /// from it.
     last_view: Option<Vec<u32>>,
+    /// The modern engine's: the flight scene a transit left from, and whether one is on.
+    departure_scene: Option<Box<crate::modern3d::World>>,
+    in_modern_jump: bool,
     jitter: Jitter,
 }
 
@@ -888,8 +1120,8 @@ impl Screen {
         screen.intro_bitmap = indexed_bitmap(cache, "base:bitmap/primary/066");
         screen.intro_text = IntroText::new(cache).ok();
         // enhancement-10: the port-only NPC targeting icon, compiled in.
-        screen.npc_icon = crate::combat_computer::npc_icon().ok();
-        screen.npc_icon_pressed = crate::combat_computer::npc_icon_pressed().ok();
+        screen.npc_icon = crate::enhancements::targeting_computer::npc_icon().ok();
+        screen.npc_icon_pressed = crate::enhancements::targeting_computer::npc_icon_pressed().ok();
         // Console bitmap ids 96 and up are the secondary table; the table has 251
         // entries, so the equipment page's 0x3a (268) and the lamps (up to 287)
         // are loaded too.
@@ -1159,6 +1391,14 @@ impl Screen {
     ) -> Result<Self, String> {
         let font = BitmapFont::new(font)?;
         let cabin = decode_cabin(cabin_png)?;
+        let mut seed = 7u32;
+        let mut number = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0
+        };
+        let stars = (0..800)
+            .map(|_| [number() * 10000.0, number() * 10000.0, number() * 10000.0])
+            .collect();
         Ok(Self {
             pixels: vec![0; WIDTH * HEIGHT],
             frame: vec![0; LOGICAL_WIDTH * LOGICAL_HEIGHT],
@@ -1168,19 +1408,76 @@ impl Screen {
             font,
             palette,
             indexed: Box::new([0; 64000]),
+            stars,
             // `FUNC_000219_SysMenuInit`'s default: "Light Blue" (4), drawn as
             // the captured quantised palette entry (`#0c0c4c`).
             sky: prefs::space_colour_rgb(4),
             surface_detail: 1,
             palette_build_per_object: false,
             surface_sky: None,
+            text_layer: Default::default(),
             stars_visible: true,
             lock_external: true,
-            dust_visible: true,
+            capture: false,
             shape_detail: [1, 1],
+            batches: Vec::new(),
+            city_geometry: Vec::new(),
+            lamps: Vec::new(),
+            settlement_glow: 0.0,
+            director: None,
+            director_error: None,
+            batch_models: Vec::new(),
+            facility_parts: Default::default(),
+            atmospheres: Vec::new(),
+            lights: Vec::new(),
+            eclipses: Vec::new(),
+            body_batches: Vec::new(),
+            casters: Vec::new(),
+            object_scale: 1.0,
+            local_atmosphere: None,
+            terrain_scales: Vec::new(),
+            ground_bases: Vec::new(),
+            terrain_streamer: None,
+            terrain_meshes: Vec::new(),
+            terrain_rivers: Vec::new(),
+            terrain_view_width: 640,
+            terrain_approach: None,
+            clouds: Vec::new(),
+            weather_seconds: 0.0,
+            water_view: None,
+            weather_thunder: None,
+            weather_override: Default::default(),
+            showcase: false,
+            in_discs: false,
+            star: None,
+            stellar_batches: Vec::new(),
+            orbital_bodies: Vec::new(),
+            star_colours: std::collections::HashMap::new(),
+            dust_visible: true,
+            dust_step: None,
+            dust_travel: [0.0; 3],
+            dust_clock: None,
+            dust: Vec::new(),
+            emissive: false,
+            glowing: Vec::new(),
+            on_fire: false,
+            burning: Vec::new(),
+            sky_view: None,
+            bitmaps: Vec::new(),
+            bitmap_memory: Vec::new(),
+            deferred: Vec::new(),
             object_queue: None,
+            world: None,
             discs: Vec::new(),
             stations: Vec::new(),
+            scenery: Vec::new(),
+            city_models: None,
+            port_town: None,
+            eiffel_port: None,
+            glass_shells: Vec::new(),
+            footprints: Vec::new(),
+            levelled_floors: Default::default(),
+            port_floors: Default::default(),
             port_pads: None,
             ships: Vec::new(),
             effects: Vec::new(),
@@ -1206,12 +1503,14 @@ impl Screen {
             combat_readouts: Vec::new(),
             galaxy: None,
             enhanced_galaxy: None,
+            map_vectors: None,
             system_map: None,
             map_console: crate::console::MapConsole::default(),
             has_lock: false,
             lasers: [0; 4],
             beam: None,
             fixed_laser: false,
+            sight_line: None,
             velocity_markers: false,
             mission_tracker: None,
             comms: None,
@@ -1245,6 +1544,8 @@ impl Screen {
             equipment_status: None,
             clock: String::new(),
             console: Console::new(),
+            modern_dashboard: None,
+            modern_console: false,
             gauges: [None, None, None],
             system: String::new(),
             station: String::new(),
@@ -1262,7 +1563,11 @@ impl Screen {
             hyperspace_streaks: None,
             hyperspace_arrival: None,
             hyperspace_charge: None,
+            hyperspace_aligning: false,
+            hyperspace_target: None,
             last_view: None,
+            departure_scene: None,
+            in_modern_jump: false,
             jitter: Jitter::default(),
         })
     }
@@ -1290,6 +1595,42 @@ impl Screen {
         }
     }
 
+    /// The player's firing beam in the flight view: F1776's model, or
+    /// `enhancement-13`'s fixed sight line.
+    fn draw_flight_beam(
+        &mut self,
+        state: &Flight,
+        view: ViewMode,
+        scene: Option<&ModelViewer>,
+        camera: &Camera,
+    ) {
+        let camera = *camera;
+        if let Some(beam) = self.beam {
+            if beam_visible(view) {
+                if self.fixed_laser && first_person_view(view) {
+                    // enhancement-13: a fixed sight line from the foot of the
+                    // view to the reticle, the Saker's look, instead of the beam
+                    // from the gun mount.
+                    // The line takes the colour of the laser fitted: the beam model's ray
+                    // is red, orange, white, yellow, blue or green by laser type.
+                    let colour = scene
+                        .and_then(|scene| self.render_beam(scene, state, &beam, &camera))
+                        .and_then(|frame| ray_colour(&frame.shapes));
+                    let value = colour.unwrap_or(self.palette[0x5f]);
+                    if self.capture {
+                        // Modern: it lies over the 3-D view, so it waits for the
+                        // world phase to end.
+                        self.sight_line = Some(value);
+                    } else {
+                        self.draw_sight_line(value);
+                    }
+                } else if let Some(scene) = scene {
+                    self.draw_beam(scene, state, &beam, &camera);
+                }
+            }
+        }
+    }
+
     /// F1776's visible beam: model 0x9c (156) at the gun, oriented along the
     /// mount's axes.
     fn draw_beam(
@@ -1300,7 +1641,9 @@ impl Screen {
         camera: &Camera,
     ) {
         if let Some(frame) = self.render_beam(scene, state, beam, camera) {
+            self.emissive = true;
             self.draw_frame(scene, &frame);
+            self.emissive = false;
         }
     }
 
@@ -1371,16 +1714,51 @@ impl Screen {
             return;
         }
         if let Some(Some(icon)) = self.icons.get(crate::combat::GUNSIGHT_BITMAP as usize) {
+            let before = self.crisp_start();
             icon.blit_colours(&mut self.frame, &self.palette, 129, 48);
             // The bitmap's colour 15 is its line; 9 and 12 only soften its edges.
+            let rgb = self.rgb(15);
+            self.crisp_end(before, || vec![HudShape::gunsight([129.0, 48.0], rgb)]);
         }
         self.draw_targeter_cursor(view);
         // F1111: the combat target (`DATA_007247`) draws F1114's circle at
         // (0x9f,0x4f) with F1612's radius word 0xc (halved to 6) in colour
         // 0x10, while F1113's blink is on (`ffe.asm:81967-81991`).
         if self.missile_lock && self.missile_blink {
+            let before = self.crisp_start();
             self.circle(0x9f, 0x4f, 0x0c, targeter::COMBAT_COLOUR);
+            let rgb = self.rgb(targeter::COMBAT_COLOUR);
+            self.crisp_end(before, || vec![HudShape::circle((0x9f, 0x4f), 6.0, rgb)]);
         }
+    }
+
+    /// A palette colour as red, green and blue.
+    fn rgb(&self, index: u8) -> [u8; 3] {
+        let value = self.palette[usize::from(index)];
+        [(value >> 16) as u8, (value >> 8) as u8, value as u8]
+    }
+
+    /// With the modern engine, the frame before a HUD shape that [`Self::crisp_end`] draws crisp.
+    fn crisp_start(&self) -> Option<Vec<u32>> {
+        (self.capture && self.world.is_some()).then(|| self.frame.clone())
+    }
+
+    /// With the modern engine, the HUD shape just drawn is drawn crisp over the 3-D view instead:
+    /// the pixels it put down let the 3-D view through (the world's `crisp`), and the
+    /// modern engine draws `shapes` over them at the output's resolution.
+    fn crisp_end(&mut self, before: Option<Vec<u32>>, shapes: impl FnOnce() -> Vec<HudShape>) {
+        let (Some(before), Some(world)) = (before, self.world.as_mut()) else {
+            return;
+        };
+        if world.crisp.is_empty() {
+            world.crisp = vec![None; self.frame.len()];
+        }
+        for ((now, was), crisp) in self.frame.iter().zip(&before).zip(&mut world.crisp) {
+            if now != was {
+                *crisp = Some(*now);
+            }
+        }
+        world.hud.extend(shapes());
     }
 
     /// F1111's auto-targetter cursor, drawn after the gunsight: `DATA_007246`'s
@@ -1393,6 +1771,7 @@ impl Screen {
         let Some(cursor) = self.targeter else {
             return;
         };
+        let before = self.crisp_start();
         match cursor {
             targeter::Cursor::Navigation => {
                 let value = self.palette[usize::from(targeter::NAVIGATION_COLOUR)];
@@ -1400,6 +1779,8 @@ impl Screen {
                 for (from, to) in targeter::box_edges(x, y, half) {
                     self.line_value(from, to, value);
                 }
+                let rgb = self.rgb(targeter::NAVIGATION_COLOUR);
+                self.crisp_end(before, || vec![HudShape::square((x, y), half, rgb)]);
             }
             targeter::Cursor::Combat => {
                 let value = self.palette[usize::from(targeter::COMBAT_COLOUR)];
@@ -1409,6 +1790,10 @@ impl Screen {
                         self.frame[py as usize * 320 + px as usize] = value;
                     }
                 }
+                let rgb = self.rgb(targeter::COMBAT_COLOUR);
+                self.crisp_end(before, || {
+                    vec![HudShape::circle((x, y), radius as f32, rgb)]
+                });
             }
         }
     }
@@ -1514,86 +1899,14 @@ impl Screen {
             .icons
             .get(crate::combat::VELOCITY_MARKER_BITMAP as usize)
         {
+            let before = self.crisp_start();
             icon.blit_colours(&mut self.frame, &self.palette, x - 19, y - 18);
-        }
-    }
-
-    /// `enhancement-17`: the tracker's lines centred between the shields/hull text
-    /// (left) and the target's readouts (from x 235), green or red when overdue; a
-    /// line too wide for the gap loses its end.
-    fn draw_mission_tracker(&mut self, lines: &[String; 2], overdue: bool) {
-        const LEFT: i32 = 74;
-        const RIGHT: i32 = 232;
-        let colour = if overdue { 16 } else { 17 };
-        for (row, line) in lines.iter().enumerate() {
-            let mut text = line.clone();
-            while text.len() > 1
-                && self
-                    .font
-                    .width(&text)
-                    .is_ok_and(|width| width as i32 > RIGHT - LEFT)
-            {
-                text.pop();
-                while text.ends_with(' ') || text.ends_with(',') {
-                    text.pop();
-                }
-            }
-            let width = self.font.width(&text).unwrap_or(0) as i32;
-            let x = (LEFT + RIGHT - width) / 2;
-            self.shadow_text(x, 1 + 10 * row as i32, &text, colour);
-        }
-    }
-
-    /// `enhancement-16`: the retrograde marker, the direction to point the nose to
-    /// brake: a ring with a cross in it, opposite F1112's marker. None when the ship
-    /// is still or the point is off the view.
-    fn draw_retrograde_marker(&mut self, state: &Flight, camera: &Camera) {
-        let back = state.velocity.map(|component| -component);
-        if back.iter().map(|v| v.abs()).sum::<f64>() < 1e-9 {
-            return;
-        }
-        let Some((x, y)) = crate::combat::velocity_marker(camera, back) else {
-            return;
-        };
-        let (radius, arm) = (RETROGRADE_RADIUS, RETROGRADE_ARM);
-        // A dark ring under the ink so it reads on a bright planet.
-        for (ink, grow) in [(0x10_10_10, 1), (RETROGRADE_INK, 0)] {
-            self.ring_value(x, y, radius, ink);
-            if grow > 0 {
-                self.ring_value(x, y, radius + grow, ink);
-                self.ring_value(x, y, radius - grow, ink);
-            }
-        }
-        self.line_value((x - arm, y - arm), (x + arm, y + arm), RETROGRADE_INK);
-        self.line_value((x - arm, y + arm), (x + arm, y - arm), RETROGRADE_INK);
-    }
-
-    /// A one-pixel circle of `radius` in the flight view, in an RGB value.
-    fn ring_value(&mut self, x: i32, y: i32, radius: i32, value: u32) {
-        let (mut dx, mut dy, mut error) = (radius, 0, 1 - radius);
-        while dx >= dy {
-            for (px, py) in [
-                (dx, dy),
-                (dy, dx),
-                (-dy, dx),
-                (-dx, dy),
-                (-dx, -dy),
-                (-dy, -dx),
-                (dy, -dx),
-                (dx, -dy),
-            ] {
-                let (px, py) = (x + px, y + py);
-                if (0..320).contains(&px) && (0..VIEW_HEIGHT as i32).contains(&py) {
-                    self.frame[py as usize * 320 + px as usize] = value;
-                }
-            }
-            dy += 1;
-            if error < 0 {
-                error += 2 * dy + 1;
-            } else {
-                dx -= 1;
-                error += 2 * (dy - dx) + 1;
-            }
+            // The bitmap's arcs are colour 15 and its spokes about 8; the rest soften edges.
+            let (ring, spoke) = (self.rgb(15), self.rgb(8));
+            let at = [(x - 19) as f32, (y - 18) as f32];
+            self.crisp_end(before, || {
+                HudShape::velocity_marker(at, ring, spoke).to_vec()
+            });
         }
     }
 
@@ -1841,10 +2154,251 @@ impl Screen {
         }
     }
 
+    fn stellar_view(
+        &mut self,
+        disc: Disc,
+        viewer: Option<&ModelViewer>,
+        ahead: [f64; 3],
+        distance: f64,
+    ) -> crate::modern3d::Star {
+        let rgb = disc.temperature.map_or_else(
+            || match (disc.model, viewer) {
+                (Some((model, seed)), Some(viewer)) => self.star_colour(viewer, model, seed),
+                _ => STAR_WHITE,
+            },
+            crate::modern3d::stellar_colour,
+        );
+        let bodies: Vec<_> = self
+            .casters
+            .iter()
+            .filter(|caster| !caster.2)
+            .map(|caster| (caster.0, caster.1))
+            .collect();
+        crate::modern3d::Star {
+            direction: ahead.map(|c| (c / distance) as f32),
+            radius: (256.0 * (disc.radius / distance).clamp(0.0, 0.99).asin().tan()) as f32,
+            rgb,
+            irradiance: crate::modern3d::stellar_irradiance(
+                disc.radius,
+                distance,
+                disc.temperature,
+            ),
+            radiance: crate::modern3d::stellar_radiance(disc.temperature),
+            seen: crate::modern3d::sunlight([0.0; 3], &bodies, (ahead, disc.radius)),
+        }
+    }
+
+    fn capture_world_atmospheres(
+        &mut self,
+        first_shell: usize,
+        disc: Disc,
+        camera: &Camera,
+        view_scale: f64,
+    ) {
+        let Some((model, seed)) = disc.model else {
+            return;
+        };
+        for (offset, (_, shell)) in self.atmospheres[first_shell..].iter_mut().enumerate() {
+            if shell.radius <= 0 || shell.outer <= shell.radius {
+                continue;
+            }
+            let relative = (shell.outer - shell.radius) as f64 / shell.radius as f64;
+            let eye = shell
+                .centre
+                .iter()
+                .map(|c| (*c as f64).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            // The rendered sphere follows the terrain model's scale.
+            // A valley or landing pad can lie below that reference sphere.
+            // In that case let the eye see the sky above its local horizon.
+            if eye < shell.radius as f64 && eye > shell.radius as f64 * 0.9 {
+                shell.radius = (eye as i64 - 4).max(1);
+            }
+            shell.outer =
+                shell.radius + (shell.radius as f64 * (relative * 0.15).clamp(0.001, 0.09)) as i64;
+            if let Some(mut clouds) = crate::modern3d::weather(
+                model,
+                disc.system_type,
+                seed,
+                disc.temperature,
+                relative as f32,
+                self.weather_seconds,
+                disc.orientation
+                    .map(|axis| camera.direction(axis).map(|v| v as f32)),
+            ) {
+                self.weather_override.apply(&mut clouds, model);
+                self.clouds.push((first_shell + offset, clouds));
+            }
+            if eye < shell.outer as f64 {
+                let scale = self.object_scale / view_scale;
+                if scale.is_finite() && scale > 0.0 {
+                    self.local_atmosphere = Some((first_shell + offset, scale as f32));
+                }
+            }
+        }
+    }
+
+    fn capture_ground_basis(
+        &mut self,
+        first_batch: usize,
+        disc: Disc,
+        camera: &Camera,
+        scale: f64,
+    ) {
+        let object_units = (self.object_scale / scale) as f32;
+        if !object_units.is_finite() || object_units <= 0.0 {
+            return;
+        }
+        self.terrain_scales
+            .extend((first_batch..self.batches.len()).map(|index| (index, object_units)));
+        let (Some(inverse), Some(body_axes)) = (
+            crate::model_viewer::invert(camera.axes),
+            Self::body_local_rows(disc.orientation),
+        ) else {
+            return;
+        };
+        // The fixed-point flight camera's rows can drift from orthogonal.
+        let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let columns = std::array::from_fn::<_, 3, _>(|k| inverse.map(|row| row[k]));
+        let from_centre = std::array::from_fn(|k| (camera.position[k] - disc.centre[k]) * scale);
+        let basis = crate::modern3d::GroundBasis {
+            rows: body_axes.map(|axis| columns.map(|column| dot(axis, column))),
+            eye: body_axes.map(|axis| dot(axis, from_centre)),
+        };
+        self.ground_bases
+            .extend((first_batch..self.batches.len()).map(|index| (index, basis)));
+    }
+
+    fn body_local_rows(orientation: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+        // The source's Q31 rows are not exactly orthogonal. The transpose
+        // alone shifts body-fixed texture coordinates as the planet turns.
+        let inverse = crate::model_viewer::invert(orientation)?;
+        Some(std::array::from_fn(|k| inverse.map(|row| row[k])))
+    }
+
+    fn terrain_pose(
+        disc: Disc,
+        camera: &Camera,
+        scale: f64,
+    ) -> Option<crate::modern_terrain::TerrainPose> {
+        let (model, seed) = disc.model?;
+        let local = Self::body_local_rows(disc.orientation)?;
+        let metres = crate::original_flight::UNITS_PER_FLIGHT_UNIT / 1000.0;
+        let relative: [f64; 3] =
+            std::array::from_fn(|k| (camera.position[k] - disc.centre[k]) * metres);
+        let eye = local.map(|axis| axis.into_iter().zip(relative).map(|(a, b)| a * b).sum());
+        Some(crate::modern_terrain::TerrainPose {
+            model,
+            seed,
+            eye,
+            rows: disc.orientation.map(|axis| camera.direction(axis)),
+            units_per_metre: scale / metres,
+        })
+    }
+
+    fn disc_colour(&self, disc: Disc) -> [u8; 3] {
+        if let Some((model, _)) = disc.model {
+            let kind = crate::modern_world::Kind::from_model(model);
+            if kind == crate::modern_world::Kind::Ice {
+                return [184, 199, 209];
+            }
+            if kind.temperate() && disc.system_type.is_none_or(|kind| matches!(kind, 9..=11)) {
+                return [92, 120, 77];
+            }
+        }
+        let value = self.palette[usize::from(disc.colours.0)];
+        [(value >> 16) as u8, (value >> 8) as u8, value as u8]
+    }
+
+    fn draw_modern_planet_disc(
+        &mut self,
+        disc: Disc,
+        ahead: [f64; 3],
+        camera: &Camera,
+        light: [f64; 3],
+    ) {
+        let [x, y, z] = ahead;
+        let radius = disc.radius;
+        let edge = z + radius;
+        if radius * 256.0 < z * 0.125
+            || x.abs() - radius > edge * (160.0 / 256.0)
+            || y.abs() - radius > edge * (79.0 / 256.0)
+        {
+            return;
+        }
+        // Depth testing is within a painter batch. Normalise this body's
+        // units together so remote systems do not lose precision in the mesh.
+        let scale = 16_777_216.0 / edge;
+        let centre = ahead.map(|v| v * scale);
+        let rows = disc.orientation.map(|axis| camera.direction(axis));
+        let light = camera.direction(light);
+        let colour = self.disc_colour(disc);
+        let index = self.batches.len();
+        self.batches.push(Vec::new());
+        self.orbital_bodies.push((
+            index,
+            crate::modern_terrain::OrbitalBody {
+                centre,
+                radius: radius * scale,
+                rows,
+                light: light.map(|v| -v as f32),
+                colour,
+                seed: disc.model.map_or(0, |(_, seed)| seed),
+                ring_axes: None,
+            },
+        ));
+        self.body_batches.push(index);
+        self.lights
+            .push((index, light.map(|v| (v * 32768.0) as i32)));
+        self.batch_models.resize(self.batches.len(), None);
+        self.batch_models[index] = disc.model.map(|(model, _)| crate::modern3d::Replacement {
+            model,
+            animation_word: 0,
+            facility: false,
+            rows: rows.map(|row| row.map(|v| v as f32)),
+            origin: centre.map(|v| v as f32),
+        });
+    }
+
+    fn draw_indexed_body_layers(
+        &mut self,
+        viewer: &ModelViewer,
+        frame: &Frame,
+        model: u32,
+        axes: [[f64; 3]; 3],
+        centre: [f64; 3],
+    ) {
+        let layers = Frame {
+            atmospheres: frame.atmospheres.clone(),
+            light: frame.light,
+            ..Frame::default()
+        };
+        let batch = self.batches.len();
+        self.draw_frame_model(viewer, &layers, model, axes, centre);
+        if self.batches.len() == batch {
+            self.batches.push(Vec::new());
+            self.body_batches.push(batch);
+            self.lights.extend(frame.light.map(|light| (batch, light)));
+            self.batch_models.resize(self.batches.len(), None);
+            self.batch_models[batch] = Some(crate::modern3d::Replacement {
+                model,
+                animation_word: 0,
+                facility: false,
+                rows: axes.map(|axis| axis.map(|v| v as f32)),
+                origin: centre.map(|v| v as f32),
+            });
+        }
+    }
+
     fn rect(&mut self, x: usize, y: usize, width: usize, height: usize, colour: u8) {
+        self.rect_value(x, y, width, height, self.palette[usize::from(colour)]);
+    }
+
+    fn rect_value(&mut self, x: usize, y: usize, width: usize, height: usize, value: u32) {
         for row in y..y.saturating_add(height).min(200) {
             for col in x..x.saturating_add(width).min(320) {
-                self.frame[row * 320 + col] = self.palette[usize::from(colour)];
+                self.frame[row * 320 + col] = value;
             }
         }
     }
@@ -2007,6 +2561,25 @@ impl Screen {
         top: i32,
         bottom: i32,
     ) {
+        self.text_value_rows(
+            x,
+            y,
+            message,
+            self.palette[usize::from(colour)],
+            top,
+            bottom,
+        );
+    }
+
+    fn text_value_rows(
+        &mut self,
+        x: usize,
+        y: i32,
+        message: &[u8],
+        value: u32,
+        top: i32,
+        bottom: i32,
+    ) {
         let mut cursor = x as i32;
         for &code in message {
             // F1587 stops calling DrawChar once the pen reaches x 0x13c.
@@ -2014,50 +2587,65 @@ impl Screen {
                 break;
             }
             if let Some(glyph) = self.font.glyph(code) {
-                let value = self.palette[usize::from(colour)];
+                if self.text_layer.glyphs.len() >= crate::modern::TextLayer::LIMIT {
+                    self.text_layer = Default::default();
+                }
+                let first = self.text_layer.pixels.len();
                 for (col, row) in glyph.pixels() {
                     let px = cursor + col as i32;
                     let py = y + row as i32;
                     if (0..320).contains(&px) && (top..bottom).contains(&py) && py < 200 {
-                        self.frame[py as usize * 320 + px as usize] = value;
+                        let at = py as usize * 320 + px as usize;
+                        self.text_layer
+                            .pixels
+                            .push((at as u32, self.frame[at], value));
+                        self.frame[at] = value;
                     }
+                }
+                let last = self.text_layer.pixels.len();
+                if last > first {
+                    self.text_layer.glyphs.push(crate::modern::TextGlyph {
+                        code,
+                        x: cursor,
+                        y,
+                        advance: glyph.advance as u8,
+                        colour: value,
+                        top,
+                        bottom: bottom.min(200),
+                        pixels: first..last,
+                    });
                 }
                 cursor += glyph.advance as i32;
             }
         }
     }
 
-    /// `enhancement-15`'s jump countdown: `label` over `seconds` as `XXX.XXX`, both in the
-    /// game's font in glowing red, centred low in the view below the gunsight.
-    fn draw_jump_countdown(&mut self, label: &str, seconds: f64) {
-        /// The label's top row; the digits' is a line below.
-        const TOP: i32 = 126;
-        const LINE: i32 = 10;
-        let text = crate::hyperspace_streaks::countdown_text(seconds);
-        let mut ink = Vec::new();
-        for (line, y) in [(label, TOP), (text.as_str(), TOP + LINE)] {
-            let mut cursor = 160 - self.text_width(line) as i32 / 2;
-            for code in line.bytes() {
-                if let Some(glyph) = self.font.glyph(code) {
-                    ink.extend(
-                        glyph
-                            .pixels()
-                            .map(|(col, row)| (cursor + col as i32, y + row as i32)),
-                    );
-                    cursor += glyph.advance as i32;
-                }
-            }
-        }
-        crate::hyperspace_streaks::glow_ink(
-            &mut self.frame[..320 * VIEW_HEIGHT],
-            320,
-            VIEW_HEIGHT,
-            &ink,
-        );
-    }
-
     fn text_bytes(&mut self, x: usize, y: usize, message: &[u8], colour: u8) {
         self.text_bytes_rows(x, y as i32, message, colour, 0, 200);
+    }
+
+    fn map_outline_text(&mut self, mut x: i32, y: i32, bytes: &[u8], colour: u8, bottom: i32) {
+        if !(0..bottom).contains(&y) || x < 0 {
+            return;
+        }
+        for &code in bytes {
+            if x >= 0x13c || self.text_layer.glyphs.len() >= crate::modern::TextLayer::LIMIT {
+                break;
+            }
+            if let Some(advance) = self.font.advance(code) {
+                self.text_layer.glyphs.push(crate::modern::TextGlyph {
+                    code,
+                    x,
+                    y,
+                    advance: advance as u8,
+                    colour: self.palette[usize::from(colour)],
+                    top: 0,
+                    bottom,
+                    pixels: 0..0,
+                });
+                x += advance as i32;
+            }
+        }
     }
 
     fn present(&mut self) {
@@ -2068,6 +2656,11 @@ impl Screen {
         }
     }
 
+    /// The glyphs drawn since the last call, for the modern engine's replacement font.
+    pub fn take_text(&mut self) -> crate::modern::TextLayer {
+        std::mem::take(&mut self.text_layer)
+    }
+
     pub fn logical_pixels(&self) -> &[u32] {
         &self.frame
     }
@@ -2075,6 +2668,8 @@ impl Screen {
     /// The 320x200 frame to draw over after [`Screen::draw`] (a CD video);
     /// [`Screen::recompose`] then refreshes the presented copy.
     pub fn logical_pixels_mut(&mut self) -> &mut [u32] {
+        // A video over the page: no 3-D view for the modern engine.
+        self.world = None;
         &mut self.frame
     }
 
@@ -2145,153 +2740,6 @@ impl Screen {
     fn draw_body_labels(&mut self, camera: &Camera) {
         for (name, x, y) in self.label_positions(camera) {
             self.text_screen(x as usize, y, &name, 15);
-        }
-    }
-
-    /// The Combat Targeting Computer's list, drawn as the navigation computer's
-    /// places list is (`draw_places`): marker bitmap 0x31 and a name fifteen
-    /// pixels to its right, nine rows in each of two columns, over the flight
-    /// view with no panel behind it. The name is in the ship's status colour
-    /// (red hostile, blue police, green otherwise); the ship the player picked
-    /// has a red square for its marker.
-    fn draw_npc_list(&mut self) {
-        use crate::combat_computer::{list_cell, row_label, LIST_ROWS};
-        let rows = self.combat_labels.clone();
-        if rows.is_empty() {
-            self.text(10, 5, "No ships in range.", 0x11);
-        }
-        for (index, label) in rows.iter().take(LIST_ROWS).enumerate() {
-            let Some((x, y)) = list_cell(index) else {
-                break;
-            };
-            if self.npc_list_selected == Some(label.ship) {
-                self.rect(x as usize, y as usize, 10, 10, targeter::COMBAT_COLOUR);
-            } else if let Some(marker) = &self.marker {
-                marker.blit_colours(&mut self.frame, &self.palette, x, y);
-            }
-            let text = row_label(label, index).to_ascii_uppercase();
-            self.text((x + 15) as usize, y as usize, &text, label.colour.palette());
-        }
-    }
-
-    /// `enhancement-10`: the port-only NPC targeting button, drawn from the
-    /// embedded PNG over the last rows of the flight view.
-    fn draw_npc_button(&mut self) {
-        // Pressed while the list is open.
-        let icon = if self.npc_list_open {
-            self.npc_icon_pressed
-                .clone()
-                .or_else(|| self.npc_icon.clone())
-        } else {
-            self.npc_icon.clone()
-        };
-        let Some(icon) = icon else {
-            return;
-        };
-        let (origin_x, origin_y, _, _) = crate::combat_computer::NPC_BUTTON;
-        for y in 0..icon.height {
-            for x in 0..icon.width {
-                let [red, green, blue, alpha] = icon.pixels[(y * icon.width + x) as usize];
-                if alpha == 0 {
-                    continue;
-                }
-                let (px, py) = (origin_x + x as i32, origin_y + y as i32);
-                if !(0..320).contains(&px) || !(0..200).contains(&py) {
-                    continue;
-                }
-                let index = py as usize * 320 + px as usize;
-                let dst = self.frame[index];
-                let blend = |source: u8, channel: u32| {
-                    (u32::from(source) * u32::from(alpha)
-                        + ((dst >> channel) & 0xff) * (255 - u32::from(alpha)))
-                        / 255
-                };
-                self.frame[index] = blend(red, 16) << 16 | blend(green, 8) << 8 | blend(blue, 0);
-            }
-        }
-    }
-
-    /// `enhancement-11`: the off-view target arrow, a solid arrow with a dark
-    /// outline, smoothed by sampling each pixel 4x4 times so its slanted edges
-    /// do not stair-step.
-    fn draw_edge_indicator(&mut self) {
-        let Some(indicator) = self.edge_indicator else {
-            return;
-        };
-        let fill = self.palette[usize::from(indicator.colour)];
-        let outline = self.palette[0];
-        let points = indicator.points;
-        // Whether (x, y) is inside the arrow (even-odd).
-        let inside = |x: f64, y: f64| {
-            let mut crossings = false;
-            for index in 0..points.len() {
-                let (a, b) = (points[index], points[(index + 1) % points.len()]);
-                if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
-                    crossings = !crossings;
-                }
-            }
-            crossings
-        };
-        // The distance from (x, y) to the arrow's outline.
-        let distance = |x: f64, y: f64| {
-            (0..points.len())
-                .map(|index| {
-                    let (a, b) = (points[index], points[(index + 1) % points.len()]);
-                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                    let along =
-                        (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-                    ((x - a.0 - dx * along).powi(2) + (y - a.1 - dy * along).powi(2)).sqrt()
-                })
-                .fold(f64::MAX, f64::min)
-        };
-        let (min_x, max_x, min_y, max_y) = points.iter().fold(
-            (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
-            |(a, b, c, d), (x, y)| (a.min(*x), b.max(*x), c.min(*y), d.max(*y)),
-        );
-        let (x0, x1) = (
-            (min_x.floor() as i32 - 2).max(0),
-            (max_x.ceil() as i32 + 2).min(319),
-        );
-        let (y0, y1) = (
-            (min_y.floor() as i32 - 2).max(0),
-            (max_y.ceil() as i32 + 2).min(VIEW_HEIGHT as i32 - 1),
-        );
-        const SAMPLES: i32 = 4;
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let (mut solid, mut edge) = (0.0_f64, 0.0_f64);
-                for sy in 0..SAMPLES {
-                    for sx in 0..SAMPLES {
-                        let px = f64::from(x) + (f64::from(sx) + 0.5) / f64::from(SAMPLES);
-                        let py = f64::from(y) + (f64::from(sy) + 0.5) / f64::from(SAMPLES);
-                        let near = distance(px, py);
-                        // The outline is a ring about a pixel wide round the arrow's edge.
-                        if near < 0.9 {
-                            edge += 1.0;
-                        } else if inside(px, py) {
-                            solid += 1.0;
-                        }
-                    }
-                }
-                let total = f64::from(SAMPLES * SAMPLES);
-                let (solid, edge) = (solid / total, edge / total);
-                if solid + edge <= 0.0 {
-                    continue;
-                }
-                let at = y as usize * 320 + x as usize;
-                let under = self.frame[at];
-                let mix = |channel: u32| {
-                    let base = f64::from((under >> channel) & 0xff);
-                    let ink = f64::from((fill >> channel) & 0xff);
-                    let dark = f64::from((outline >> channel) & 0xff);
-                    // The ring is 80% opaque so it reads on any background; the
-                    // inside half of it is the arrow's own colour over dark.
-                    let ring = edge * 0.8;
-                    let after_ring = base * (1.0 - ring) + dark * ring;
-                    (after_ring * (1.0 - solid) + ink * solid).round() as u32
-                };
-                self.frame[at] = mix(16) << 16 | mix(8) << 8 | mix(0);
-            }
         }
     }
 
@@ -2392,6 +2840,8 @@ impl Screen {
 
     /// F956's cabin, F288's turning ship and F310's block for any status page.
     fn draw_status_backdrop(&mut self, backdrop: &StatusBackdrop, scene: Option<&ModelViewer>) {
+        // The page covers the view: drop the flight's 3-D scene.
+        self.world = None;
         self.frame[..320 * VIEW_HEIGHT]
             .copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
         if let Some(scene) = scene {
@@ -2598,7 +3048,34 @@ impl Screen {
         if let Ok(frame) =
             scene.render_scene_with(model, rows, origin, scene.light_direction(), &inputs)
         {
+            self.draw_preview(scene, &frame, model, rows, origin);
+        }
+    }
+
+    /// A hull turning in a menu's window: drawn into the page, or with Modern
+    /// graphics composited by the GPU over it.
+    fn draw_preview(
+        &mut self,
+        scene: &ModelViewer,
+        frame: &Frame,
+        model: u32,
+        rows: [[f64; 3]; 3],
+        origin: [f64; 3],
+    ) {
+        if !self.capture {
             self.draw_shapes(scene, &frame.shapes);
+            return;
+        }
+        self.begin_scene();
+        let page = self.frame.clone();
+        self.draw_frame_model(scene, frame, model, rows, origin);
+        // The preview is composited over the page. Classic-only shapes such as
+        // wheel outlines must not be painted into that layer.
+        self.frame = page;
+        self.deferred.clear();
+        self.end_scene(scene, false);
+        if let Some(world) = self.world.as_mut() {
+            world.ship_preview = true;
         }
     }
 
@@ -2629,7 +3106,7 @@ impl Screen {
                 scene.light_direction(),
                 &inputs,
             ) {
-                self.draw_shapes(scene, &frame.shapes);
+                self.draw_preview(scene, &frame, view.page.model, rows, origin);
             }
         }
         self.line((4, 131), (4, 134), 15);
@@ -2833,12 +3310,17 @@ impl Screen {
         if let Some(text) = hud.hull_text() {
             self.hud_text(HULL_POS, &text, HUD_COLOUR);
         }
-        if hud.autopilot {
+        if hud.autopilot && !self.modern_console {
             self.hud_text(AUTOPILOT_POS, "Autopilot", HUD_COLOUR);
         }
         // F1099's `0x8620`..`0x8623`: the strings' own position codes put
         // both columns' last line on row 149, ten rows a line.
-        for (x, y, line) in hud.speed_layout(&self.font) {
+        let speeds = if self.modern_console {
+            Vec::new()
+        } else {
+            hud.speed_layout(&self.font)
+        };
+        for (x, y, line) in speeds {
             self.hud_text((x, y), &line, HUD_COLOUR);
         }
         if view.is_turret() {
@@ -2871,6 +3353,10 @@ impl Screen {
         tics: u32,
         version: bool,
     ) -> Result<(), String> {
+        self.modern_dashboard = None;
+        // With `capture` the model's faces go to the modern engine like the flight
+        // view's: the intro's model is drawn in the same 320x158 view.
+        self.begin_scene();
         use crate::front_end::{IntroTimeline, PRIMARY_BITMAP_Y, VERSION_LINE};
         let intro = IntroTimeline::at(tics);
         let background = pack(intro.background) & 0xfff;
@@ -2886,7 +3372,14 @@ impl Screen {
             // `DATA_008812` is 1 by the time the intro loop runs (the executed
             // boot's default Shape Detail); the scene was wrongly built at 2,
             // whose finer subdivision aliased the band textures into speckle.
-            viewer.set_surface_detail(self.surface_detail);
+            // The modern engine draws the surface finer, as in flight.
+            let finer = if self.capture {
+                crate::modern3d::TERRAIN_DETAIL
+            } else {
+                0
+            };
+            viewer.set_surface_detail(self.surface_detail + finer);
+            viewer.set_modern_terrain(self.capture);
         }
         let model = match scene {
             Some(viewer) if intro.model != 0 => {
@@ -2937,10 +3430,50 @@ impl Screen {
             .map(|[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
             .unwrap_or(self.palette[0]);
         self.frame[..LOGICAL_WIDTH * LOGICAL_HEIGHT].fill(clear);
-        if let (Some(viewer), Some((frame, _, _))) = (scene, model) {
-            self.draw_shapes(viewer, &frame.shapes);
+        if self.capture && intro.model == crate::front_end::MODEL_SECOND {
+            self.sky_view = Some(crate::modern3d::SkyView {
+                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                key: clear,
+                stars: self.stars_visible,
+            });
         }
-        if intro.bitmap {
+        if let (Some(viewer), Some((frame, rows, origin))) = (scene, model) {
+            self.draw_frame_layered(viewer, &frame, intro.model, rows, origin);
+        }
+        if self.sky_view.is_some() {
+            let seconds = f64::from(tics) / (50.0 * f64::from(crate::front_end::TICS_PER_FRAME));
+            self.clouds
+                .extend(self.atmospheres.iter_mut().enumerate().filter_map(
+                    |(index, (batch, shell))| {
+                        let rows = self.batch_models.get(*batch)?.as_ref()?.rows;
+                        if shell.radius <= 0 || shell.outer <= shell.radius {
+                            return None;
+                        }
+                        let air = (shell.outer - shell.radius) as f32 / shell.radius as f32;
+                        shell.outer = shell.radius
+                            + (shell.radius as f32 * (air * 0.15).clamp(0.001, 0.09)) as i64;
+                        crate::modern3d::weather(
+                            shell.model,
+                            None,
+                            crate::front_end::INTRO_SURFACE_SEED,
+                            None,
+                            air,
+                            seconds,
+                            rows,
+                        )
+                        .map(|clouds| (index, clouds))
+                    },
+                ));
+        }
+        // The world phase ends here: the bitmap and the credits lie over the model.
+        if let Some(viewer) = scene.filter(|_| self.capture) {
+            self.end_scene(viewer, false);
+        }
+        if intro.bitmap && self.capture {
+            if let Some(world) = self.world.as_mut() {
+                world.intro_wordmark = true;
+            }
+        } else if intro.bitmap {
             let bitmap = self
                 .intro_bitmap
                 .as_ref()
@@ -2955,10 +3488,22 @@ impl Screen {
             .as_ref()
             .ok_or("Cache lacks the intro credits/widths (cache v27).")?;
         for line in &intro.lines {
-            text.draw(line, &self.font, &self.palette, &mut self.frame)?;
+            text.draw(
+                line,
+                &self.font,
+                &self.palette,
+                &mut self.frame,
+                &mut self.text_layer,
+            )?;
         }
         if version && tics >= crate::front_end::INTRO_INPUT_FROM {
-            text.draw(&VERSION_LINE, &self.font, &self.palette, &mut self.frame)?;
+            text.draw(
+                &VERSION_LINE,
+                &self.font,
+                &self.palette,
+                &mut self.frame,
+                &mut self.text_layer,
+            )?;
         }
         self.present();
         Ok(())
@@ -2976,11 +3521,42 @@ impl Screen {
     ) {
         self.indexed.fill(0);
         self.panel.blit(&mut self.indexed, 0, 158);
+        self.modern_dashboard = None;
+        self.weather_thunder = None;
         let dying = state
             .death
             .is_some_and(|death| death.phase == crate::death::DeathPhase::Exploding);
         let mut views = views;
         views.lock_external = self.lock_external;
+        self.batches.clear();
+        self.batch_models.clear();
+        self.city_geometry.clear();
+        self.footprints.clear();
+        self.glass_shells.clear();
+        self.lamps.clear();
+        self.settlement_glow = 0.0;
+        self.facility_parts.clear();
+        self.atmospheres.clear();
+        self.local_atmosphere = None;
+        self.terrain_scales.clear();
+        self.ground_bases.clear();
+        self.terrain_meshes.clear();
+        self.terrain_rivers.clear();
+        self.clouds.clear();
+        self.lights.clear();
+        self.eclipses.clear();
+        self.body_batches.clear();
+        self.star = None;
+        self.stellar_batches.clear();
+        self.orbital_bodies.clear();
+        self.dust.clear();
+        self.glowing.clear();
+        self.burning.clear();
+        self.sky_view = None;
+        self.bitmaps.clear();
+        self.deferred.clear();
+        self.keep_departure_scene();
+        self.world = None;
         let view = views.mode;
         // The original registers the effective background (space colour, or the
         // previous frame's haze) with F1326 before building the palette.
@@ -2993,7 +3569,14 @@ impl Screen {
                     ((background & 0xff) as u8) >> 4,
                 ]) & 0xfff,
             );
-            scene.set_surface_detail(self.surface_detail);
+            // The modern engine draws the planets' surfaces finer than the setting asks.
+            let finer = if self.capture {
+                crate::modern3d::TERRAIN_DETAIL
+            } else {
+                0
+            };
+            scene.set_surface_detail(self.surface_detail + finer);
+            scene.set_modern_terrain(self.capture);
         }
         let stats = scene.and_then(|scene| scene.ship_stats(state.ship));
         let turrets = stats.is_some_and(|stats| stats.gun_mounts > 2);
@@ -3035,9 +3618,96 @@ impl Screen {
         if state.mode != Mode::Docked || self.status_backdrop.is_some() {
             self.draw_gauges();
         }
+        let (speeds, altitude) = self.hud.speed_columns(&self.font);
+        let mut sprites: Vec<crate::modern_panel::InterfaceSprite> = self
+            .console
+            .drawable()
+            .filter(|(id, _)| *id > 0x24 && !(0x2c..=0x36).contains(id) && *id != 0x3a)
+            .filter_map(|(_, button)| {
+                let bitmap = button.image()?;
+                let icon = self.icons.get(usize::from(bitmap))?.as_ref()?;
+                Some(crate::modern_panel::InterfaceSprite {
+                    bitmap,
+                    bounds: icon.bounds(button.x, button.y),
+                    clip_top: 0,
+                })
+            })
+            .collect();
+        if self.systems.ca & 4 != 0 {
+            let bitmap = 254 + self.scanner.as_ref().map_or(0, |view| view.orientation & 7) as u16;
+            if let Some(Some(icon)) = self.icons.get(usize::from(bitmap)) {
+                sprites.insert(
+                    0,
+                    crate::modern_panel::InterfaceSprite {
+                        bitmap,
+                        bounds: icon.bounds(101, 175),
+                        clip_top: 0,
+                    },
+                );
+            }
+        }
+        if state.mode != Mode::Docked {
+            for (index, value) in [
+                ffe_core::laser::energy_gauge(self.energy, self.drive),
+                u32::from(self.heat),
+                0,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(icon) = &self.gauges[index] {
+                    sprites.push(crate::modern_panel::InterfaceSprite {
+                        bitmap: crate::combat::GAUGE_BITMAPS[index] as u16,
+                        bounds: icon.bounds([249, 242, 237][index], 161),
+                        clip_top: 0xad - ffe_core::laser::gauge_height(value),
+                    });
+                }
+            }
+        }
+        self.modern_dashboard = (!dying).then(|| crate::modern_panel::Dashboard {
+            console: self.console.clone(),
+            top: if state.mode == Mode::Docked || self.pad_services {
+                VIEW_HEIGHT
+            } else {
+                crate::modern_panel::TOP
+            },
+            speeds,
+            altitude,
+            clock: self.clock.clone(),
+            messages: self
+                .messages
+                .lines(&self.font, &self.clock)
+                .into_iter()
+                .enumerate()
+                .filter(|(index, line)| {
+                    let y = crate::messages::TEXT_Y as i32 - self.messages.scroll()
+                        + (*index * crate::messages::LINE_HEIGHT) as i32;
+                    self.messages_visible
+                        && !line.header
+                        && y >= crate::messages::CLIP_TOP as i32
+                        && y < crate::messages::CLIP_BOTTOM as i32
+                })
+                .map(|(_, line)| line.text)
+                .collect(),
+            scanner: self
+                .scanner
+                .as_ref()
+                .filter(|_| self.systems.ca & 4 != 0)
+                .map_or_else(Vec::new, |scanner| {
+                    scanner
+                        .marks()
+                        .into_iter()
+                        .map(|mark| (mark, self.palette[usize::from(mark.colour)]))
+                        .collect()
+                }),
+            sprites,
+        });
         // The lift stages leave the view as the last frame left it (below), so
         // only the console rows come from the indexed layer then.
         let lift_alone = self.lift.as_ref().is_some_and(|lift| !lift.world);
+        if lift_alone && self.capture {
+            self.frame[..320 * VIEW_HEIGHT].fill(0x070b12);
+        }
         let first = if lift_alone { 320 * VIEW_HEIGHT } else { 0 };
         for (pixel, index) in self.frame[first..].iter_mut().zip(&self.indexed[first..]) {
             *pixel = self.palette[usize::from(*index)];
@@ -3055,7 +3725,13 @@ impl Screen {
             // F1052 clears with the background colour the previous frame's scene
             // left in `DATA_008814..8817`; a planet's haze overrides the space
             // colour until the eye is out of it again.
-            self.frame[..320 * VIEW_HEIGHT].fill(self.surface_sky.unwrap_or(self.sky));
+            // Modern's sky is generated, with the atmosphere over it.
+            let background = if self.capture {
+                self.sky
+            } else {
+                self.surface_sky.unwrap_or(self.sky)
+            };
+            self.frame[..320 * VIEW_HEIGHT].fill(background);
         }
         if let Some(page) = self.system_map.take() {
             self.draw_system_map(&page, scene);
@@ -3101,20 +3777,7 @@ impl Screen {
             }
         } else if let Some((elapsed, whole)) = self.hyperspace_streaks.take() {
             // enhancement-15: the stars and dust streak past instead of the tunnel.
-            crate::hyperspace_streaks::draw(
-                &mut self.frame[..320 * VIEW_HEIGHT],
-                320,
-                VIEW_HEIGHT,
-                elapsed,
-                whole,
-                self.sky,
-                self.last_view.as_deref(),
-            );
-            // Up to speed, the seconds to the arrival count down in red.
-            let profile = crate::hyperspace_streaks::Profile::new(whole);
-            if elapsed >= profile.accelerate {
-                self.draw_jump_countdown("ARRIVAL IN", whole - elapsed);
-            }
+            self.draw_hyperspace_transit(elapsed, whole);
         } else if let (Some(word), Some(viewer)) = (self.hyperspace.take(), scene) {
             // F1066: the tunnel replaces the view while the ship is in mode 4.
             // F1575 requests (0, 0, 4) for the clear; model 0xa5 stands at F959's
@@ -3143,9 +3806,76 @@ impl Screen {
             ) {
                 self.draw_frame(viewer, &frame);
             }
+            // The tunnel is the whole world phase: what follows lies over it.
+            if self.capture {
+                let clearings = self.level_ports();
+                self.world = Some(crate::modern3d::World {
+                    clearings,
+                    batches: std::mem::take(&mut self.batches),
+                    city_geometry: Vec::new(),
+                    glass_shells: Vec::new(),
+                    footprints: Vec::new(),
+                    lamps: std::mem::take(&mut self.lamps),
+                    settlement_glow: std::mem::take(&mut self.settlement_glow),
+                    batch_models: std::mem::take(&mut self.batch_models),
+                    facility_parts: std::mem::take(&mut self.facility_parts),
+                    atmospheres: std::mem::take(&mut self.atmospheres),
+                    local_atmosphere: self.local_atmosphere.take(),
+                    terrain_scales: std::mem::take(&mut self.terrain_scales),
+                    ground_bases: std::mem::take(&mut self.ground_bases),
+                    terrain_meshes: std::mem::take(&mut self.terrain_meshes),
+                    terrain_rivers: std::mem::take(&mut self.terrain_rivers),
+                    clouds: std::mem::take(&mut self.clouds),
+                    lights: std::mem::take(&mut self.lights),
+                    eclipses: std::mem::take(&mut self.eclipses),
+                    bodies: std::mem::take(&mut self.body_batches),
+                    star: self.star.take(),
+                    stellar_batches: std::mem::take(&mut self.stellar_batches),
+                    orbital_bodies: std::mem::take(&mut self.orbital_bodies),
+                    glowing: std::mem::take(&mut self.glowing),
+                    burning: std::mem::take(&mut self.burning),
+                    sky: self.sky_view.take(),
+                    bitmaps: std::mem::take(&mut self.bitmaps),
+                    snapshot: self.frame.clone(),
+                    dust: std::mem::take(&mut self.dust),
+                    precipitation: None,
+                    overlay: Default::default(),
+                    water_view: None,
+                    hud: Vec::new(),
+                    crisp: Vec::new(),
+                    full_screen: false,
+                    intro_wordmark: false,
+                    ship_preview: false,
+                    panel: false,
+                });
+                let deferred = std::mem::take(&mut self.deferred);
+                self.draw_shapes(viewer, &deferred);
+            }
         } else {
             let scale = scene.and_then(model_scale).unwrap_or(DEFAULT_MODEL_SCALE);
             let camera = Camera::new(state, &views, stats.as_ref(), scale);
+            // The generated sky starts with the space colour. Modern applies
+            // atmosphere over it according to the current view and altitude.
+            let open = self.lift.as_ref().is_none_or(|lift| lift.world);
+            if self.capture && open {
+                let axis = |k: usize| {
+                    let mut unit = [0.0; 3];
+                    unit[k] = 1.0;
+                    camera.direction(unit).map(|c| c as f32)
+                };
+                self.sky_view = Some(crate::modern3d::SkyView {
+                    rows: [axis(0), axis(1), axis(2)],
+                    key: self.sky,
+                    stars: self.stars_visible,
+                });
+            }
+            // For the modern engine's eclipses: the bodies where the camera sees them.
+            self.object_scale = scale;
+            self.casters = self
+                .discs
+                .iter()
+                .map(|disc| (camera.point(disc.centre), disc.radius, disc.star))
+                .collect();
             // A new flight step continues the stream where the last frame left it;
             // redrawing the same step replays it.
             if self.jitter.tick != Some(state.ticks) {
@@ -3158,46 +3888,36 @@ impl Screen {
             // (F1330) and then draws the frame (docs/notes/palette.md section 6): the
             // objects are run twice, first only to register, then drawn.
             let eye = stats.map_or([0, 0], |s| s.eye);
-            if let Some(scene) = scene.filter(|_| !self.palette_build_per_object) {
-                let saved = (
-                    self.frame.clone(),
-                    self.jitter,
-                    self.object_queue.clone(),
-                    self.ship_beams.clone(),
-                    self.surface_sky,
-                );
-                scene.begin_registration();
-                self.draw_world_pass(state, view, Some(scene), &camera, world, eye);
-                scene.finish_registration();
-                (
-                    self.frame,
-                    self.jitter,
-                    self.object_queue,
-                    self.ship_beams,
-                    self.surface_sky,
-                ) = saved;
-            }
-            self.draw_world_pass(state, view, scene, &camera, world, eye);
-            if let Some(scene) = scene.filter(|_| !self.palette_build_per_object) {
-                scene.end_frame_palette();
+            if self.capture {
+                self.draw_modern_world(state, &views, scene, &camera, world, eye);
+            } else {
+                if let Some(scene) = scene.filter(|_| !self.palette_build_per_object) {
+                    let saved = (
+                        self.frame.clone(),
+                        self.jitter,
+                        self.object_queue.clone(),
+                        self.ship_beams.clone(),
+                        self.surface_sky,
+                    );
+                    scene.begin_registration();
+                    self.draw_world_pass(state, view, Some(scene), &camera, world, eye);
+                    scene.finish_registration();
+                    (
+                        self.frame,
+                        self.jitter,
+                        self.object_queue,
+                        self.ship_beams,
+                        self.surface_sky,
+                    ) = saved;
+                }
+                self.draw_world_pass(state, view, scene, &camera, world, eye);
+                if let Some(scene) = scene.filter(|_| !self.palette_build_per_object) {
+                    scene.end_frame_palette();
+                }
             }
             // enhancement-15: keep the scene for the next jump to streak away from, then
             // streak the new system's view in after one.
-            let view_rows = &self.frame[..320 * VIEW_HEIGHT];
-            match self.last_view.as_mut() {
-                Some(last) => last.copy_from_slice(view_rows),
-                None => self.last_view = Some(view_rows.to_vec()),
-            }
-            if let Some((since, whole)) = self.hyperspace_arrival.take() {
-                crate::hyperspace_streaks::arrive(
-                    &mut self.frame[..320 * VIEW_HEIGHT],
-                    320,
-                    VIEW_HEIGHT,
-                    since,
-                    whole,
-                    self.surface_sky.unwrap_or(self.sky),
-                );
-            }
+            self.draw_hyperspace_arrival();
             // Text labels (`l`): the original's F989 walks the live objects and
             // F1108 draws each name at its screen position (colour 15).
             // F1099 draws the labels (F1108) only outside view 6, where F1109's
@@ -3211,7 +3931,7 @@ impl Screen {
             // F1104's death hold shows the external view alone: it clears the
             // whole screen once (F1577) and nothing redraws the console, the
             // HUD texts or the scanner (the executed probe's frames).
-            if !dying {
+            if !dying && self.director.is_none() && !self.showcase {
                 // F1100's range and F1099's target shields/hull, then the
                 // player's own shields, hull, Autopilot and Set/Act/Alt.
                 self.draw_target_hud();
@@ -3234,7 +3954,9 @@ impl Screen {
                 self.draw_edge_indicator();
                 // F274/F275's scanner contacts own the console's scanner area
                 // and may reach over its top row into the view.
-                self.draw_scanner_contacts();
+                if !self.modern_console {
+                    self.draw_scanner_contacts();
+                }
             }
             // enhancement-10: the port-only NPC targeting list and button.
             // Both only draw in the flight view; the list covers the HUD too,
@@ -3255,9 +3977,7 @@ impl Screen {
                 self.draw_mission_tracker(&lines, overdue);
             }
             // enhancement-15: the drive charging after H.
-            if let Some(left) = self.hyperspace_charge.take().filter(|_| !dying) {
-                self.draw_jump_countdown("CHARGING", left);
-            }
+            self.draw_hyperspace_charge(dying);
             // F343: the comms list, over the view.
             if let Some(rows) = self.comms.clone().filter(|_| !dying) {
                 self.draw_comms(&rows);
@@ -3302,14 +4022,17 @@ impl Screen {
         } else {
             // F272's text window: date/time header, ten entries, 124-pixel wrap,
             // shadow at (195, y-1) and text at (196, y), clipped to y 158..199.
-            if self.profile.is_none() && !dying {
+            if self.profile.is_none() && !dying && self.director.is_none() {
                 // The pad services board keeps it, so the green clock stays visible
                 // over the console (F272 runs in the station screens too).
                 self.draw_messages();
             }
         }
-        if dying {
+        if dying || self.director.is_some() {
             self.frame[320 * VIEW_HEIGHT..].fill(0);
+        }
+        if self.director.is_some() {
+            self.modern_dashboard = None;
         }
         self.present();
     }
@@ -3455,26 +4178,7 @@ impl Screen {
             self.draw_lift(scene, &lift, &camera, eye);
             self.lift = Some(lift);
         }
-        if let Some(beam) = self.beam {
-            if beam_visible(view) {
-                if self.fixed_laser && first_person_view(view) {
-                    // enhancement-13: a fixed sight line from the foot of the
-                    // view to the reticle, the Saker's look, instead of the beam
-                    // from the gun mount.
-                    // The line takes the colour of the laser fitted: the beam model's ray
-                    // is red, orange, white, yellow, blue or green by laser type.
-                    let colour = scene
-                        .and_then(|scene| self.render_beam(scene, state, &beam, &camera))
-                        .and_then(|frame| ray_colour(&frame.shapes));
-                    match colour {
-                        Some(value) => self.line_value((160, 156), (160, 79), value),
-                        None => self.line((160, 156), (160, 79), 0x5f),
-                    }
-                } else if let Some(scene) = scene {
-                    self.draw_beam(scene, state, &beam, &camera);
-                }
-            }
-        }
+        self.draw_flight_beam(state, view, scene, &camera);
     }
 
     /// The Escape preference pages: `FUNC_000225_SysMenuDisplayNonFile`'s
@@ -3483,6 +4187,8 @@ impl Screen {
     /// `0x2c`/`0x2d`, and every rectangle is `DATA_004903`..`DATA_004905`.
     /// A bullet marks the port's keyboard selection (the original is mouse-only).
     pub fn draw_prefs(&mut self, prefs: &Prefs) {
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
         // The original only clears the upper view; the console below it stays
         // visible (`FUNC_000225` calls `FUNC_001618_ClearUpperBuf`).
         self.indexed.fill(0);
@@ -3529,6 +4235,9 @@ impl Screen {
         rows: &[(String, bool)],
         footer: &str,
     ) {
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
+        self.modern_dashboard = None;
         self.indexed.fill(0);
         self.panel.blit(&mut self.indexed, 0, VIEW_HEIGHT as i32);
         for y in VIEW_HEIGHT..LOGICAL_HEIGHT {
@@ -3577,6 +4286,9 @@ impl Screen {
         caret: bool,
         footer: &str,
     ) {
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
+        self.modern_dashboard = None;
         self.draw_pref_list(heading, subheading, &[], footer);
         let (x, y, width, height) = (32usize, 30usize, 256usize, 14usize);
         self.rect(x, y, width, height, 15);
@@ -3630,6 +4342,11 @@ impl Screen {
             self.rect(x, y + 1, 4, 2, colour);
             self.rect(x + 1, y + 3, 2, 1, colour);
         }
+    }
+
+    pub fn draw_graphics_notice(&mut self, message: &str) {
+        let x = (320 - self.text_width(message) as i32).max(0) / 2;
+        self.shadow_text(x, 5, message, 15);
     }
 
     fn shadow_text(&mut self, x: i32, y: i32, message: &str, colour: u8) {
@@ -3688,9 +4405,27 @@ impl Screen {
         })
     }
 
+    fn modern_place_width(x: i32) -> usize {
+        if x == 10 {
+            196
+        } else {
+            85
+        }
+    }
+
+    pub fn modern_place_row(x: i32, y: i32) -> Option<usize> {
+        (0..18).find(|&index| {
+            let (left, top) = Self::place_cell(index).unwrap();
+            (left..left + Self::modern_place_width(left) as i32).contains(&x)
+                && (top..top + 12).contains(&y)
+        })
+    }
+
     /// The navigation computer: a marker square and a name per body, nine rows in two
     /// columns; `rows` are (name, selected, locked on).
     pub fn draw_nav_list(&mut self, rows: &[(String, bool, bool)], detail: &str) {
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
         self.rect(0, 0, 320, 158, 1);
         for (k, (name, selected, locked)) in rows.iter().enumerate() {
             let (x, y) = (if k < 9 { 10 } else { 230 }, 5 + 15 * (k % 9));
@@ -3723,6 +4458,40 @@ impl Screen {
     /// y 134, so F272's message window (y 159..199) and F1099's own Set/Act text
     /// (y 148) cannot cover them.
     pub fn draw_places(&mut self, rows: &[String]) {
+        if self.modern_console {
+            // Keep the flight scene and dashboard active. Cover the view only where
+            // we draw a label, and use readable colours independent of the flight palette.
+            let mut draw_label = |x: usize, y: usize, name: &str, width: usize| {
+                let mut label: String = name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_graphic() || c == ' ' {
+                            c
+                        } else {
+                            '?'
+                        }
+                    })
+                    .collect();
+                while self.text_width(&label) > width - 19 {
+                    label.pop();
+                }
+                self.rect_value(x, y, width, 12, 0x101e2b);
+                self.rect_value(x + 2, y + 2, 7, 7, 0x6bbcdf);
+                self.text_value_rows(x + 15, y as i32 + 1, label.as_bytes(), 0xe4f2fd, 0, 135);
+            };
+            if rows.is_empty() {
+                self.rect_value(10, 5, 140, 12, 0x101e2b);
+                self.text_value_rows(15, 6, b"NO LOCAL DESTINATIONS", 0xe4f2fd, 0, 135);
+            } else {
+                for (index, name) in rows.iter().take(18).enumerate() {
+                    let (x, y) = Self::place_cell(index).unwrap();
+                    let width = Self::modern_place_width(x);
+                    draw_label(x as usize, y as usize, name, width);
+                }
+            }
+            self.present();
+            return;
+        }
         for (index, name) in rows.iter().take(18).enumerate() {
             let Some((x, y)) = Self::place_cell(index) else {
                 break;
@@ -3743,6 +4512,8 @@ impl Screen {
         points: &[(f32, f32, crate::navigation::Kind, bool)],
         status: &str,
     ) {
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
         use crate::navigation::Kind;
         self.rect(4, 4, 312, 152, 1);
         self.text(10, 8, title, 18);
@@ -3807,6 +4578,11 @@ impl Screen {
     /// primitives; F1789 sorts the whole frame's queue by depth key and draws it, so while
     /// that queue is open the shapes go into it with their keys.
     fn draw_frame(&mut self, viewer: &ModelViewer, frame: &Frame) {
+        // Modern graphics set the object's faces aside for the GPU instead.
+        if self.capture {
+            self.capture_frame(viewer, frame);
+            return;
+        }
         if let Some(queue) = self.object_queue.as_mut() {
             let mut key = u32::MAX;
             for (index, shape) in frame.shapes.iter().enumerate() {
@@ -4023,40 +4799,6 @@ impl Screen {
         self.draw_dock(&dock);
         self.draw_market_averages(&view, first);
         self.market = Some(view);
-    }
-
-    /// `enhancement-19`: an arrow after each price (down: below the galactic average, up:
-    /// above it, a dash within [`crate::trade::TREND_BAND`]), and the selected
-    /// commodity's average and how far this market is from it above the cargo block.
-    fn draw_market_averages(&mut self, view: &MarketView, first: usize) {
-        let pitch = station::layout(StationScreen::Market).pitch;
-        let mut y = station::LIST_TOP;
-        for row in view.rows.iter().skip(first) {
-            if y + pitch >= station::LIST_BOTTOM {
-                break;
-            }
-            if let Some(average) = row.average {
-                let price = format!("${}", crate::trade::credits(row.price));
-                let x = station::MARKET_PRICE_X + self.font.width(&price).unwrap_or(0) as i32 + 2;
-                if x + 5 < station::MARKET_STOCK_X {
-                    self.draw_trend(x, y + 1, crate::trade::trend(row.price, average));
-                }
-            }
-            y += pitch;
-        }
-        if let Some((row, average)) = view
-            .rows
-            .get(view.selected)
-            .and_then(|row| Some((row, row.average?)))
-        {
-            self.text(station::STATUS_LABEL_X as usize, 118, "Galactic avg", 0x43);
-            let line = format!(
-                "${}  {}",
-                crate::trade::credits(average),
-                crate::trade::percent_text(row.price, average)
-            );
-            self.text(station::STATUS_LABEL_X as usize, 128, &line, 0x0f);
-        }
     }
 
     /// One trend mark, five pixels wide, in a text row whose top is `top`.
@@ -4298,6 +5040,11 @@ impl Screen {
         let origin = camera.point([0.0; 3]).map(|v| v * scale);
         // The original default light (F960), fixed in flight space.
         let light = self.scene_light(scene, camera);
+        if self.capture {
+            let root = Self::facility_pose(STATION_MODEL, 0, rows, origin);
+            self.draw_modern_station(scene, root, tics, light);
+            return true;
+        }
         let mut inputs = AnimationInputs::original(tics, 0, &scene.shades());
         inputs.jitter = self.jitter.cursor;
         match scene.render_scene_with(STATION_MODEL, rows, origin, light, &inputs) {
@@ -4320,6 +5067,17 @@ impl Screen {
         for object in objects {
             let position = ffe_core::lift::view_position(&object, eye).map(f64::from);
             let rows = scene.lift_rows(object.angle);
+            if self.capture {
+                let word = if object.model == ffe_core::lift::INTERIOR && object.depth == -1 {
+                    u16::MAX
+                } else {
+                    object.word
+                };
+                let root = Self::facility_pose(object.model, word, rows, position);
+                let children = crate::modern_station::lift_parts(root, lift.starport, lift.seed);
+                self.submit_facility(root, children, crate::modern_station::Geometry::Lift, light);
+                continue;
+            }
             let mut inputs = AnimationInputs::original(lift.tics, object.word, &scene.shades());
             inputs.jitter = self.jitter.cursor;
             inputs.globals[2] = lift.seed as u16;
@@ -4345,7 +5103,9 @@ impl Screen {
         // Classic draws the objects as the original does: each only queues its primitives,
         // and one sort by depth key draws them, so a ship hides the dust behind it and a
         // station hides the ships behind it, whichever class is drawn first.
-        self.object_queue.get_or_insert_with(Vec::new);
+        if !self.capture {
+            self.object_queue.get_or_insert_with(Vec::new);
+        }
         self.queue_system_objects(scene, state, camera, own_ship);
         self.flush_object_queue(scene);
     }
@@ -4385,6 +5145,8 @@ impl Screen {
         if !ship_drawn {
             self.draw_ship(scene, state, camera);
         }
+        self.queue_scenery(scene, camera);
+        self.draw_director(scene);
         self.draw_system_ships(scene, state, camera);
         self.draw_system_effects(scene, state, camera);
     }
@@ -4463,7 +5225,22 @@ impl Screen {
             // dot class is an F1700 glint; F1686 culls it when the sphere is outside
             // the view. A destroyed ship's slot is freed (F924), so it is left to
             // F942's effect in `draw_system_effects`.
-            if !ship.dead && !self.f1680_draws_model(scene, camera, ship.centre, ship.model) {
+            if !self.capture
+                && !ship.dead
+                && !self.f1680_draws_model(scene, camera, ship.centre, ship.model)
+            {
+                continue;
+            }
+            // An NPC can spawn with its hull overlapping the eye at a busy
+            // port. The exterior model has no interior to draw in that case.
+            if self.capture
+                && scene
+                    .find(ship.model)
+                    .and_then(|model| model.radius())
+                    .is_some_and(|radius| {
+                        origin.iter().map(|axis| axis * axis).sum::<f64>() < radius * radius
+                    })
+            {
                 continue;
             }
             let rows = ship.axes.map(|axis| camera.direction(axis));
@@ -4473,7 +5250,7 @@ impl Screen {
                 if let Ok(frame) = scene.render_scene_with(ship.model, rows, origin, light, &inputs)
                 {
                     self.jitter.cursor = frame.jitter;
-                    self.draw_frame(scene, &frame);
+                    self.draw_frame_model(scene, &frame, ship.model, rows, origin);
                 }
             }
             if ship.flash {
@@ -4531,6 +5308,11 @@ impl Screen {
         });
         let light = self.scene_light(scene, camera);
         for effect in order {
+            // The modern engine draws its own speed dust instead of the original's clouds,
+            // which all start on the line of flight and spread from one point.
+            if self.capture && effect.model == ffe_core::dust::MODEL {
+                continue;
+            }
             let mut origin = camera.point(effect.centre).map(|v| v * scale);
             let mut effect_scale = effect.scale;
             // F1680's shift, which F1777's depth key puts back (`+0x130`).
@@ -4593,7 +5375,16 @@ impl Screen {
             ) {
                 if !frame.shapes.is_empty() {
                     self.jitter.cursor = frame.jitter;
+                    // Explosions and a hit's sparks give off light in the modern engine.
+                    self.emissive = matches!(
+                        effect.model,
+                        ffe_core::effects::EXPLOSION_MODEL | ffe_core::effects::HIT_MODEL
+                    );
+                    // And an explosion burns.
+                    self.on_fire = effect.model == ffe_core::effects::EXPLOSION_MODEL;
                     self.draw_frame(scene, &frame);
+                    self.emissive = false;
+                    self.on_fire = false;
                 }
             }
         }
@@ -4617,7 +5408,7 @@ impl Screen {
         // F1680 applies to the stations too: model 74's dot class is 16 (about 537 km),
         // so a station farther than that is a glint, and past its far class (24, about
         // 137,000 km) it is not drawn. Docking range is far inside the model's class.
-        if !self.f1680_draws_model(scene, camera, station.centre, station.model) {
+        if !self.capture && !self.f1680_draws_model(scene, camera, station.centre, station.model) {
             return false;
         }
         let spin = scene.station_rows(station.tics, station.speed);
@@ -4628,6 +5419,74 @@ impl Screen {
         // One frame-wide light from the local star (F1535), not a per-station
         // direction; the sign convention is `scene_light`'s.
         let light = self.scene_light(scene, camera);
+        if self.capture {
+            use crate::modern_station::{self, Geometry};
+            let root = Self::facility_pose(station.model, station.door, rows, origin);
+            if station.surface.is_some()
+                || (81..=96).contains(&station.model)
+                || station.model == 29
+            {
+                let pads: Vec<_> = match station.surface {
+                    Some(site) => site
+                        .pads
+                        .into_iter()
+                        .flatten()
+                        .map(|pad| {
+                            camera
+                                .point(pad.map(|mm| {
+                                    mm as f64 / crate::original_flight::UNITS_PER_FLIGHT_UNIT
+                                }))
+                                .map(|v| (v * scale) as f32)
+                        })
+                        .collect(),
+                    None if station.model <= 90 => self
+                        .port_pads
+                        .iter()
+                        .flat_map(|pads| {
+                            let count = if matches!(station.model, 85 | 86 | 89) {
+                                2
+                            } else {
+                                6
+                            };
+                            (0..count).filter_map(|bay| pads.pad(station.model, bay).ok())
+                        })
+                        .map(|pad| {
+                            let factor = (1024.0 * scale
+                                / crate::original_flight::UNITS_PER_FLIGHT_UNIT)
+                                as f32;
+                            modern_station::point(root, pad.map(|v| v as f32 * factor))
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let (children, ground) = modern_station::surface_parts(
+                    root,
+                    scene,
+                    station.seed,
+                    pads.is_empty(),
+                    self.port_town.is_some(),
+                    station.surface.is_some() && self.eiffel_port == Some(station.seed),
+                );
+                let structures = modern_station::surface_structures(root, &children, scene);
+                let plinths = modern_station::surface_plinths(root, &children, scene);
+                self.queue_port_floors(root, station.seed, &ground);
+                self.submit_facility(
+                    root,
+                    children,
+                    Geometry::Surface {
+                        pads,
+                        seed: station.seed,
+                        structures,
+                        dome: scene.glass_dome.clone(),
+                        plinths,
+                    },
+                    light,
+                );
+            } else {
+                self.draw_modern_station(scene, root, station.tics, light);
+            }
+            return true;
+        }
         let mut inputs = AnimationInputs::original(station.tics, station.door, &scene.shades());
         inputs.globals[2] = station.seed as u16;
         inputs.globals[3] = (station.seed >> 16) as u16;
@@ -4640,6 +5499,122 @@ impl Screen {
             }
             Err(_) => false,
         }
+    }
+
+    fn draw_modern_station(
+        &mut self,
+        viewer: &ModelViewer,
+        root: crate::modern3d::Replacement,
+        tics: u32,
+        light: [f64; 3],
+    ) {
+        // The arm commands turn their mesh by four times F1534's time word.
+        let angle = ffe_core::model_animation::time_word(tics).wrapping_mul(4);
+        let turn = viewer.matrix_yzt(0, i32::from(angle));
+        let [cos, sin] = [turn[0], turn[6]].map(|v| v as f32 / 2_147_483_648.0);
+        let model = viewer.find(root.model);
+        let radius = model.and_then(|model| model.radius()).unwrap_or(380_000.0) as f32;
+        let front = model
+            .and_then(|model| model.front())
+            .filter(|front| *front > 0.1 * f64::from(radius))
+            .map_or(radius * 0.25, |front| front as f32);
+        let parts = crate::modern_station::parts(root, cos, sin, front);
+        self.submit_facility(
+            root,
+            parts,
+            crate::modern_station::Geometry::Orbital { radius, front },
+            light,
+        );
+    }
+
+    fn facility_pose(
+        model: u32,
+        word: u16,
+        rows: [[f64; 3]; 3],
+        origin: [f64; 3],
+    ) -> crate::modern3d::Replacement {
+        crate::modern3d::Replacement {
+            model,
+            animation_word: word,
+            facility: true,
+            origin: origin.map(|v| v as f32),
+            rows: rows.map(|axis| axis.map(|v| v as f32)),
+        }
+    }
+
+    fn submit_facility(
+        &mut self,
+        root: crate::modern3d::Replacement,
+        children: Vec<crate::modern3d::Replacement>,
+        geometry: crate::modern_station::Geometry,
+        light: [f64; 3],
+    ) {
+        let batch = self.batches.len();
+        self.batches.push(Vec::new());
+        self.batch_models.resize(self.batches.len(), None);
+        self.batch_models[batch] = Some(root);
+        self.facility_parts.insert(
+            batch,
+            crate::modern3d::FacilityParts {
+                owners: Vec::new(),
+                children,
+                geometry: Some(geometry),
+            },
+        );
+        let length = light.iter().map(|c| c * c).sum::<f64>().sqrt().max(1.0e-9);
+        self.lights
+            .push((batch, light.map(|c| (c / length * 32_768.0) as i32)));
+        self.record_eclipse(batch, root.origin.map(f64::from));
+    }
+
+    /// The generated ground of the port town about to be drawn at `root`: meshes
+    /// made once for the port, listed for the batch that will draw it.
+    fn queue_port_floors(
+        &mut self,
+        root: crate::modern3d::Replacement,
+        seed: u32,
+        ground: &[ffe_core::settlement::Part],
+    ) {
+        let Some((climate, tier)) = self.port_town.filter(|_| !ground.is_empty()) else {
+            return;
+        };
+        let chunks = self
+            .port_floors
+            .entry((seed, root.model, climate as u8 * 4 + tier as u8))
+            .or_insert_with(|| {
+                std::sync::Arc::new(crate::modern_floor::build(
+                    ground.iter(),
+                    climate,
+                    tier,
+                    |_| Some(0.35),
+                ))
+            })
+            .clone();
+        // The port's rows are for its own units, millimetres.
+        let rows = root.rows.map(|row| row.map(|v| v * 1000.0));
+        let meshes = chunks
+            .iter()
+            .map(|chunk| ffe_render::MeshInstance {
+                mesh: chunk.mesh.clone(),
+                rows,
+                origin: std::array::from_fn(|k| {
+                    root.origin[k]
+                        + rows[0][k] * chunk.middle[0] as f32
+                        + rows[2][k] * chunk.middle[1] as f32
+                }),
+                map: chunk.slot,
+                landscaping: None,
+                opacity: 1.0,
+                shadow_only: false,
+                woodland: None,
+                geology: None,
+                relief_weight: 0.0,
+                windows: 0,
+                indices: None,
+            })
+            .collect();
+        // `submit_facility` takes the next batch.
+        self.city_geometry.push((self.batches.len(), meshes));
     }
 
     /// The player's ship (its own model, at the station's scale) seen by `camera`.
@@ -4664,7 +5639,7 @@ impl Screen {
         match scene.render_scene_with(state.ship, rows, origin, light, &inputs) {
             Ok(frame) => {
                 self.jitter.cursor = frame.jitter;
-                self.draw_frame(scene, &frame);
+                self.draw_frame_model(scene, &frame, state.ship, rows, origin);
                 true
             }
             Err(_) => false,
@@ -4674,6 +5649,12 @@ impl Screen {
     /// The galaxy map (F840, F828, F863): the cabin art behind the scene, the sector and fuel
     /// lines with a shadow at the lower left, and the date and the star's text in the console.
     fn draw_galaxy(&mut self, viewer: &ModelViewer, map: &MapScene) {
+        if map.page.is_none() {
+            if let Some(vectors) = self.map_vectors.take() {
+                self.draw_modern_galaxy(viewer, map, vectors);
+                return;
+            }
+        }
         self.frame[..320 * VIEW_HEIGHT]
             .copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
         let shadowed = |screen: &mut Self, x: usize, y: usize, value: &str| {
@@ -4711,276 +5692,6 @@ impl Screen {
             self.text(195, y, &line, 15);
             y += 8;
         }
-    }
-
-    /// The enhanced (flat) galaxy map: the stars as faction- or danger-coloured
-    /// dots, the reach circle, the route with its unflyable legs in red and its
-    /// strand warnings, the lines home and to Sol, the system-name labels, the
-    /// colour legend, the controls line and the console text, over the cabin.
-    fn draw_enhanced_galaxy(&mut self, scene: &EnhancedGalaxy) {
-        use crate::enhanced_map as em;
-        // A page (details, picture, economy, people) takes the view as the original's do.
-        if let Some(page) = &scene.page {
-            self.frame[..320 * VIEW_HEIGHT]
-                .copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
-            self.draw_map_page(page);
-            self.text(195, 164, &scene.date, 17);
-            return;
-        }
-        // A dark, slightly blue space (a little lighter toward the bottom) under a grid, in
-        // place of the cabin's art, as Elite Dangerous' galaxy map has.
-        for y in 0..VIEW_HEIGHT {
-            let rise = (y * 12 / VIEW_HEIGHT) as u32;
-            let colour = ((2 + rise / 3) << 16) | ((5 + rise / 2) << 8) | (11 + rise);
-            self.frame[y * 320..(y + 1) * 320].fill(colour);
-        }
-        for line in &scene.grid {
-            let colour = if line.major { 0x1a2a46 } else { 0x0d1626 };
-            if line.vertical {
-                if (0..320).contains(&line.at) {
-                    for y in 0..VIEW_HEIGHT {
-                        self.frame[y * 320 + line.at as usize] = colour;
-                    }
-                }
-            } else if (0..VIEW_HEIGHT as i32).contains(&line.at) {
-                let row = line.at as usize * 320;
-                self.frame[row..row + 320].fill(colour);
-            }
-        }
-        let shadowed = |screen: &mut Self, x: usize, y: usize, value: &str, colour: u8| {
-            screen.text(x + 1, y + 1, value, 0);
-            screen.text(x, y, value, colour);
-        };
-        // The controls, packed onto as few lines as fit the view's width.
-        let mut hint_lines: Vec<String> = Vec::new();
-        for item in &scene.hint {
-            match hint_lines.last_mut() {
-                Some(line)
-                    if self
-                        .font
-                        .width(&format!("{line}   {item}"))
-                        .is_ok_and(|width| width <= 308) =>
-                {
-                    line.push_str("   ");
-                    line.push_str(item);
-                }
-                _ => hint_lines.push((*item).to_owned()),
-            }
-        }
-        let strip = 14 + 10 * hint_lines.len();
-        // Darken the strips the legend, the controls and the notes sit on, so they
-        // read over the busiest part of the starfield.
-        self.dim_rect(0, 0, 320, strip, 45);
-        let notes = 1 + usize::from(scene.route_summary.is_some());
-        let notes_top = 158 - 10 * notes - 2;
-        self.dim_rect(0, notes_top, 200, 158, 45);
-        // The drive's reach circle about the home system.
-        self.circle(
-            scene.home.0,
-            scene.home.1,
-            scene.range_radius.max(1) * 2,
-            em::REACH_COLOUR,
-        );
-        // The route line from home through each waypoint (red where the leg
-        // cannot be flown), and the waypoint rings.
-        for (index, pair) in scene.route.windows(2).enumerate() {
-            let ok = scene.leg_ok.get(index).copied().unwrap_or(true);
-            self.line(
-                pair[0],
-                pair[1],
-                if ok {
-                    em::ROUTE_COLOUR
-                } else {
-                    em::THREAT_HIGH
-                },
-            );
-        }
-        for (index, point) in scene.route.iter().skip(1).enumerate() {
-            let ok = scene.leg_ok.get(index).copied().unwrap_or(true);
-            self.circle(
-                point.0,
-                point.1,
-                12,
-                if ok {
-                    em::ROUTE_COLOUR
-                } else {
-                    em::THREAT_HIGH
-                },
-            );
-        }
-        // Warning triangles on waypoints that would strand the player.
-        for (x, y) in &scene.warnings {
-            let amber = self.palette[0x5f];
-            self.fill_value(&[(*x, *y - 5), (*x - 4, *y + 3), (*x + 4, *y + 3)], amber);
-        }
-        // The hovered star gets a thin white ring (it can be clicked), under its dot.
-        if let Some((x, y, size)) = scene.hovered {
-            self.circle(x, y, (size + 14).max(18), 15);
-        }
-        // Stars: solid dots (a dot's `size` is its radius).
-        for (x, y, size, colour) in &scene.dots {
-            self.fill_disc(*x, *y, (*size).max(1), *colour);
-        }
-        // System-name labels, shadowed for readability.
-        for (x, y, name) in &scene.labels {
-            if name.is_empty() {
-                continue;
-            }
-            let (x, y) = ((*x + 3).max(0) as usize, (*y - 4).max(0) as usize);
-            // Not under the legend and controls, nor the notes in the corner.
-            if y < strip || (x < 200 && y + 8 > notes_top) {
-                continue;
-            }
-            self.text(x + 1, y + 1, name, 0);
-            self.text(x, y, name, 15);
-        }
-        // The line from the middle of the view to the player's own system, with
-        // an arrowhead at its end, and "You" with the distance when it is off view.
-        let (cx, cy) = (160, VIEW_HEIGHT as i32 / 2);
-        let pointer = scene.home_pointer;
-        // Where the "You" label went when the line home runs off the view, so the
-        // Sol label can keep clear of it.
-        let mut home_label: Option<(i32, i32, i32)> = None;
-        if (pointer.tip.0 - cx).abs() + (pointer.tip.1 - cy).abs() > 10 {
-            self.line((cx, cy), pointer.tip, em::HOME_COLOUR);
-            self.arrow_head((cx, cy), pointer.tip, 6, em::HOME_COLOUR);
-        }
-        if pointer.on_view {
-            self.circle(scene.home.0, scene.home.1, 14, em::HOME_COLOUR);
-            shadowed(
-                self,
-                (scene.home.0 + 8).clamp(0, 300) as usize,
-                (scene.home.1 + 4).clamp(0, 148) as usize,
-                "You",
-                em::HOME_COLOUR,
-            );
-        } else {
-            let label = format!(
-                "You {}.{:02} ly",
-                pointer.distance / 100,
-                pointer.distance % 100
-            );
-            let width = self.font.width(&label).unwrap_or(0) as i32;
-            let (lx, ly) = (
-                (pointer.tip.0 - width / 2).clamp(2, 318 - width),
-                (pointer.tip.1 + if pointer.tip.1 < cy { 6 } else { -12 }).clamp(2, 148),
-            );
-            home_label = Some((lx, ly, width));
-            shadowed(self, lx as usize, ly as usize, &label, em::HOME_COLOUR);
-        }
-        // The Sol direction pointer (yellow); off view it says how far Sol is from
-        // the player's system, as "You" says how far the view has moved.
-        let (sx, sy, sol_distance) = scene.sol;
-        if (0..320).contains(&sx) && (0..VIEW_HEIGHT as i32).contains(&sy) {
-            self.circle(sx, sy, 6, 18);
-            self.text(
-                sx.saturating_add(4) as usize,
-                sy.saturating_sub(4) as usize,
-                "Sol",
-                18,
-            );
-        } else if sx != cx || sy != cy {
-            // Off view: the line stops at the same inset edge as the line home.
-            let (ex, ey) = em::edge_point((sx, sy));
-            self.line((cx, cy), (ex, ey), 18);
-            self.arrow_head((cx, cy), (ex, ey), 6, 18);
-            let label = format!("Sol {}.{:02} ly", sol_distance / 100, sol_distance % 100);
-            let width = self.font.width(&label).unwrap_or(0) as i32;
-            let lx = (ex - width / 2).clamp(2, 318 - width);
-            let mut ly = (ey + if ey < cy { 6 } else { -12 }).clamp(2, 148);
-            // The two lines can run the same way: stack the labels, not overprint them.
-            if let Some((hx, hy, hw)) = home_label {
-                if (lx - hx).abs() < hw.max(width) + 2 && (ly - hy).abs() < 10 {
-                    ly = if hy >= 14 { hy - 10 } else { hy + 10 };
-                }
-            }
-            shadowed(self, lx as usize, ly as usize, &label, 18);
-        }
-        // enhancement-17: each active contract's destination, a diamond round the star on
-        // view, an arrowhead at the edge towards it off view, labelled in amber.
-        for mark in &scene.missions {
-            let (x, y) = mark.point;
-            let colour = em::MISSION_COLOUR;
-            if mark.on_view {
-                let r = 8;
-                for (a, b) in [
-                    ((x, y - r), (x + r, y)),
-                    ((x + r, y), (x, y + r)),
-                    ((x, y + r), (x - r, y)),
-                    ((x - r, y), (x, y - r)),
-                ] {
-                    self.line(a, b, colour);
-                }
-            } else {
-                self.arrow_head((cx, cy), (x, y), 7, colour);
-            }
-            let width = self.font.width(&mark.label).unwrap_or(0) as i32;
-            let lx = (x - width / 2).clamp(2, 318 - width);
-            let ly = (y + if y < cy { 10 } else { -18 }).clamp(strip as i32, 148);
-            shadowed(self, lx as usize, ly as usize, &mark.label, colour);
-        }
-        // The colour legend (each name in its colour) and the controls line.
-        let mut lx = 6usize;
-        for (colour, name) in &scene.legend {
-            shadowed(self, lx, 4, name, *colour);
-            lx += self.font.width(name).unwrap_or(0) + 8;
-        }
-        for (row, line) in hint_lines.iter().enumerate() {
-            shadowed(self, 6, 14 + 10 * row, line, 15);
-        }
-        // The left text block, from the bottom up: the sector, then the route summary.
-        let mut block: Vec<(&str, u8)> = vec![(scene.sector.as_str(), 15)];
-        if let Some((route, colour)) = &scene.route_summary {
-            block.push((route, *colour));
-        }
-        for (row, (line, colour)) in block.into_iter().enumerate() {
-            shadowed(self, 6, 147 - 10 * row, line, colour);
-        }
-        // What hovering a star says, in a panel at the right of the view (at the left
-        // when the star is over there, so the panel never covers it).
-        if !scene.hover.is_empty() {
-            const PANEL_W: usize = 118;
-            let panel_top = strip + 2;
-            const PANEL_BOTTOM: usize = 154;
-            let on_left = scene
-                .hovered
-                .is_some_and(|(x, _, _)| x >= 320 - PANEL_W as i32 - 8);
-            let left = if on_left { 4 } else { 320 - PANEL_W - 4 };
-            let mut rows: Vec<(String, u8)> = Vec::new();
-            for (paragraph, colour) in &scene.hover {
-                let mut line = String::new();
-                for word in paragraph.split(' ') {
-                    let trial = if line.is_empty() {
-                        word.to_owned()
-                    } else {
-                        format!("{line} {word}")
-                    };
-                    if self
-                        .font
-                        .width(&trial)
-                        .is_ok_and(|width| width > PANEL_W - 6)
-                        && !line.is_empty()
-                    {
-                        rows.push((std::mem::take(&mut line), *colour));
-                        line = word.to_owned();
-                    } else {
-                        line = trial;
-                    }
-                }
-                rows.push((line, *colour));
-            }
-            let height = (rows.len() * 9 + 6).min(PANEL_BOTTOM - panel_top);
-            self.dim_rect(left, panel_top, left + PANEL_W, panel_top + height, 30);
-            for (row, (line, colour)) in rows.iter().enumerate() {
-                let y = panel_top + 3 + 9 * row;
-                if y + 8 > PANEL_BOTTOM {
-                    break;
-                }
-                shadowed(self, left + 3, y, line, *colour);
-            }
-        }
-        // The console's date, as the original's map shows it.
-        self.text(195, 164, &scene.date, 17);
     }
 
     /// A solid disc of `radius` pixels about (`x`, `y`), clipped to the view.
@@ -5035,6 +5746,7 @@ impl Screen {
     /// The system map (F977): the orbit curves, the bodies' dots and names, the
     /// time point at (10, 148) and the console's date, over the cabin art.
     fn draw_system_map(&mut self, page: &SystemMapScene, viewer: Option<&ModelViewer>) {
+        self.clear_modern_readouts();
         let frame = &page.frame;
         self.frame[..320 * VIEW_HEIGHT]
             .copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
@@ -5141,6 +5853,7 @@ impl Screen {
     /// F842's page over the cabin: F851's body sprites (each `BlitIndex`ed at the
     /// pen less its record's offsets, the bitmap's own offset added) and the texts.
     fn draw_map_page(&mut self, page: &crate::map_pages::Page) {
+        self.clear_modern_readouts();
         let palette = self.palette;
         if let Some(sky) = &page.background {
             for (pixel, index) in self.frame.iter_mut().zip(sky) {
@@ -5215,6 +5928,7 @@ impl Screen {
 
     /// The black frame `F1104`/`F915` leave after clearing the buffer.
     pub fn clear_for_game_over(&mut self) {
+        self.modern_dashboard = None;
         self.frame[..320 * VIEW_HEIGHT].fill(0x00_00_00_00);
         self.present();
     }
@@ -5235,6 +5949,9 @@ impl Screen {
         model: u32,
         remaining: i64,
     ) -> Result<(), String> {
+        self.modern_dashboard = None;
+        // With `capture` the tombstone's faces go to the modern engine's full-screen view.
+        self.begin_scene();
         self.frame[..320 * LOGICAL_HEIGHT].fill(0x00_00_00_00);
         // F917 draws on the full 320x200 logical screen, not the 320x158 flight
         // view: the tombstone's lower text would otherwise be clipped.
@@ -5250,12 +5967,72 @@ impl Screen {
             [0.0, 0.0, distance],
             crate::gameover::TOMBSTONE_LIGHT,
         )?;
-        self.draw_shapes_full(viewer, &frame.shapes);
+        if self.capture {
+            // F917 queues the whole tombstone under one depth key, so the original paints its
+            // faces in program order: the slab, then the lettering, the date and the flowers on
+            // it, not quite in the slab's plane (the depth test would hide them). A new batch,
+            // drawn over the last, starts at each face that overlaps one already in the batch on
+            // the screen; faces that do not overlap give the same picture in any order.
+            let bounds = |index: usize| {
+                let solid = frame.solids.get(index).and_then(Option::as_ref)?;
+                let mut low = [f64::MAX; 2];
+                let mut high = [f64::MIN; 2];
+                for &[x, y, z] in &solid.views {
+                    // F1479; a corner behind the eye covers everything.
+                    let z = f64::from(z);
+                    let point = if z < 64.0 {
+                        return Some([[f64::MIN; 2], [f64::MAX; 2]]);
+                    } else {
+                        [
+                            160.0 + 256.0 * f64::from(x) / z,
+                            79.0 - 256.0 * f64::from(y) / z,
+                        ]
+                    };
+                    for k in 0..2 {
+                        low[k] = low[k].min(point[k]);
+                        high[k] = high[k].max(point[k]);
+                    }
+                }
+                Some([low, high])
+            };
+            let overlap = |a: [[f64; 2]; 2], b: [[f64; 2]; 2]| {
+                (0..2).all(|k| a[0][k] <= b[1][k] && b[0][k] <= a[1][k])
+            };
+            let mut start = 0;
+            let mut seen: Vec<[[f64; 2]; 2]> = Vec::new();
+            for index in 0..=frame.shapes.len() {
+                let area = (index < frame.shapes.len())
+                    .then(|| bounds(index))
+                    .flatten();
+                let end = index == frame.shapes.len();
+                if end || area.is_some_and(|area| seen.iter().any(|&b| overlap(area, b))) {
+                    let solids =
+                        &frame.solids[start.min(frame.solids.len())..index.min(frame.solids.len())];
+                    let part = Frame {
+                        shapes: frame.shapes[start..index].to_vec(),
+                        solids: solids.to_vec(),
+                        light: frame.light,
+                        origin: frame.origin,
+                        ..Frame::default()
+                    };
+                    self.draw_frame(viewer, &part);
+                    start = index;
+                    seen.clear();
+                }
+                seen.extend(area);
+            }
+            self.end_scene(viewer, true);
+        } else {
+            self.draw_shapes_full(viewer, &frame.shapes);
+        }
         self.present();
         Ok(())
     }
 
     pub fn draw_model_viewer(&mut self, viewer: &ModelViewer) {
+        self.modern_dashboard = None;
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
         // Dark blue backdrop so black (unlit) faces stay visible as silhouettes.
         self.frame[..320 * VIEW_HEIGHT].fill(0x00_00_10_28);
         let model = viewer.model();
@@ -5322,6 +6099,9 @@ impl Screen {
     }
 
     pub fn draw_model_lab(&mut self, lab: &ModelLab) -> Result<(), String> {
+        self.modern_dashboard = None;
+        // A whole screen of its own: no 3-D view for the modern engine.
+        self.world = None;
         self.rect(0, 0, 320, 158, 0);
         self.text(3, 1, "STATION MODEL LAB - GAME PAUSED", 18);
         let model = lab.model();
@@ -5483,14 +6263,6 @@ fn ray_colour(shapes: &[Shape]) -> Option<u32> {
     })
 }
 
-/// The views `enhancement-13`'s fixed laser sight replaces: the first-person
-/// cockpit views (front, rear and the two turrets), not the external view.
-/// `enhancement-16`'s retrograde marker: a ring of this radius with a cross of
-/// this half-width, in amber.
-const RETROGRADE_RADIUS: i32 = 5;
-const RETROGRADE_ARM: i32 = 3;
-const RETROGRADE_INK: u32 = 0x00f0_a030;
-
 /// `enhancement-19`'s market marks: cheap (green), dear (orange), about average (grey).
 const TREND_LOW: u32 = 0x0040_d060;
 const TREND_HIGH: u32 = 0x00f0_7030;
@@ -5582,6 +6354,68 @@ fn decode_cabin(png: &[u8]) -> Result<Vec<u32>, String> {
         .chunks_exact(channels)
         .map(|p| (u32::from(p[0]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[2]))
         .collect())
+}
+
+#[cfg(test)]
+mod modern_screen_isolation_tests {
+    use super::*;
+
+    fn blank_screen() -> Screen {
+        let mut cabin = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut cabin, 320, 158);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&vec![0; 320 * 158 * 3]).unwrap();
+        }
+        let mut font = vec![0; 116 * 10];
+        for glyph in font.chunks_exact_mut(10) {
+            glyph[0] = 0x80;
+            glyph[9] = 5;
+        }
+        let panel = IndexedImage::new(1, 1, [0, 0], false, &[0]).unwrap();
+        Screen::from_assets(&cabin, &font, panel, [0; 128]).unwrap()
+    }
+
+    #[test]
+    fn modern_places_keep_the_scene_and_dashboard_visible() {
+        let mut screen = blank_screen();
+        screen.modern_console = true;
+        screen.draw(&Flight::default(), ViewState::default(), None, false, "");
+        assert!(screen.modern_dashboard().is_some());
+        screen.world = Some(crate::modern3d::World::default());
+        screen.draw_places(&["Hope".into()]);
+        assert!(screen.world().is_some());
+        assert!(screen.modern_dashboard().is_some());
+        assert_eq!(screen.frame[5 * 320 + 10], 0x101e2b);
+        assert!(screen
+            .text_layer
+            .glyphs
+            .iter()
+            .any(|glyph| glyph.colour == 0xe4f2fd));
+        assert_eq!(Screen::modern_place_row(100, 6), Some(0));
+        assert_eq!(Screen::modern_place_row(250, 6), Some(9));
+        assert_eq!(Screen::modern_place_row(100, 17), None);
+    }
+
+    #[test]
+    fn whole_screen_navigation_pages_drop_the_previous_modern_world() {
+        let mut screen = blank_screen();
+        screen.world = Some(crate::modern3d::World::default());
+        screen.draw_map("SYSTEMS", &[], 0, &[], "ENTER TO SELECT");
+        assert!(screen.world().is_none());
+
+        screen.world = Some(crate::modern3d::World::default());
+        screen.draw_nav_list(&[], "NO TARGET");
+        assert!(screen.world().is_none());
+
+        screen.world = Some(crate::modern3d::World::default());
+        screen.batches.push(Vec::new());
+        screen.begin_scene();
+        assert!(screen.world().is_none());
+        assert!(screen.batches.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -5811,6 +6645,38 @@ mod laser_sight_tests {
         }
         assert_eq!(seen[5], 0x00f000);
         assert_eq!(ray_colour(&[Shape::Point((0, 0), [1, 2, 3])]), None);
+    }
+}
+
+#[cfg(test)]
+mod market_readout_tests {
+    use super::*;
+
+    fn view(rows: usize, selected: usize, hover: Option<usize>) -> MarketView {
+        MarketView {
+            rows: (0..rows)
+                .map(|n| MarketRow {
+                    name: format!("Good {n}"),
+                    price: 100,
+                    stock: 1,
+                    held: 0,
+                    average: Some(100),
+                })
+                .collect(),
+            selected,
+            hover,
+            ..MarketView::default()
+        }
+    }
+
+    #[test]
+    fn the_average_follows_the_pointer_and_falls_back_to_the_selected_row() {
+        assert_eq!(view(10, 3, None).readout_row(), 3);
+        assert_eq!(view(10, 3, Some(7)).readout_row(), 7);
+        // Leaving the list returns to the selected row.
+        assert_eq!(view(10, 3, None).readout_row(), 3);
+        // A stale hover past the end of the list is ignored.
+        assert_eq!(view(10, 3, Some(12)).readout_row(), 3);
     }
 }
 

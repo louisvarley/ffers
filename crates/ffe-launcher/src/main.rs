@@ -8,16 +8,19 @@ mod checks;
 mod config;
 mod controls_ui;
 mod draw;
+mod ffed3d_assets;
 mod update;
 
 use checks::{Kind, Level, Report};
-use config::{Launcher, Videos};
+use config::{IntroChoice, Launcher, Videos};
 use draw::{Icon, CREAM, CYAN, DIM, OLIVE, PANEL, VERIFIED};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, TextureHandle,
     UiBuilder, Vec2,
 };
-use ffe_rs::display::{Filter, FitMode, PixelAspect};
+use ffe_rs::display::{Filter, FitMode, PixelAspect, RenderMode};
+use ffe_rs::enhancements::catalog::{self, Entry, Group};
+use ffe_rs::modern::Graphics;
 use ffe_rs::prefs;
 use ffe_rs::settings::{self, Config};
 use std::path::{Path, PathBuf};
@@ -119,12 +122,23 @@ enum UpdateState {
     Failed(String),
 }
 
+enum ArtInstallState {
+    Installing {
+        receive: Receiver<ffed3d_assets::InstallEvent>,
+        progress: f32,
+        phase: &'static str,
+    },
+    Failed(String),
+}
+
 struct App {
     root: PathBuf,
     saves: PathBuf,
     launcher: Launcher,
     /// Where the game videos are, and how many (AVI files).
     videos: Videos,
+    /// The Elite II folder last looked in, and whether its intro loads.
+    elite_ii_seen: Option<(PathBuf, bool)>,
     config: Config,
     page: Page,
     tab: Tab,
@@ -137,6 +151,7 @@ struct App {
     /// The folder the launcher's program files are in (and updates are written to).
     install_dir: PathBuf,
     update: UpdateState,
+    ffed3d_install: Option<ArtInstallState>,
     /// The action whose new Custom binding the Controls tab is waiting for a press of.
     listening: Option<ffe_rs::input::Action>,
     /// The controller reader the Controls tab uses to hear a binding (made when first needed).
@@ -145,7 +160,7 @@ struct App {
     control_filter: String,
     /// "Reset all" is waiting for a yes.
     confirm_reset: bool,
-    /// The Enhancements page's chosen category ([`ENHANCEMENT_GROUPS`] index;
+    /// The Enhancements page's chosen category ([`catalog::GROUPS`] index;
     /// `None` shows every group).
     enhancement_group: Option<usize>,
     /// The Enhancements page's search text.
@@ -168,6 +183,7 @@ impl App {
             saves,
             launcher,
             videos,
+            elite_ii_seen: None,
             config,
             page: Page::Play,
             tab: Tab::Display,
@@ -181,6 +197,7 @@ impl App {
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from(".")),
             update: UpdateState::Idle,
+            ffed3d_install: None,
             listening: None,
             pads: None,
             control_filter: String::new(),
@@ -378,6 +395,7 @@ impl App {
 
     fn poll(&mut self) {
         self.poll_update();
+        self.poll_ffed3d_install();
         let mut finished = Vec::new();
         self.jobs.retain(|(job, receive)| match receive.try_recv() {
             Ok(report) => {
@@ -420,6 +438,125 @@ impl App {
         }
     }
 
+    fn poll_ffed3d_install(&mut self) {
+        let Some(ArtInstallState::Installing {
+            receive,
+            mut progress,
+            mut phase,
+        }) = self.ffed3d_install.take()
+        else {
+            return;
+        };
+        loop {
+            match receive.try_recv() {
+                Ok(ffed3d_assets::InstallEvent::Downloading(value)) => {
+                    progress = value.clamp(0.0, 1.0);
+                    phase = "Downloading FFED3D-AJ art";
+                }
+                Ok(ffed3d_assets::InstallEvent::Extracting) => {
+                    progress = 0.94;
+                    phase = "Extracting model and texture files";
+                }
+                Ok(ffed3d_assets::InstallEvent::Installing) => {
+                    progress = 0.98;
+                    phase = "Installing the art files";
+                }
+                Ok(ffed3d_assets::InstallEvent::Finished(Ok(count))) => {
+                    self.notice =
+                        Some((Level::Good, format!("Installed {count} FFED3D art files.")));
+                    self.ffed3d_install = None;
+                    return;
+                }
+                Ok(ffed3d_assets::InstallEvent::Finished(Err(error))) => {
+                    self.ffed3d_install = Some(ArtInstallState::Failed(error));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.ffed3d_install = Some(ArtInstallState::Installing {
+                        receive,
+                        progress,
+                        phase,
+                    });
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ffed3d_install = Some(ArtInstallState::Failed(
+                        "The FFED3D download stopped unexpectedly.".to_owned(),
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn start_ffed3d_install(&mut self) {
+        if matches!(
+            self.ffed3d_install,
+            Some(ArtInstallState::Installing { .. })
+        ) {
+            return;
+        }
+        let root = self.root.clone();
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = ffed3d_assets::install(&root, send.clone());
+            let _ = send.send(ffed3d_assets::InstallEvent::Finished(outcome));
+        });
+        self.ffed3d_install = Some(ArtInstallState::Installing {
+            receive,
+            progress: 0.0,
+            phase: "Checking for saved archive",
+        });
+    }
+
+    fn ffed3d_popup(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.ffed3d_install.as_ref() else {
+            return;
+        };
+        let mut close = false;
+        let mut retry = false;
+        egui::Modal::new(egui::Id::new("ffed3d_assets_popup"))
+            .frame(popup_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.heading("Modern graphics need FFED3D art");
+                ui.add_space(8.0);
+                match state {
+                    ArtInstallState::Installing { progress, phase, .. } => {
+                        ui.label(*phase);
+                        ui.add(
+                            egui::ProgressBar::new(*progress)
+                                .desired_width(ui.available_width())
+                                .show_percentage(),
+                        );
+                        ui.label("The archive is about 1.05 GB. Download and installation can take a while.");
+                        ui.add_space(12.0);
+                        ui.spinner();
+                    }
+                    ArtInstallState::Failed(error) => {
+                        ui.label(format!(
+                            "The FFED3D art could not be installed. A completed archive is kept as FFED3DAJ.zip in the game folder; an interrupted download is kept as FFED3DAJ.zip.part so it can resume.\n\n{error}"
+                        ));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Retry / resume").clicked() {
+                                retry = true;
+                            }
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                }
+            });
+        if retry {
+            self.start_ffed3d_install();
+        }
+        if close {
+            self.ffed3d_install = None;
+        }
+    }
+
     fn verify_game_folder(&mut self, path: PathBuf) {
         let next = config::detect_game(&path).unwrap_or(path);
         if let Err(error) = config::invalidate_assets(&self.root, &self.launcher.game, &next) {
@@ -433,6 +570,57 @@ impl App {
         self.save_launcher();
         self.game_report = None;
         self.start(Job::Game);
+    }
+
+    /// Whether the chosen Elite II folder has an intro to show. Reading it
+    /// means reading the disc image, so the answer is kept for the folder.
+    fn elite_ii_found(&mut self) -> bool {
+        let folder = &self.launcher.elite_ii;
+        match &self.elite_ii_seen {
+            Some((seen, found)) if seen == folder => *found,
+            _ => {
+                let found = ffe_content::fe2_intro::load(folder).is_ok();
+                self.elite_ii_seen = Some((folder.clone(), found));
+                found
+            }
+        }
+    }
+
+    /// The Play page's choice of intro, with the Elite II folder when wanted.
+    fn intro_row(&mut self, ui: &mut egui::Ui) {
+        let elite = self.launcher.intro == IntroChoice::EliteIi;
+        let found = elite && self.elite_ii_found();
+        let about = match self.launcher.intro {
+            IntroChoice::FirstEncounters => "The First Encounters intro.".to_owned(),
+            IntroChoice::None => "Go straight to the game.".to_owned(),
+            IntroChoice::EliteIi if found => {
+                format!("Your Elite II intro, from {}", self.launcher.elite_ii.display())
+            }
+            IntroChoice::EliteIi => "A built-in flight in to Earth's starport. Choose your                  Frontier: Elite II folder (English DOS) to show its intro instead."
+                .to_owned(),
+        };
+        let mut picked = None;
+        option_row(ui, "Intro", &about, |ui| {
+            choice(
+                ui,
+                &mut self.launcher.intro,
+                &[
+                    (IntroChoice::FirstEncounters, "First Encounters"),
+                    (IntroChoice::EliteIi, "Frontier"),
+                    (IntroChoice::None, "None"),
+                ],
+            );
+            if elite && ui.button("Folder...").clicked() {
+                picked = pick_folder(
+                    "Choose your Frontier: Elite II folder",
+                    &self.launcher.elite_ii,
+                );
+            }
+        });
+        if let Some(path) = picked {
+            self.launcher.elite_ii = path;
+            self.elite_ii_seen = None;
+        }
     }
 
     /// Look for the videos again: the player's folder, else the game's `DATA`.
@@ -482,6 +670,12 @@ impl App {
         if !self.game_ok() || self.busy(Job::Game) || self.child.is_some() {
             return;
         }
+        if self.config.display.graphics == ffe_rs::modern::Graphics::Modern
+            && !ffed3d_assets::is_installed(&self.root)
+        {
+            self.start_ffed3d_install();
+            return;
+        }
         self.save_config();
         let Some(game) = config::game_executable() else {
             self.notice = Some((
@@ -497,8 +691,16 @@ impl App {
         if let Some(videos) = self.videos.folder.as_ref().filter(|_| self.videos.found()) {
             command.arg("--videos").arg(videos);
         }
-        if self.launcher.skip_intro {
-            command.arg("--skip-intro");
+        command
+            .arg("--accurate-earth")
+            .arg(if self.launcher.accurate_earth {
+                "on"
+            } else {
+                "off"
+            });
+        command.arg("--intro").arg(self.launcher.intro.code());
+        if self.launcher.intro == IntroChoice::EliteIi {
+            command.arg("--elite-ii").arg(&self.launcher.elite_ii);
         }
         if self.launcher.record {
             let dir = self.root.join("recordings");
@@ -546,6 +748,10 @@ impl eframe::App for App {
         if !self.jobs.is_empty()
             || self.child.is_some()
             || matches!(
+                self.ffed3d_install,
+                Some(ArtInstallState::Installing { .. })
+            )
+            || matches!(
                 self.update,
                 UpdateState::Checking(_) | UpdateState::Installing(..)
             )
@@ -575,7 +781,16 @@ impl eframe::App for App {
                 self.sidebar(ui, &rect);
                 match self.page {
                     Page::Play => self.play(ui, &rect),
-                    Page::Settings => self.settings(ui, rect(309.0, 372.0, 1515.0, 932.0)),
+                    Page::Settings => {
+                        let before = self.config.display.graphics;
+                        self.settings(ui, rect(309.0, 372.0, 1515.0, 932.0));
+                        if before != ffe_rs::modern::Graphics::Modern
+                            && self.config.display.graphics == ffe_rs::modern::Graphics::Modern
+                            && !ffed3d_assets::is_installed(&self.root)
+                        {
+                            self.start_ffed3d_install();
+                        }
+                    }
                     Page::Enhancements => {
                         self.enhancements(ui, rect(309.0, 372.0, 1515.0, 932.0));
                     }
@@ -584,6 +799,7 @@ impl eframe::App for App {
                 self.footer(ui, &at);
             });
         self.update_popup(ctx);
+        self.ffed3d_popup(ctx);
     }
 }
 
@@ -892,34 +1108,71 @@ impl App {
                 );
             },
         );
+        section(ui, "Rendering");
+        option_row(
+            ui,
+            "Graphics engine",
+            "Classic uses the original graphics. Modern uses FFED3D assets and higher-resolution planet rendering; it requires Hardware mode. The first time you enable Modern, the launcher downloads about 1 GB of art.",
+            |ui| {
+                choice(
+                    ui,
+                    &mut display.graphics,
+                    &[
+                        (ffe_rs::modern::Graphics::Classic, "Classic"),
+                        (ffe_rs::modern::Graphics::Modern, "Modern"),
+                    ],
+                );
+                if display.graphics == ffe_rs::modern::Graphics::Modern {
+                    display.render = RenderMode::Hardware;
+                }
+            },
+        );
+        option_row(
+            ui,
+            "Rendering mode",
+            "Software scales the picture with the processor. Hardware uses the graphics card, which \
+             keeps big windows and 4K screens smooth and adds the Sharp, Smooth and CRT filters. \
+             If no graphics card is found the game uses Software.",
+            |ui| {
+                let modern = display.graphics == ffe_rs::modern::Graphics::Modern;
+                let mut index = if modern { 0 } else { usize::from(display.render == RenderMode::Hardware) };
+                let labels = if modern { vec!["Hardware".to_owned()] } else { vec!["Software".to_owned(), "Hardware".to_owned()] };
+                if combo(
+                    ui,
+                    "render_mode",
+                    &mut index,
+                    &labels,
+                ) {
+                    display.render = if index == 1 {
+                        RenderMode::Hardware
+                    } else {
+                        RenderMode::Software
+                    };
+                }
+                if modern {
+                    display.render = RenderMode::Hardware;
+                }
+            },
+        );
+        // A filter only Hardware has gives way to Nearest when the mode goes back to Software.
+        if !display.filter.available(display.render) {
+            display.filter = Filter::Nearest;
+        }
         section(ui, "Video filter");
-        filter_list(ui, &mut display.filter);
-        section(ui, "CRT effect");
+        filter_list(ui, &mut display.filter, display.render);
+        section(ui, "Scanlines");
         option_row(
             ui,
             "Scanlines",
-            "Dark lines between the picture's rows, like the original's monitor.",
+            if display.render == RenderMode::Hardware {
+                "Dark lines between the picture's rows with a phosphor mask and a light vignette: a CRT monitor's look."
+            } else {
+                "Dark lines between the picture's rows, like the original's monitor."
+            },
             |ui| {
                 toggle(ui, &mut display.scanlines);
             },
         );
-        if display.scanlines {
-            option_row(ui, "Scanline strength", "How dark the lines are.", |ui| {
-                let mut percent = (display.scanline_intensity * 100.0).round() as u32;
-                choice(
-                    ui,
-                    &mut percent,
-                    &[
-                        (20, "20%"),
-                        (30, "30%"),
-                        (50, "50%"),
-                        (70, "70%"),
-                        (90, "90%"),
-                    ],
-                );
-                display.scanline_intensity = percent as f32 / 100.0;
-            });
-        }
     }
 
     fn game_tab(&mut self, ui: &mut egui::Ui) {
@@ -988,7 +1241,9 @@ impl App {
         let before = self.config.clone();
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             let total = settings::Enhancements::KEYS.len();
-            let on = (0..total).filter(|slot| self.enhancement_on(*slot)).count();
+            let on = catalog::entries()
+                .filter(|entry| self.enhancement_on(entry.key))
+                .count();
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Enhancements")
@@ -1056,14 +1311,16 @@ impl App {
         }
     }
 
-    fn enhancement_on(&mut self, slot: usize) -> bool {
-        self.config.enhancements.slot(slot).is_some_and(|on| *on)
+    fn enhancement_on(&mut self, key: &str) -> bool {
+        self.config.enhancements.by_key(key).is_some_and(|on| *on)
     }
 
     /// The category column: every group with its on/total badge, "All" first.
     fn enhancement_categories(&mut self, ui: &mut egui::Ui) {
         let total = settings::Enhancements::KEYS.len();
-        let on = (0..total).filter(|slot| self.enhancement_on(*slot)).count();
+        let on = catalog::entries()
+            .filter(|entry| self.enhancement_on(entry.key))
+            .count();
         let searching = !self.enhancement_search.trim().is_empty();
         if category_row(
             ui,
@@ -1076,14 +1333,14 @@ impl App {
             self.enhancement_search.clear();
         }
         ui.add_space(6.0);
-        for (index, group) in ENHANCEMENT_GROUPS.iter().enumerate() {
+        for (index, group) in catalog::GROUPS.iter().enumerate() {
             let on = group
-                .items
+                .entries
                 .iter()
-                .filter(|item| self.enhancement_on(item.slot))
+                .filter(|item| self.enhancement_on(item.key))
                 .count();
             let selected = self.enhancement_group == Some(index) && !searching;
-            if category_row(ui, group.heading, on, group.items.len(), selected) {
+            if category_row(ui, group.heading, on, group.entries.len(), selected) {
                 self.enhancement_group = Some(index);
                 self.enhancement_search.clear();
             }
@@ -1095,14 +1352,16 @@ impl App {
         let query = self.enhancement_search.trim().to_lowercase();
         let searching = !query.is_empty();
         let mut shown = 0;
-        for (index, group) in ENHANCEMENT_GROUPS.iter().enumerate() {
+        // The engine chosen in Settings: what it cannot run is greyed.
+        let engine = self.config.display.graphics;
+        for (index, group) in catalog::GROUPS.iter().enumerate() {
             if !searching && self.enhancement_group.is_some_and(|chosen| chosen != index) {
                 continue;
             }
-            let items: Vec<&Enhancement> = group
-                .items
+            let items: Vec<&Entry> = group
+                .entries
                 .iter()
-                .filter(|item| !searching || item.matches(&query))
+                .filter(|item| !searching || matches(item, &query))
                 .collect();
             if items.is_empty() {
                 continue;
@@ -1110,13 +1369,13 @@ impl App {
             shown += items.len();
             self.group_header(ui, group, !searching);
             for item in items {
-                let needs = item.needs.map(|slot| (slot, self.enhancement_on(slot)));
+                let needs = item.needs.map(|key| (key, self.enhancement_on(key)));
                 let value = self
                     .config
                     .enhancements
-                    .slot(item.slot)
+                    .by_key(item.key)
                     .expect("one toggle per listed enhancement");
-                enhancement_card(ui, item, value, needs);
+                enhancement_card(ui, item, value, needs, engine);
             }
             if group.living_settings {
                 self.living_settings_card(ui);
@@ -1137,7 +1396,7 @@ impl App {
     }
 
     /// A group's title and blurb, with All on / All off for the whole group.
-    fn group_header(&mut self, ui: &mut egui::Ui, group: &EnhancementGroup, buttons: bool) {
+    fn group_header(&mut self, ui: &mut egui::Ui, group: &Group, buttons: bool) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(
@@ -1158,8 +1417,8 @@ impl App {
                         set = Some(true);
                     }
                     if let Some(on) = set {
-                        for item in group.items {
-                            if let Some(value) = self.config.enhancements.slot(item.slot) {
+                        for item in group.entries {
+                            if let Some(value) = self.config.enhancements.by_key(item.key) {
                                 *value = on;
                             }
                         }
@@ -1175,7 +1434,7 @@ impl App {
 
     /// The Living galaxy's two numbers (`living.density`, `living.max_ships`).
     fn living_settings_card(&mut self, ui: &mut egui::Ui) {
-        let living = self.enhancement_on(LIVING_GALAXY_SLOT);
+        let living = self.enhancement_on(catalog::LIVING_GALAXY);
         let config = &mut self.config;
         card(ui, false, |ui| {
             ui.label(
@@ -1223,299 +1482,45 @@ Enter and right Shift raise and lower the speed; A and Z pitch, comma and full s
 const MODERN_CONTROLS: &str = "W and S raise and lower the speed, the arrow keys pitch and yaw, \
 Q and E roll. The mouse does not steer.";
 
-/// One enhancement card: `slot` is its position in
-/// `ffe_rs::settings::Enhancements::KEYS`, with the title and description the
-/// launcher shows.
-struct Enhancement {
-    slot: usize,
-    title: &'static str,
-    about: &'static str,
-    /// A tip shown under the description.
-    note: Option<&'static str>,
-    /// The slot of an enhancement this one has no effect without.
-    needs: Option<usize>,
+/// The title of the enhancement `key`, for "needs" lines.
+fn enhancement_title(key: &str) -> &'static str {
+    catalog::entry(key).map_or("another enhancement", |entry| entry.title)
 }
 
-impl Enhancement {
-    /// Whether the lower-case search `query` is in the title, description or note.
-    fn matches(&self, query: &str) -> bool {
-        [Some(self.title), Some(self.about), self.note]
-            .into_iter()
-            .flatten()
-            .any(|text| text.to_lowercase().contains(query))
-    }
+/// Whether the search `query` (lower case) is in the title, description or note.
+fn matches(entry: &Entry, query: &str) -> bool {
+    [Some(entry.title), Some(entry.about), entry.note]
+        .into_iter()
+        .flatten()
+        .any(|text| text.to_lowercase().contains(query))
 }
 
-/// A category of related enhancements, in display order; the headers follow
-/// `docs/notes/enhancements.md`.
-struct EnhancementGroup {
-    heading: &'static str,
-    /// One line under the heading.
-    blurb: &'static str,
-    items: &'static [Enhancement],
-    /// The group ends with the Living galaxy's density and ship-cap card.
-    living_settings: bool,
-}
-
-/// `Living galaxy`'s slot, which its companions and the traffic card need.
-const LIVING_GALAXY_SLOT: usize = 19;
-
-const ENHANCEMENT_GROUPS: [EnhancementGroup; 7] = [
-    EnhancementGroup {
-        heading: "Combat",
-        blurb: "Weapons, missiles and targeting.",
-        living_settings: false,
-        items: &[
-            Enhancement {
-                slot: 9,
-                title: "Combat Targeting Computer",
-                about: "A dashboard button lists the ships around you, coloured by threat; \
-                        click one to target it. The selected ship's readout shows its \
-                        registration and commander.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 8,
-                title: "NPC relative speed",
-                about: "The selected ship's hull and shield readout also shows its speed \
-                        relative to yours.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 10,
-                title: "Edge target indicator",
-                about: "An arrow at the edge of the view points to the selected target when \
-                        it is off screen.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 12,
-                title: "Fixed laser sight",
-                about: "In first-person views (front, rear and turrets) the laser is drawn as \
-                        a clean line from the bottom of the view to the reticle instead of from \
-                        the gun mount. External views are unchanged.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 0,
-                title: "Turrets turn while paused",
-                about: "Turrets keep tracking their target while time is paused.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 1,
-                title: "Missiles ignore their launcher",
-                about: "A missile's collision test ignores the ship that fired it, so it never \
-                        hits its own launcher as it leaves.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 5,
-                title: "Missiles use swept collision",
-                about: "A missile is tested along its whole path each frame, so a fast missile \
-                        cannot step past a thin target between two checks.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 7,
-                title: "ECM stops NN500 missiles",
-                about: "The ECM can disable NN500-series missiles as well as the standard ones.",
-                note: None,
-                needs: None,
-            },
-        ],
-    },
-    EnhancementGroup {
-        heading: "Flight",
-        blurb: "What the cockpit shows while you fly.",
-        living_settings: false,
-        items: &[Enhancement {
-            slot: 14,
-            title: "Velocity markers",
-            about: "The velocity marker shows which way you are moving in every first-person \
-                    view, not just the front, and an amber ring and cross marks the opposite \
-                    direction: point the nose at it to brake.",
-            note: None,
-            needs: None,
-        }],
-    },
-    EnhancementGroup {
-        heading: "Autopilot",
-        blurb: "How the autopilot plans, brakes and avoids collisions.",
-        living_settings: false,
-        items: &[
-            Enhancement {
-                slot: 2,
-                title: "Route around planets",
-                about: "Before each leg the autopilot checks the path against nearby bodies and \
-                        adds a waypoint when the direct line would hit one, such as a trip \
-                        between two ports on the same planet.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 3,
-                title: "Brake with retro thrust and gravity",
-                about: "The braking point is worked out from the ship's weaker retro thrust and \
-                        the local gravity, whatever the time acceleration, so approaches do not \
-                        overshoot into the ground.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 4,
-                title: "Collision test against every body",
-                about: "Collisions are tested against every body in range, not just the one the \
-                        ship is flying relative to. A starport's own pads always come first.",
-                note: None,
-                needs: None,
-            },
-        ],
-    },
-    EnhancementGroup {
-        heading: "Missions",
-        blurb: "Contract fixes and tracking.",
-        living_settings: false,
-        items: &[
-            Enhancement {
-                slot: 15,
-                title: "Mission tracker",
-                about: "Your most urgent contract stays at the top of the flight view: where to \
-                        go, how many jumps and how long is left. Every contract's destination is \
-                        marked on the galaxy map; click it to plot a course.",
-                note: Some("The map markers need the Enhanced galaxy map."),
-                needs: None,
-            },
-            Enhancement {
-                slot: 6,
-                title: "Mission fixes",
-                about: "Corrections from the known-issues list: assassination kill credit, \
-                        hitch-hiker completion, early medals, the hidden Alioth deadline, \
-                        blocked docking bays, and mission dialogues under accelerated time.",
-                note: None,
-                needs: None,
-            },
-        ],
-    },
-    EnhancementGroup {
-        heading: "Navigation",
-        blurb: "The galaxy map and hyperspace.",
-        living_settings: false,
-        items: &[
-            Enhancement {
-                slot: 11,
-                title: "Enhanced galaxy map",
-                about: "A clearer, modern galaxy map with multi-jump route planning, system \
-                        information, and markers for Sol and your current location.",
-                note: Some("Best with Elite Dangerous hyperspace."),
-                needs: None,
-            },
-            Enhancement {
-                slot: 13,
-                title: "Elite Dangerous hyperspace",
-                about: "Hyperspace with streaking stars, a countdown and new sounds, inspired by \
-                        Elite Dangerous.",
-                note: None,
-                needs: None,
-            },
-        ],
-    },
-    EnhancementGroup {
-        heading: "Stations",
-        blurb: "Markets, saving and crew.",
-        living_settings: false,
-        items: &[
-            Enhancement {
-                slot: 17,
-                title: "Market price guide",
-                about: "Each market price is marked against the galactic average: a green down \
-                        arrow when it is cheap here, an orange up arrow when it is dear, a dash \
-                        when it is within 10%. The selected commodity's average shows at the \
-                        lower left.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 16,
-                title: "Autosave on docking",
-                about: "Saves to its own Autosave slot every time you dock at a station or land \
-                        at a starport. Your own saves are never touched.",
-                note: None,
-                needs: None,
-            },
-            Enhancement {
-                slot: 18,
-                title: "No crew requirement",
-                about: "Larger ships can launch without their full crew. In the original you \
-                        must hire exactly the crew the ship needs from the bulletin board before \
-                        you may launch.",
-                note: None,
-                needs: None,
-            },
-        ],
-    },
-    EnhancementGroup {
-        heading: "Living galaxy",
-        blurb: "Named ships with their own journeys, fights and radio.",
-        living_settings: true,
-        items: &[
-            Enhancement {
-                slot: LIVING_GALAXY_SLOT,
-                title: "Living galaxy",
-                about: "Ships become people with names, jobs and journeys. Traders fly real \
-                        routes between systems and move on whether or not you are there; \
-                        liners, freighter convoys, miners, patrols and smugglers have their own \
-                        business. Added on top of the original's traffic, never replacing it, \
-                        and never touching mission ships.",
-                note: Some("Uses its own random numbers: the original's traffic is unchanged."),
-                needs: None,
-            },
-            Enhancement {
-                slot: 20,
-                title: "Persistent NPCs",
-                about: "Saves remember every ship's identity and journey in a .galaxy.json file \
-                        beside the save, so a trader you met is found again where its journey \
-                        took it. Off, the galaxy starts afresh each session.",
-                note: None,
-                needs: Some(LIVING_GALAXY_SLOT),
-            },
-            Enhancement {
-                slot: 21,
-                title: "NPC conflict",
-                about: "Pirates attack traders, police answer distress calls and call for help \
-                        when outnumbered, bounty hunters chase wanted ships and navies clash at \
-                        borders. Ships value their lives: they dump cargo, flee, eject and \
-                        remember who helped or hurt them.",
-                note: None,
-                needs: Some(LIVING_GALAXY_SLOT),
-            },
-            Enhancement {
-                slot: 22,
-                title: "Radio chatter",
-                about: "Radio messages in the message area: clearance requests, maydays, police \
-                        warnings, pirate demands, thanks. Every message comes from something \
-                        that actually happened, and chatter is rate limited.",
-                note: None,
-                needs: Some(LIVING_GALAXY_SLOT),
-            },
-        ],
-    },
-];
-
-/// The title of the enhancement in `slot`, for "needs" lines.
-fn enhancement_title(slot: usize) -> &'static str {
-    ENHANCEMENT_GROUPS
-        .iter()
-        .flat_map(|group| group.items)
-        .find(|item| item.slot == slot)
-        .map_or("another enhancement", |item| item.title)
+/// An engine's name tag on a card: lit when the enhancement supports it.
+fn engine_tag(ui: &mut egui::Ui, name: &str, supported: bool) {
+    let colour = if supported {
+        CYAN
+    } else {
+        DIM.gamma_multiply(0.45)
+    };
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0_f32, colour))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            let text = RichText::new(name)
+                .font(draw::font(13.0, draw::BOLD))
+                .color(colour);
+            let text = if supported {
+                text
+            } else {
+                text.strikethrough()
+            };
+            ui.label(text).on_hover_text(if supported {
+                format!("Works with the {name} graphics engine.")
+            } else {
+                format!("Not available with the {name} graphics engine.")
+            });
+        });
 }
 
 /// One row of the Enhancements page's category column: its name and an
@@ -1618,20 +1623,27 @@ fn needs_line(ui: &mut egui::Ui, title: &str) {
 /// the switch on the right. `needs` is the depended-on slot and whether it is on.
 fn enhancement_card(
     ui: &mut egui::Ui,
-    item: &Enhancement,
+    item: &Entry,
     value: &mut bool,
-    needs: Option<(usize, bool)>,
+    needs: Option<(&str, bool)>,
+    engine: Graphics,
 ) {
-    let lit = *value;
+    let available = item.engines.supports(engine);
+    let lit = *value && available;
     card(ui, lit, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - 80.0).max(200.0));
-                ui.label(
-                    RichText::new(item.title)
-                        .font(draw::font(20.0, draw::BOLD))
-                        .color(CREAM),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(item.title)
+                            .font(draw::font(20.0, draw::BOLD))
+                            .color(if available { CREAM } else { DIM }),
+                    );
+                    ui.add_space(6.0);
+                    engine_tag(ui, "Classic", item.engines.supports(Graphics::Classic));
+                    engine_tag(ui, "Modern", item.engines.supports(Graphics::Modern));
+                });
                 ui.label(RichText::new(item.about).color(DIM));
                 if let Some(note) = item.note {
                     ui.label(
@@ -1640,22 +1652,35 @@ fn enhancement_card(
                             .color(CYAN),
                     );
                 }
-                if let Some((slot, false)) = needs {
-                    needs_line(ui, enhancement_title(slot));
+                if let Some((key, false)) = needs {
+                    needs_line(ui, enhancement_title(key));
+                }
+                if !available {
+                    let name = match engine {
+                        Graphics::Classic => "Classic",
+                        Graphics::Modern => "Modern",
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "Not available with the {name} engine chosen in Settings. \
+                             Your choice is kept for the other."
+                        ))
+                        .color(WARNING),
+                    );
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                toggle(ui, value);
+                ui.add_enabled_ui(available, |ui| toggle(ui, value));
             });
         });
     });
 }
 
 /// Every video filter the game offers, with what each does.
-const FILTERS: [(Filter, &str, &str); 4] = [
+const FILTERS: [(Filter, &str, &str); 6] = [
     (
         Filter::Nearest,
-        "Nearest",
+        "Crisp",
         "Sharp square pixels: the original look.",
     ),
     (
@@ -1673,11 +1698,20 @@ const FILTERS: [(Filter, &str, &str); 4] = [
         "Scale2x",
         "A fast edge-directed doubling that keeps edges sharper than xBRZ.",
     ),
+    (
+        Filter::Sharp,
+        "Sharp",
+        "Crisp pixels at any window size, blended only at the seams.",
+    ),
+    (Filter::Bicubic, "Smooth", "A soft, clean bicubic scale."),
 ];
 
-/// All the filters at once, one per row, the chosen one marked.
-fn filter_list(ui: &mut egui::Ui, current: &mut Filter) {
+/// The filters `mode` offers, one per row, the chosen one marked.
+fn filter_list(ui: &mut egui::Ui, current: &mut Filter, mode: RenderMode) {
     for (filter, name, about) in FILTERS {
+        if !filter.available(mode) {
+            continue;
+        }
         let selected = *current == filter;
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
@@ -2228,9 +2262,15 @@ impl App {
                         combo(ui, "start-location", &mut start, &labels);
                     });
                     self.launcher.start = config::STARTS[start].0;
-                    option_row(ui, "Skip intro", "Go straight to the game.", |ui| {
-                        toggle(ui, &mut self.launcher.skip_intro);
-                    });
+                    self.intro_row(ui);
+                    option_row(
+                        ui,
+                        "Accurate Earth",
+                        "Sol's Earth with the real continents, and its starports in London, Paris, Tokyo and the rest. Off leaves the original's brown Earth.",
+                        |ui| {
+                            toggle(ui, &mut self.launcher.accurate_earth);
+                        },
+                    );
                     if self.launcher != before {
                         self.save_launcher();
                     }

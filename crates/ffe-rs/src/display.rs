@@ -4,8 +4,11 @@
 //! mode: 320x200 on a 4:3 monitor means the pixels are 1.2 times taller than
 //! they are wide (`CLS-002`). The port keeps that 320x200 buffer authoritative
 //! (`screen::Screen::logical_pixels`) and scales it here, after the frame is
-//! composed. Nothing in this module changes the game's pixels, its captures or
-//! the simulation.
+//! composed. Nothing in this module changes the game's pixels or the simulation.
+//!
+//! Classic goes through this file's own scaler, or `gpu` in Hardware mode. The
+//! Modern engine (`modern`, `modern3d`) draws into the same fitted rectangle,
+//! through its own Vulkan swapchain (`modern_present`) where it can.
 //!
 //! The presenter is deliberately its own small scaler rather than minifb's
 //! `Scale` option: minifb can stretch a buffer to the window, but it cannot
@@ -27,7 +30,13 @@
 //! `docs/ARCHITECTURE.md` §2.2).
 
 use crate::indexed::{LOGICAL_HEIGHT, LOGICAL_WIDTH};
+use crate::modern::{Graphics, ModernRenderer};
+use crate::modern3d::{Gpu3d, World};
 use minifb::{Scale, ScaleMode, Window, WindowOptions};
+
+/// How dark Software mode's scanlines are. Hardware mode's scanlines are the CRT look instead
+/// (`crate::gpu`); neither has a strength setting.
+pub const SOFTWARE_SCANLINES: f32 = 0.30;
 
 /// The smallest window scale the Display Options page offers.
 pub const MIN_SCALE: u32 = 1;
@@ -60,6 +69,34 @@ impl FitMode {
     }
 }
 
+/// How the finished frame reaches the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RenderMode {
+    /// The processor scales the frame (the original path, and the default).
+    #[default]
+    Software,
+    /// The graphics card scales the frame (`crate::gpu`), which adds the Sharp, Smooth and CRT
+    /// filters. If no graphics card or driver is found the window uses Software instead.
+    Hardware,
+}
+
+impl RenderMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Software => "software",
+            Self::Hardware => "hardware",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "software" => Some(Self::Software),
+            "hardware" => Some(Self::Hardware),
+            _ => None,
+        }
+    }
+}
+
 /// The scaling filter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Filter {
@@ -71,6 +108,11 @@ pub enum Filter {
     XbrzX2,
     /// Scale2x: Fast edge-directed scaling.
     Scale2x,
+    /// Sharp bilinear (GPU presenter): crisp pixels at any scale, smoothed only at the seams.
+    /// Without the GPU presenter this shows as `Linear`.
+    Sharp,
+    /// Catmull-Rom bicubic (GPU presenter). Without the GPU presenter this shows as `Linear`.
+    Bicubic,
 }
 
 impl Filter {
@@ -80,6 +122,8 @@ impl Filter {
             Self::Linear => "linear",
             Self::XbrzX2 => "xbrz-2x",
             Self::Scale2x => "scale2x",
+            Self::Sharp => "sharp",
+            Self::Bicubic => "bicubic",
         }
     }
 
@@ -92,14 +136,28 @@ impl Filter {
             // of it loads as xBRZ 2x instead of discarding the whole file.
             "xbrz-3x" => Some(Self::XbrzX2),
             "scale2x" => Some(Self::Scale2x),
+            "sharp" => Some(Self::Sharp),
+            "bicubic" => Some(Self::Bicubic),
+            // The CRT filter became the scanlines option; a saved choice of it loads as Sharp.
+            "crt" => Some(Self::Sharp),
             _ => None,
         }
+    }
+
+    /// Whether only the Hardware render mode has this filter: Software offers Nearest alone.
+    pub fn needs_gpu(self) -> bool {
+        !matches!(self, Self::Nearest)
+    }
+
+    /// Whether this filter is offered in `mode`.
+    pub fn available(self, mode: RenderMode) -> bool {
+        mode == RenderMode::Hardware || !self.needs_gpu()
     }
 
     /// Returns the upscaling factor applied before window scaling.
     pub fn upscale_factor(self) -> usize {
         match self {
-            Self::Nearest | Self::Linear => 1,
+            Self::Nearest | Self::Linear | Self::Sharp | Self::Bicubic => 1,
             Self::XbrzX2 | Self::Scale2x => 2,
         }
     }
@@ -151,8 +209,11 @@ pub struct DisplaySettings {
     pub aspect: PixelAspect,
     /// CRT scanline effect enabled.
     pub scanlines: bool,
-    /// Scanline intensity (0.0 = off, 1.0 = full black lines).
-    pub scanline_intensity: f32,
+    /// Software (the processor) or Hardware (the graphics card) scaling; read when the window
+    /// opens.
+    pub render: RenderMode,
+    /// Classic draws through the original raster path; Modern requires hardware presentation.
+    pub graphics: crate::modern::Graphics,
 }
 
 impl Eq for DisplaySettings {} // f32 fields are always finite, so Eq is safe
@@ -167,7 +228,8 @@ impl Default for DisplaySettings {
             filter: Filter::Nearest,
             aspect: PixelAspect::Dos43,
             scanlines: false,
-            scanline_intensity: 0.3,
+            render: RenderMode::Software,
+            graphics: crate::modern::Graphics::Classic,
         }
     }
 }
@@ -194,13 +256,14 @@ impl DisplaySettings {
     /// The persistable form (`saves/display.cfg`).
     pub fn to_config(self) -> String {
         format!(
-            "scale={}\nfit={}\nfilter={}\naspect={}\nscanlines={}\nscanline-intensity={:.2}\n",
+            "scale={}\nfit={}\nfilter={}\naspect={}\nscanlines={}\nrender={}\ngraphics={}\n",
             self.scale.clamp(MIN_SCALE, MAX_SCALE),
             self.fit.key(),
             self.filter.key(),
             self.aspect.key(),
             if self.scanlines { "on" } else { "off" },
-            self.scanline_intensity.clamp(0.0, 1.0)
+            self.render.key(),
+            self.graphics.key()
         )
     }
 
@@ -228,12 +291,13 @@ impl DisplaySettings {
                 "filter" => settings.filter = Filter::from_key(value)?,
                 "aspect" => settings.aspect = PixelAspect::from_key(value)?,
                 "scanlines" => settings.scanlines = matches!(value, "on" | "true" | "1"),
-                "scanline-intensity" => {
-                    let intensity: f32 = value.parse().ok()?;
-                    settings.scanline_intensity = intensity.clamp(0.0, 1.0);
-                }
+                "render" => settings.render = RenderMode::from_key(value)?,
+                "graphics" => settings.graphics = crate::modern::Graphics::from_key(value)?,
                 _ => {}
             }
+        }
+        if settings.graphics == crate::modern::Graphics::Modern {
+            settings.render = RenderMode::Hardware;
         }
         Some(settings)
     }
@@ -340,20 +404,37 @@ pub fn compose(
     if width == 0 || height == 0 || logical.len() < LOGICAL_WIDTH * LOGICAL_HEIGHT {
         return;
     }
+    if settings.graphics == Graphics::Modern {
+        let mut modern = ModernRenderer::new();
+        let rect = settings.rect((width, height));
+        modern.render(logical, target, width, rect);
+        modern.finish(target, width, rect);
+        return;
+    }
 
     // Step 1: Apply pixel-art upscaling filter if needed
     let rect = settings.rect((width, height));
 
     match settings.filter {
-        Filter::Nearest | Filter::Linear => {
-            // No pre-upscaling, scale directly to window
+        Filter::Nearest => {
             blit(
                 logical,
                 (LOGICAL_WIDTH, LOGICAL_HEIGHT),
                 target,
                 width,
                 rect,
-                settings.filter,
+                Filter::Nearest,
+            );
+        }
+        // The GPU presenter's own filters have no CPU twin: without it they show as bilinear.
+        Filter::Linear | Filter::Sharp | Filter::Bicubic => {
+            blit(
+                logical,
+                (LOGICAL_WIDTH, LOGICAL_HEIGHT),
+                target,
+                width,
+                rect,
+                Filter::Linear,
             );
         }
         Filter::XbrzX2 => {
@@ -382,10 +463,10 @@ pub fn compose(
         }
     }
 
-    // Step 2: Apply scanlines if enabled
-    if settings.scanlines && settings.scanline_intensity > 0.0 {
+    // Step 2: Apply scanlines if enabled: a fixed, natural strength.
+    if settings.scanlines {
         use crate::filters::apply_scanlines;
-        apply_scanlines(target, width, height, settings.scanline_intensity);
+        apply_scanlines(target, width, height, SOFTWARE_SCANLINES);
     }
 }
 
@@ -443,7 +524,7 @@ fn blit(
 }
 
 /// The two source indices and the 0..=65535 weight for one destination index.
-fn linear_row(index: usize, destination: usize, source: usize) -> (usize, usize, u32) {
+pub(crate) fn linear_row(index: usize, destination: usize, source: usize) -> (usize, usize, u32) {
     // u = (index + 0.5) * source / destination - 0.5, in 16.16 fixed point.
     let value = ((2 * index + 1) as i64 * source as i64 * 65536) / (2 * destination as i64) - 32768;
     let value = value.clamp(0, (source.saturating_sub(1) as i64) * 65536) as u64;
@@ -453,13 +534,61 @@ fn linear_row(index: usize, destination: usize, source: usize) -> (usize, usize,
 }
 
 /// Blend two packed colours by `weight` (0 = `a`, 65536 = `b`).
-fn mix(a: u32, b: u32, weight: u32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, weight: u32) -> u32 {
     let channel = |shift: u32| {
         let first = (a >> shift) & 0xff;
         let second = (b >> shift) & 0xff;
         ((first * (65536 - weight) + second * weight + 32768) >> 16) & 0xff
     };
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// Bilinearly resample a packed RGB image into a destination rectangle.
+pub(crate) fn resample_linear(
+    source: &[u32],
+    source_width: usize,
+    source_height: usize,
+    target: &mut [u32],
+    width: usize,
+    rect: Rect,
+) {
+    if rect.width == 0 || rect.height == 0 || width == 0 || source_width == 0 || source_height == 0
+    {
+        return;
+    }
+    for dy in 0..rect.height {
+        let row = (rect.y + dy) * width + rect.x;
+        let Some(destination) = target.get_mut(row..row + rect.width) else {
+            continue;
+        };
+        let (y0, y1, fy) = linear_row(dy, rect.height, source_height);
+        for (dx, pixel) in destination.iter_mut().enumerate() {
+            let (x0, x1, fx) = linear_row(dx, rect.width, source_width);
+            let top = mix(
+                source[y0 * source_width + x0],
+                source[y0 * source_width + x1],
+                fx,
+            );
+            let bottom = mix(
+                source[y1 * source_width + x0],
+                source[y1 * source_width + x1],
+                fx,
+            );
+            *pixel = mix(top, bottom, fy);
+        }
+    }
+}
+
+pub(crate) const WORLD_MASK_BIT: u32 = 1 << 24;
+
+pub(crate) fn layer_alpha(old: u32, coverage: u32) -> u32 {
+    let alpha = old >> 24;
+    ((alpha * (65536 - coverage) + 255 * coverage + 32768) >> 16) << 24
+}
+
+pub(crate) fn layer_mix(old: u32, rgb: u32, coverage: u32, layer: bool) -> u32 {
+    let alpha = if layer { layer_alpha(old, coverage) } else { 0 };
+    mix(old, rgb, coverage) | alpha
 }
 
 /// The window the presenter needs. `minifb` cannot change a window's size or
@@ -469,6 +598,9 @@ pub struct WindowRequest {
     pub width: usize,
     pub height: usize,
     pub fullscreen: bool,
+    /// Classic in Hardware render mode: the window gets the `gpu` scaler's surface instead of
+    /// minifb's CPU copy. Modern makes its own surface on the first frame instead.
+    pub gpu: bool,
 }
 
 /// The request for these settings. Full-screen uses the desktop size where the
@@ -483,6 +615,7 @@ pub fn window_request(settings: &DisplaySettings, fullscreen: bool) -> WindowReq
         width,
         height,
         fullscreen,
+        gpu: settings.render == RenderMode::Hardware && settings.graphics == Graphics::Classic,
     }
 }
 
@@ -570,6 +703,24 @@ mod raw_mouse {
 /// The game window. A thin wrapper so the presenter and the input session share
 /// one type; it dereferences to the `minifb` window.
 pub struct GameWindow {
+    /// The GPU presenter's surface, when Hardware mode is on and the GPU opened. Declared
+    /// before the window so the surface is dropped first.
+    gpu: Option<crate::gpu::GpuPresenter>,
+    /// The Modern engine's swapchain. It and `messages` are dropped before the window.
+    #[cfg(windows)]
+    surface: Option<crate::modern_present::WindowSurface>,
+    #[cfg(windows)]
+    messages: Option<crate::modern_present::WindowMessages>,
+    /// What this window was opened with, to open it again without a swapchain.
+    #[cfg(windows)]
+    title: String,
+    #[cfg(windows)]
+    request: WindowRequest,
+    /// The swapchain could not be used: Modern presents through minifb.
+    #[cfg(windows)]
+    software_only: bool,
+    #[cfg(windows)]
+    recovering_surface: bool,
     window: Window,
     /// Whether the mouse's raw counts are being collected (Windows only).
     #[cfg(windows)]
@@ -585,7 +736,65 @@ impl std::ops::Deref for GameWindow {
 
 impl GameWindow {
     pub fn is_open(&self) -> bool {
+        #[cfg(windows)]
+        if self
+            .messages
+            .as_ref()
+            .is_some_and(|messages| messages.is_closing())
+        {
+            return false;
+        }
         self.window.is_open()
+    }
+
+    /// A graphics-engine key (Home, Ctrl+G) pressed since the last call.
+    pub fn take_graphics_press(&self) -> Option<minifb::Key> {
+        #[cfg(windows)]
+        if let Some(messages) = &self.messages {
+            return messages.take_graphics_press();
+        }
+        None
+    }
+
+    /// Where the left button went down since the last call, in client pixels.
+    pub fn take_left_press(&self) -> Option<(i16, i16)> {
+        #[cfg(windows)]
+        if let Some(messages) = &self.messages {
+            return messages.take_left_press();
+        }
+        None
+    }
+
+    /// The same window again with no swapchain of either kind on it: the Windows
+    /// compositor can keep the last swapchain image over minifb's drawing.
+    #[cfg(windows)]
+    fn reopen_plain(&self) -> Result<Self, String> {
+        self.reopen_with_gpu(false)
+    }
+
+    #[cfg(windows)]
+    fn reopen_with_gpu(&self, gpu: bool) -> Result<Self, String> {
+        let (width, height) = self.window.get_size();
+        let mut window = open_window(
+            &self.title,
+            WindowRequest {
+                width,
+                height,
+                gpu,
+                ..self.request
+            },
+        )?;
+        window.software_only = self.software_only;
+        if !self.request.fullscreen {
+            let (x, y) = self.window.get_position();
+            window.window.set_position(x, y);
+        }
+        Ok(window)
+    }
+
+    /// Whether the GPU presenter is drawing this window.
+    pub fn uses_gpu(&self) -> bool {
+        self.gpu.is_some()
     }
 
     pub fn is_active(&mut self) -> bool {
@@ -687,7 +896,36 @@ pub fn open_window(title: &str, request: WindowRequest) -> Result<GameWindow, St
         let hwnd = window.get_window_handle() as HWND;
         !hwnd.is_null() && raw_mouse::install(hwnd)
     };
+    // The GPU presenter is optional everywhere: if it cannot start, the CPU presenter runs.
+    let gpu = if request.gpu {
+        let size = window.get_size();
+        match crate::gpu::GpuPresenter::new(&window, size) {
+            Ok(gpu) => {
+                eprintln!("GPU presenter: {}", gpu.adapter_name());
+                Some(gpu)
+            }
+            Err(why) => {
+                eprintln!("GPU presenter unavailable ({why}); using the CPU presenter.");
+                None
+            }
+        }
+    } else {
+        None
+    };
     Ok(GameWindow {
+        gpu,
+        #[cfg(windows)]
+        surface: None,
+        #[cfg(windows)]
+        messages: crate::modern_present::WindowMessages::install(&window).ok(),
+        #[cfg(windows)]
+        title: title.to_owned(),
+        #[cfg(windows)]
+        request,
+        #[cfg(windows)]
+        software_only: std::env::var_os("FFE_SOFTWARE_PRESENT").is_some(),
+        #[cfg(windows)]
+        recovering_surface: false,
         window,
         #[cfg(windows)]
         raw_mouse,
@@ -810,9 +1048,28 @@ pub fn enter_held() -> bool {
 #[derive(Default)]
 pub struct Presenter {
     buffer: Vec<u32>,
+    modern: ModernRenderer,
+    /// The modern engine's GPU 3-D view (`modern3d`).
+    gpu: Gpu3d,
     size: (usize, usize),
     rect: Rect,
     valid: bool,
+    panel: Option<crate::modern_panel::ModernPanel>,
+    dashboard: Option<crate::modern_panel::Dashboard>,
+    owner_art: Option<crate::art_source::ArtSource>,
+    graphics_notice: Option<(&'static str, std::time::Instant)>,
+}
+
+/// wgpu reports some validation and backend failures by unwinding. Keep the
+/// boundary on engine transitions, where we still have a mode to fall back to.
+fn try_engine_change<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).unwrap_or_else(|panic| {
+        Err(panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_else(|| "renderer panicked".to_owned()))
+    })
 }
 
 impl Presenter {
@@ -820,9 +1077,275 @@ impl Presenter {
         Self::default()
     }
 
+    /// The modern engine, to give it replacement art.
+    pub fn modern_mut(&mut self) -> &mut ModernRenderer {
+        &mut self.modern
+    }
+
+    /// Read the GPU view's textures from the owner's images (`assets.bin` or `assets`).
+    pub fn set_art_source(&mut self, source: crate::art_source::ArtSource) {
+        self.owner_art = Some(source.clone());
+        self.gpu.set_art_source(source);
+    }
+
+    /// Draw the GPU view's textured faces with the FFED3D installed at `root`. Returns
+    /// whether it has a texture folder.
+    pub fn set_ffed3d_dir(&mut self, root: &std::path::Path) -> bool {
+        let fallback = crate::art_source::ArtSource::Folder(root.to_path_buf());
+        let sources: Vec<_> = self
+            .owner_art
+            .iter()
+            .chain(std::iter::once(&fallback))
+            .collect();
+        let combined =
+            crate::art_source::ArtSource::overlay(sources.iter().map(|source| (*source).clone()));
+        match crate::ffed3d::Panel::from_source(&combined).and_then(|panel| {
+            panel
+                .map(|panel| crate::modern_panel::ModernPanel::load(&panel, &sources))
+                .transpose()
+        }) {
+            Ok(panel) => self.panel = panel,
+            Err(error) => eprintln!("Modern dashboard: {error}; using the plain modern console"),
+        }
+        self.gpu.set_ffed3d_dir(root)
+    }
+
+    pub fn set_dashboard(&mut self, dashboard: Option<&crate::modern_panel::Dashboard>) {
+        if let Some(dashboard) = dashboard {
+            let panel = self
+                .panel
+                .get_or_insert_with(crate::modern_panel::ModernPanel::fallback);
+            panel.update(&dashboard.console);
+        }
+        self.dashboard = dashboard.cloned();
+    }
+
+    /// Picking follows the dashboard actually shown on the previous frame. Classic and
+    /// screens without a dashboard retain their original logical coordinates.
+    pub fn dashboard_point(
+        &self,
+        settings: &DisplaySettings,
+        x: i32,
+        y: i32,
+    ) -> Option<(i32, i32)> {
+        if settings.graphics == Graphics::Modern {
+            if let (Some(panel), Some(dashboard)) = (&self.panel, &self.dashboard) {
+                return panel.logical_point(x, y, dashboard.top);
+            }
+        }
+        Some((x, y))
+    }
+
+    /// Whether FFED3D's 3-D console was read and will be drawn.
+    pub fn has_panel(&self) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(crate::modern_panel::ModernPanel::uses_imported_art)
+    }
+
+    /// What went wrong reading upscaled or FFED3D textures since the last call.
+    pub fn take_art_problems(&mut self) -> Vec<String> {
+        self.gpu.take_art_problems()
+    }
+
+    /// Whether Modern graphics can draw the 3-D view on the GPU (opening it on first use). The
+    /// game sets its model faces aside for the GPU only when this holds.
+    pub fn gpu_available(&mut self) -> bool {
+        self.gpu.available()
+    }
+
+    pub fn graphics_notice(&self) -> Option<&'static str> {
+        self.graphics_notice.and_then(|(message, when)| {
+            (when.elapsed() < std::time::Duration::from_secs(2)).then_some(message)
+        })
+    }
+
+    /// Open the target GPU before capturing its first in-flight frame.
+    pub fn prepare_engine_change(
+        &mut self,
+        settings: &mut DisplaySettings,
+        active: Graphics,
+    ) -> Option<String> {
+        if active == settings.graphics || settings.graphics != Graphics::Modern {
+            return None;
+        }
+        let result = try_engine_change(|| {
+            self.gpu
+                .renderer()
+                .as_ref()
+                .map(|_| ())
+                .map_err(Clone::clone)
+        });
+        result.err().map(|error| {
+            settings.graphics = active;
+            self.graphics_notice = Some(("Graphics switch failed", std::time::Instant::now()));
+            engine_change_error(Graphics::Modern, error)
+        })
+    }
+
+    /// Keep the last working engine and its saved preference if the switch fails.
+    pub fn present_engine_change(
+        &mut self,
+        window: &mut GameWindow,
+        logical: &[u32],
+        world: Option<&World>,
+        settings: &mut DisplaySettings,
+        active: &mut Graphics,
+    ) -> Result<Option<String>, String> {
+        let requested = settings.graphics;
+        if requested == *active {
+            self.present(window, logical, world, settings)?;
+            return Ok(None);
+        }
+        match try_engine_change(|| self.present(window, logical, world, settings)) {
+            Ok(presented) => {
+                // A menu can draw before the target engine has rendered its 3-D view.
+                if presented && (requested == Graphics::Classic || world.is_some()) {
+                    *active = requested;
+                    self.graphics_notice = Some((requested.label(), std::time::Instant::now()));
+                    eprintln!("ENGINE SWITCH: active {}", requested.label());
+                }
+                Ok(None)
+            }
+            Err(error) => {
+                settings.graphics = *active;
+                self.graphics_notice = Some(("Graphics switch failed", std::time::Instant::now()));
+                if requested == Graphics::Modern {
+                    // The failed GPU work and its swapchain may be incomplete.
+                    // Drop them in dependency order before the next frame.
+                    #[cfg(windows)]
+                    {
+                        window.surface = None;
+                        if let Some(messages) = &window.messages {
+                            messages.set_direct(false);
+                        }
+                        window.recovering_surface = false;
+                    }
+                    self.gpu.reset_renderer();
+                }
+                self.reset();
+                Ok(Some(engine_change_error(requested, error)))
+            }
+        }
+    }
+
+    /// The GPU adapter's name, or why there is none.
+    pub fn gpu_description(&mut self) -> String {
+        self.gpu.describe()
+    }
+
     /// Forget the cached buffer (after the window is reopened).
     pub fn reset(&mut self) {
         self.valid = false;
+    }
+
+    #[cfg(windows)]
+    fn present_live(
+        &mut self,
+        window: &mut GameWindow,
+        logical: &[u32],
+        world: Option<&World>,
+        rect: Rect,
+        size: (usize, usize),
+    ) -> Result<Option<bool>, String> {
+        use crate::modern_present::{Frame, WindowMessages, WindowSurface};
+        if window.software_only
+            || rect.width == 0
+            || rect.height == 0
+            || logical.len() < LOGICAL_WIDTH * LOGICAL_HEIGHT
+        {
+            return Ok(None);
+        }
+        let Ok(renderer) = self.gpu.renderer() else {
+            return Ok(None);
+        };
+        if window.surface.is_none() {
+            if window.messages.is_none() {
+                match WindowMessages::install(&window.window) {
+                    Ok(messages) => window.messages = Some(messages),
+                    Err(error) => {
+                        eprintln!(
+                            "Modern window presentation: {error}; using the software presenter"
+                        );
+                        window.software_only = true;
+                        return Ok(None);
+                    }
+                }
+            }
+            // SAFETY: GameWindow owns both objects and drops the surface first.
+            match unsafe { WindowSurface::new(renderer, &window.window, size) } {
+                Ok(surface) => {
+                    window.surface = Some(surface);
+                    window.messages.as_ref().unwrap().set_direct(true);
+                    // FIFO controls presentation cadence. minifb only pumps input here.
+                    window.window.set_target_fps(0);
+                    if std::env::var_os("FFE_PROFILE_MODERN").is_some() {
+                        eprintln!("MODERN presentation Vulkan swapchain");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Modern window presentation: {error}; using the software presenter");
+                    window.software_only = true;
+                    return Ok(None);
+                }
+            }
+        }
+        let surface = window.surface.as_mut().unwrap();
+        let presented = match surface.acquire(renderer.device(), size) {
+            Frame::Draw(frame) => {
+                window.recovering_surface = false;
+                let profile = std::env::var_os("FFE_PROFILE_MODERN")
+                    .is_some()
+                    .then(std::time::Instant::now);
+                let world = world.filter(|world| {
+                    rect.height * world.rows() / LOGICAL_HEIGHT > 0
+                        && world.snapshot.len() >= LOGICAL_WIDTH * LOGICAL_HEIGHT
+                });
+                let banner = world
+                    .map(|world| self.gpu.render_intro_banner_live(world, rect))
+                    .transpose()?
+                    .flatten();
+                let scene = world
+                    .map(|world| self.gpu.render_live(world, rect))
+                    .transpose()?;
+                let scene_ms = profile.map(|start| start.elapsed().as_secs_f64() * 1000.0);
+                let renderer = self
+                    .gpu
+                    .renderer()
+                    .as_ref()
+                    .map_err(|error| error.clone())?;
+                surface.draw(
+                    renderer,
+                    frame,
+                    world.zip(scene.as_ref()),
+                    banner.as_ref(),
+                    logical,
+                    rect,
+                    &mut self.modern,
+                    self.panel.as_ref().zip(self.dashboard.as_ref()),
+                );
+                if let (Some(start), Some(scene_ms)) = (profile, scene_ms) {
+                    eprintln!(
+                        "MODERN live ms scene+submit {scene_ms:.2} compose+present {:.2}",
+                        start.elapsed().as_secs_f64() * 1000.0 - scene_ms
+                    );
+                }
+                true
+            }
+            Frame::Retry => {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                false
+            }
+            Frame::Recreate => {
+                window.surface = None;
+                // Try recreating once before falling back to software for this window.
+                window.software_only = window.recovering_surface;
+                window.recovering_surface = true;
+                return Ok((!window.software_only).then_some(false));
+            }
+        };
+        window.window.update();
+        Ok(Some(presented))
     }
 
     /// Scale the logical frame and present it. The black bars are only cleared
@@ -831,29 +1354,150 @@ impl Presenter {
         &mut self,
         window: &mut GameWindow,
         logical: &[u32],
+        world: Option<&World>,
         settings: &DisplaySettings,
     ) -> Result<bool, String> {
         let size = window.get_size();
         if size.0 == 0 || size.1 == 0 {
             return Ok(false);
         }
+        let rect = settings.rect(size);
+        #[cfg(windows)]
+        {
+            if settings.graphics == Graphics::Modern && window.gpu.is_some() {
+                *window = window.reopen_plain()?;
+            }
+            let was_direct = window.surface.is_some() || window.recovering_surface;
+            if settings.graphics == Graphics::Modern {
+                if let Some(presented) = self.present_live(window, logical, world, rect, size)? {
+                    return Ok(presented);
+                }
+            }
+            if was_direct || window.surface.is_some() {
+                // The Windows compositor can retain the last Vulkan image
+                // over GDI when changing to Classic or recovering without Vulkan.
+                let mut software = window.reopen_plain()?;
+                self.present_software(&mut software, logical, world, settings, rect, size)?;
+                *window = software;
+                return Ok(true);
+            }
+        }
+        self.present_software(window, logical, world, settings, rect, size)?;
+        Ok(true)
+    }
 
-        // Use compose to handle filters and scanlines
-        compose(logical, settings, size.0, size.1, &mut self.buffer);
-        self.size = size;
-        self.rect = settings.rect(size);
-        self.valid = true;
+    fn present_software(
+        &mut self,
+        window: &mut GameWindow,
+        logical: &[u32],
+        world: Option<&World>,
+        settings: &DisplaySettings,
+        rect: Rect,
+        size: (usize, usize),
+    ) -> Result<(), String> {
+        if settings.graphics == Graphics::Classic {
+            self.size = size;
+            self.rect = rect;
+            self.valid = false;
+            if let Some(gpu) = window.gpu.as_mut() {
+                // The GPU scales into the same rectangle; minifb only pumps events and paces.
+                gpu.present(logical, settings, size)?;
+                window.window.update();
+                return Ok(());
+            }
+            // Software mode offers Nearest alone (Hardware has the other filters, so a window
+            // that asked for Hardware but found no GPU shows Nearest too).
+            let software = DisplaySettings {
+                filter: Filter::Nearest,
+                ..*settings
+            };
+            compose(logical, &software, size.0, size.1, &mut self.buffer);
+        } else {
+            if !self.valid || self.size != size || self.rect != rect {
+                self.buffer.clear();
+                self.buffer.resize(size.0 * size.1, 0);
+                self.size = size;
+                self.rect = rect;
+                self.valid = true;
+            }
+            self.modern.render(logical, &mut self.buffer, size.0, rect);
+            if let Some(world) = world {
+                let frame = self.modern.frame(logical);
+                self.gpu
+                    .render(frame, world, &mut self.buffer, size.0, rect)?;
+            }
+            self.modern.finish(&mut self.buffer, size.0, rect);
+            if let (Some(panel), Some(dashboard)) = (&self.panel, &self.dashboard) {
+                panel.draw(&mut self.buffer, size.0, rect, dashboard, &mut self.modern);
+            }
+        }
         window
             .window
             .update_with_buffer(&self.buffer, size.0, size.1)
             .map_err(|error| format!("Window update: {error}"))?;
-        Ok(true)
+        Ok(())
     }
+}
+
+fn engine_change_error(requested: Graphics, error: String) -> String {
+    eprintln!("ENGINE SWITCH: {}: {error}", requested.label());
+    format!(
+        "Could not switch to {}. Previous engine kept.",
+        requested.label()
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_change_reports_errors_and_renderer_panics() {
+        assert_eq!(try_engine_change(|| Ok(42)), Ok(42));
+        assert_eq!(
+            try_engine_change(|| Err::<(), _>("surface unavailable".to_owned())),
+            Err("surface unavailable".to_owned())
+        );
+        assert_eq!(
+            try_engine_change::<()>(|| panic!("validation failure")),
+            Err("validation failure".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_engines_share_the_frame_and_only_modern_smooths_it() {
+        // A frame with a diagonal staircase: the two engines show the same logical pixels,
+        // the frame itself is never written, and a flat area stays the same colour.
+        let mut logical = vec![0x0c0c4cu32; LOGICAL_WIDTH * LOGICAL_HEIGHT];
+        for step in 0..100 {
+            for x in 0..=step {
+                logical[step * LOGICAL_WIDTH + x + 100] = 0xffffff;
+            }
+        }
+        let before = logical.clone();
+        let classic = DisplaySettings::default();
+        let modern = DisplaySettings {
+            graphics: Graphics::Modern,
+            ..classic
+        };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        compose(&logical, &classic, 1280, 960, &mut a);
+        compose(&logical, &modern, 1280, 960, &mut b);
+        assert_eq!(logical, before);
+        assert_ne!(a, b);
+        // Far from the staircase the two agree exactly.
+        assert_eq!(a[900 * 1280 + 40], b[900 * 1280 + 40]);
+        // Classic is the original's blocky nearest scaling; Modern adds in-between shades on
+        // the edge only.
+        let shades = |image: &[u32]| {
+            let mut seen: Vec<u32> = image.to_vec();
+            seen.sort_unstable();
+            seen.dedup();
+            seen.len()
+        };
+        assert_eq!(shades(&a), 2);
+        assert!(shades(&b) > 2);
+    }
 
     #[test]
     fn the_two_pixel_shapes_are_4_3_dos_and_widescreen() {
@@ -891,6 +1535,45 @@ mod tests {
             assert_eq!(centre, (160, 100), "{width}x{height}");
             assert_ne!(centre, (160, 79));
         }
+    }
+
+    #[test]
+    fn software_is_the_default_and_the_mode_decides_the_filters() {
+        assert_eq!(DisplaySettings::default().render, RenderMode::Software);
+        let software = [Filter::Nearest];
+        let hardware_only = [
+            Filter::Linear,
+            Filter::XbrzX2,
+            Filter::Scale2x,
+            Filter::Sharp,
+            Filter::Bicubic,
+        ];
+        for filter in software {
+            assert!(filter.available(RenderMode::Software), "{filter:?}");
+            assert!(filter.available(RenderMode::Hardware), "{filter:?}");
+        }
+        for filter in hardware_only {
+            assert!(!filter.available(RenderMode::Software), "{filter:?}");
+            assert!(filter.available(RenderMode::Hardware), "{filter:?}");
+        }
+        // The mode is saved with the other display options, and an old file without it is Software.
+        let hardware = DisplaySettings {
+            render: RenderMode::Hardware,
+            ..DisplaySettings::default()
+        };
+        assert!(hardware.to_config().contains("render=hardware\n"));
+        assert_eq!(
+            DisplaySettings::from_config(&hardware.to_config()),
+            Some(hardware)
+        );
+        assert_eq!(
+            DisplaySettings::from_config("scale=3\n").map(|settings| settings.render),
+            Some(RenderMode::Software)
+        );
+        assert_eq!(DisplaySettings::from_config("render=gpu\n"), None);
+        // Only Hardware asks for a GPU surface.
+        assert!(!window_request(&DisplaySettings::default(), false).gpu);
+        assert!(window_request(&hardware, false).gpu);
     }
 
     #[test]
@@ -1098,6 +1781,8 @@ mod tests {
             Filter::Linear,
             Filter::XbrzX2,
             Filter::Scale2x,
+            Filter::Sharp,
+            Filter::Bicubic,
         ] {
             let settings = DisplaySettings {
                 scale: 3,
@@ -1105,7 +1790,8 @@ mod tests {
                 filter,
                 aspect: PixelAspect::Wide,
                 scanlines: true,
-                scanline_intensity: 0.7,
+                render: RenderMode::Hardware,
+                graphics: crate::modern::Graphics::Classic,
             };
             assert_eq!(
                 DisplaySettings::from_config(&settings.to_config()),
@@ -1131,6 +1817,15 @@ mod tests {
                 ..DisplaySettings::default()
             })
         );
+    }
+
+    #[test]
+    fn modern_graphics_is_hardware_and_makes_its_own_surface() {
+        let settings = DisplaySettings::from_config("graphics=modern\nrender=software\n").unwrap();
+        assert_eq!(settings.graphics, crate::modern::Graphics::Modern);
+        assert_eq!(settings.render, RenderMode::Hardware);
+        // The Classic scaler's surface must not be on the window Modern draws to.
+        assert!(!window_request(&settings, false).gpu);
     }
 
     #[test]

@@ -33,11 +33,36 @@ pub const STARTS: [(u8, &str, &str); 4] = [
     ),
 ];
 
+/// Which intro the game opens with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IntroChoice {
+    #[default]
+    FirstEncounters,
+    /// Frontier: Elite II's, from the player's own copy.
+    EliteIi,
+    None,
+}
+
+impl IntroChoice {
+    /// The game's `--intro` value, also the one saved.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::FirstEncounters => "first-encounters",
+            Self::EliteIi => "elite-ii",
+            Self::None => "none",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launcher {
     pub game: PathBuf,
     pub start: u8,
-    pub skip_intro: bool,
+    pub intro: IntroChoice,
+    /// The player's Frontier: Elite II folder, for its intro.
+    pub elite_ii: PathBuf,
+    /// Sol's Earth with the real continents and its starports in their real cities.
+    pub accurate_earth: bool,
     pub record: bool,
     /// A folder of the CD videos chosen by the player; `None` uses the game
     /// folder's own `DATA` folder when it has one.
@@ -85,7 +110,9 @@ impl Launcher {
         Self {
             game: root.join("game"),
             start: 0,
-            skip_intro: false,
+            intro: IntroChoice::FirstEncounters,
+            elite_ii: root.join("elite2"),
+            accurate_earth: true,
             record: false,
             videos: None,
             check_updates: true,
@@ -97,7 +124,9 @@ impl Launcher {
         let mut out = String::from("# ffe-rs launcher\nversion=1\n");
         out.push_str(&format!("game={}\n", self.game.display()));
         out.push_str(&format!("start={}\n", self.start));
-        out.push_str(&format!("skip_intro={}\n", on_off(self.skip_intro)));
+        out.push_str(&format!("intro={}\n", self.intro.code()));
+        out.push_str(&format!("elite_ii={}\n", self.elite_ii.display()));
+        out.push_str(&format!("accurate_earth={}\n", on_off(self.accurate_earth)));
         out.push_str(&format!("record={}\n", on_off(self.record)));
         out.push_str(&format!("check_updates={}\n", on_off(self.check_updates)));
         if !self.skipped_update.is_empty() {
@@ -129,7 +158,20 @@ impl Launcher {
                         }
                     }
                 }
-                "skip_intro" => self.skip_intro = value == "on",
+                // Older files had only a switch to leave the intro out.
+                "skip_intro" if value == "on" => self.intro = IntroChoice::None,
+                "intro" => {
+                    let all = [
+                        IntroChoice::FirstEncounters,
+                        IntroChoice::EliteIi,
+                        IntroChoice::None,
+                    ];
+                    if let Some(choice) = all.into_iter().find(|c| c.code() == value) {
+                        self.intro = choice;
+                    }
+                }
+                "elite_ii" if !value.is_empty() => self.elite_ii = PathBuf::from(value),
+                "accurate_earth" => self.accurate_earth = value != "off",
                 "record" => self.record = value == "on",
                 "check_updates" => self.check_updates = value != "off",
                 "skipped_update" => self.skipped_update = value.to_owned(),
@@ -284,8 +326,10 @@ mod tests {
         let root = Path::new("/games/ffe");
         let mut launcher = Launcher::defaults(root);
         launcher.start = 1;
-        launcher.skip_intro = true;
+        launcher.intro = IntroChoice::EliteIi;
+        launcher.elite_ii = PathBuf::from("/discs/elite2");
         launcher.record = false;
+        launcher.accurate_earth = false;
         launcher.check_updates = false;
         launcher.videos = Some(PathBuf::from("/discs/elite3/DATA"));
         launcher.skipped_update = "v0.9.20".to_owned();
@@ -295,6 +339,25 @@ mod tests {
         // No skipped update writes nothing and reads back empty.
         let fresh = Launcher::defaults(root);
         assert!(!fresh.to_text().contains("skipped_update"));
+    }
+
+    #[test]
+    fn accurate_earth_is_on_unless_the_file_says_off() {
+        let mut launcher = Launcher::defaults(Path::new("/games/ffe"));
+        assert!(launcher.accurate_earth);
+        launcher.read("accurate_earth=off\n");
+        assert!(!launcher.accurate_earth);
+        launcher.read("accurate_earth=on\n");
+        assert!(launcher.accurate_earth);
+    }
+
+    #[test]
+    fn an_old_skip_intro_switch_still_means_no_intro() {
+        let mut launcher = Launcher::defaults(Path::new("/games/ffe"));
+        launcher.read("skip_intro=off\n");
+        assert_eq!(launcher.intro, IntroChoice::FirstEncounters);
+        launcher.read("skip_intro=on\n");
+        assert_eq!(launcher.intro, IntroChoice::None);
     }
 
     #[test]

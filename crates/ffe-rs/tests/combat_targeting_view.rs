@@ -6,7 +6,7 @@
 //! combat_targeting_view -- --ignored --nocapture`
 
 use ffe_rs::camera::ViewState;
-use ffe_rs::combat_computer::{CombatLabel, LabelColour};
+use ffe_rs::enhancements::targeting_computer::{CombatLabel, LabelColour};
 use ffe_rs::flight::{Flight, Mode};
 use ffe_rs::screen::{Screen, TargetHud};
 
@@ -109,8 +109,11 @@ fn the_list_button_square_and_arrow_draw() {
         ("corner", [9.0, -7.0, 1.0]),
         ("left", [-4.0, 0.3, 1.0]),
     ] {
-        screen.edge_indicator =
-            ffe_rs::targeter::edge_indicator(true, point, ffe_rs::targeter::COMBAT_COLOUR);
+        screen.edge_indicator = ffe_rs::enhancements::edge_indicator::edge_indicator(
+            true,
+            point,
+            ffe_rs::targeter::COMBAT_COLOUR,
+        );
         screen.draw(&state, ViewState::default(), None, true, "");
         save(&screen, &format!("ctc-arrow-{name}.ppm"));
     }

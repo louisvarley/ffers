@@ -5,8 +5,9 @@
 //! game folder is touched, so they work on a machine with no game files.
 
 /// The usage line, shared by `--help` and the unknown-argument error.
-pub const USAGE: &str = "Usage: ffe-rs [--game <game files folder>] [--root <data folder>] \
-[--videos <AVI folder>] [--start 0..5|sol] [--skip-intro] [--dev] [--load SAVE.json] [--smoke-frames 1..300] \
+pub const USAGE: &str = "Usage: ffe-rs [--game <game files folder>] [--root <data folder>] [--ffed3d <FFED3D folder>] \
+[--videos <AVI folder>] [--start 0..5|sol] [--skip-intro] \
+[--intro first-encounters|elite-ii|none] [--elite-ii <folder>] [--accurate-earth on|off] [--dev] [--load SAVE.json] [--smoke-frames 1..300] \
 [--capture DIR] [--capture-planet DIR] [--capture-traffic DIR] [--capture-start DIR] \
 [--capture-prefs DIR] [--capture-intro DIR] [--capture-display DIR] \
 [--capture-gameover DIR] [--capture-save DIR] [--record FILE] \
@@ -27,9 +28,13 @@ pub fn help_text() -> String {
          Options:\n  \
          --game DIR         the installed original game (default: the `game` folder in the root)\n  \
          --root DIR         where the content cache, saves and settings live\n  \
+         --ffed3d DIR       an installed FFED3D for Modern graphics (default: `ffed3d` in the root)\n  \
          --videos DIR       the folder of the CD videos (default: the game folder's DATA folder)\n  \
          --start N|sol     the start type (0..5); `sol` is the developer sandbox and needs --dev\n  \
          --skip-intro       go straight to the cockpit\n  \
+         --intro WHICH      first-encounters (default), elite-ii or none\n  \
+         --elite-ii DIR     your Frontier: Elite II, for `--intro elite-ii`; without it that intro is the built-in flight to Earth (default: `elite2` in the root)\n  \
+         --accurate-earth on|off  Sol's Earth with the real continents and cities (default: on)\n  \
          --prepare-music    render the music pack (music.bin) in the root and exit\n  \
          --dev              developer inspection mode (also FFE_DEV=1)\n  \
          --load FILE        resume a native save (JSON)\n  \
@@ -96,6 +101,9 @@ mod tests {
             "--videos",
             "--start",
             "--skip-intro",
+            "--intro",
+            "--elite-ii",
+            "--accurate-earth",
             "--dev",
             "--load",
             "--smoke-frames",

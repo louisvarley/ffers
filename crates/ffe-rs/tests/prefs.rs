@@ -214,12 +214,15 @@ fn display_page_sets_the_port_only_presentation_options() {
     prefs.escape();
     prefs.page = DISPLAY;
     assert_eq!(prefs.display, DisplaySettings::default());
+    // The filter rows beyond Crisp belong to Hardware mode.
+    assert!(!prefs.rows().iter().any(|row| row.label == "xBRZ 2x"));
+    prefs.display.render = ffe_rs::display::RenderMode::Hardware;
     let labels: Vec<&str> = prefs.rows().iter().map(|row| row.label).collect();
     assert!(labels.contains(&"4x"));
     assert!(labels.contains(&"5x"));
     assert!(!labels.contains(&"6x"));
     assert!(labels.contains(&"Pixel-perfect"));
-    assert!(labels.contains(&"Nearest"));
+    assert!(labels.contains(&"Crisp"));
     assert!(labels.contains(&"xBRZ 2x"));
     assert!(!labels.contains(&"xBRZ 3x"));
     assert!(labels.contains(&"4:3 DOS"));
@@ -275,7 +278,8 @@ fn display_page_sets_the_port_only_presentation_options() {
             filter: Filter::Linear,
             aspect: PixelAspect::Wide,
             scanlines: false,
-            scanline_intensity: 0.3,
+            render: ffe_rs::display::RenderMode::Hardware,
+            graphics: ffe_rs::modern::Graphics::Classic,
         }
     );
     // The remaining upscalers are selectable from their radio rows.
@@ -283,12 +287,10 @@ fn display_page_sets_the_port_only_presentation_options() {
     assert_eq!(prefs.display.filter, ffe_rs::display::Filter::XbrzX2);
     prefs.click(178, 96);
     assert_eq!(prefs.display.filter, ffe_rs::display::Filter::Scale2x);
-    // The optional scanline row reveals its intensity control and cycles it.
+    // The optional scanline row toggles the effect; it has no strength control.
     prefs.click(34, 96);
     assert!(prefs.display.scanlines);
-    assert!(prefs.rows().iter().any(|row| row.label == "Intensity"));
-    prefs.click(34, 106);
-    assert_eq!(prefs.display.scanline_intensity, 0.5);
+    assert!(!prefs.rows().iter().any(|row| row.label == "Intensity"));
     // Out-of-range scale rows do nothing.
     assert_eq!(prefs.apply(prefs::Action::WindowScale(0)), Activate::None);
     assert_eq!(prefs.display.scale, 3);

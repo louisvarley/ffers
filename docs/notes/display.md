@@ -133,3 +133,52 @@ The controls preset stays in `saves/controls.cfg` (`docs/CONTROLS.md`).
   vsync selection (the port targets 60 Hz presentation in minifb).
 - Per-monitor DPI/refresh handling and true platform full-screen on non-Windows
   builds; those are future platform work, not display preferences.
+
+## Hardware rendering mode (`render=hardware`)
+
+Software is the default and the fallback. With **Settings > Display > Rendering
+mode** set to Hardware (`render=hardware` in `config.cfg`, `DisplaySettings::render`),
+`open_window` also opens a `wgpu` surface on the minifb window (`gpu::GpuPresenter`)
+and `Presenter::present` hands it the 320x200 frame instead of calling
+`compose`/`update_with_buffer`; minifb only pumps events and paces the loop
+(`Window::update`). A window with a GPU surface cannot go back to minifb's
+copy, so a change in `WindowRequest::gpu` reopens the window like a change of
+size does.
+
+The frame is uploaded as a `Bgra8Unorm` texture (the packed `0x00RRGGBB` words
+are B, G, R, 0 in memory) and one quad is drawn into the rectangle
+`DisplaySettings::rect` returns, on a black clear. Everything that depends on the
+rectangle (pixel-perfect or fill fit, 4:3 or wide pixels, the bars, the mouse
+mapping in `logical_point`) is therefore the CPU presenter's.
+`crates/ffe-rs/src/gpu.wgsl` has the filters:
+
+| `Filter` | Pre-filter (CPU) | Shader |
+|---|---|---|
+| Nearest ("Crisp") | none | `textureLoad` at `dx * tex_w / dest_w`, the CPU scaler's own integer mapping: bit-identical to it |
+| Linear | none | the sampler's bilinear |
+| xBRZ 2x / Scale2x | the CPU upscaler (640x400 texture) | sharp bilinear |
+| Sharp | none | sharp bilinear: `f = (d - clamp(d, -r, r)) * s + 0.5` per axis, `r = 0.5 - 0.5 / s` |
+| Bicubic ("Smooth") | none | Catmull-Rom over 16 `textureLoad` taps |
+
+Scanlines have no strength setting and no filter of their own. In Hardware mode the
+scanlines option adds the **CRT look** over whichever filter is chosen: a beam per
+logical row that fattens with the row's brightness (strength 0.75), an
+aperture-grille mask (a 3-pixel triad, 0.15) and a light vignette (0.12); nothing
+bends the picture, so the mouse still lines up. In Software mode the option
+darkens alternate window rows by a fixed 30% (`display::SOFTWARE_SCANLINES`).
+Values stay in the display's own (sRGB) encoding; an sRGB-only surface is
+corrected in the shader. The surface prefers a non-sRGB format so Nearest
+reproduces the CPU bytes. Presentation uses `AutoVsync`; the low-power adapter
+is requested (a 2D blit does not need the discrete GPU).
+
+**Software offers one filter, Nearest (shown as "Crisp"); every other filter is
+Hardware's** (`Filter::needs_gpu`, `Filter::available`). The Software presenter
+always scales with Nearest, so a window that asked for Hardware but found no
+adapter, driver or surface (one line on stderr says why) also shows Crisp.
+`gpu::OffscreenGpu` draws into a texture and reads it back; the tests use it, and
+they skip when the machine has no adapter. The launcher and the in-game Display
+Options page list only the filters the chosen mode has (the in-game page has room
+for four: Crisp, Linear, xBRZ 2x, Scale2x; Sharp and Smooth are chosen in the
+launcher or as `filter=sharp|bicubic` in the config). Switching the launcher to
+Software while another filter is selected sets Nearest. An old `filter=crt` loads
+as Sharp, and an old `scanline-intensity=` line is ignored.

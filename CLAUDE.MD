@@ -5,15 +5,15 @@ Development branch: `main` (owner, 2026-10-22). Work, commit and push directly
 on `main`; the earlier `claude/code-commit-capabilities-k4hm9l` history was
 fast-forwarded into it.
 
-**Classic-only checkout (owner, 2026-11-10).** This repository is a copy whose
-aim is a like-for-like Rust reimplementation of the original game. The Modern GPU
-engine, the FFED3D integration, `assets.bin` art packs, the `ffe-render` crate
-and the Classic/Modern graphics switch were removed; the `ffe-launcher` crate was
-rebuilt on 2026-11-11 as a Classic launcher. The Enhanced renderer, graphics
-packs and modern-art material (sections 4-5, phases 6-7, Q9-Q13) are **out of
-scope** here; do not reintroduce them. Their full text is kept in
-[docs/archive/claude-out-of-scope.md](docs/archive/claude-out-of-scope.md). The
-Classic/Modern *control* presets are input only and stay.
+**Classic baseline with owner-approved Modern graphics restoration (2026-12-02).**
+Keep this repository and launcher as one game. Classic remains the default and
+continues to offer Software and Hardware presentation. Modern is an optional
+Hardware-only graphics engine using locally downloaded FFED3D art under the
+ignored `ffed3d/` directory. Reuse the sibling `../ffe-rs` implementation where
+it fits, but preserve this checkout's simulation, Classic output and local
+changes. The historical removal decision and old Enhanced proposal remain in
+[docs/archive/claude-out-of-scope.md](docs/archive/claude-out-of-scope.md); the
+owner's 2026-12-02 authorization supersedes their graphics scope exclusion.
 
 **For the current state, the verified figures and the next tasks, read
 [docs/STATUS.md](docs/STATUS.md) first**; what is left is in
@@ -27,8 +27,8 @@ foundation record of section 9 are in
 
 Reimplement Frontier: First Encounters (Elite 3) as a native Rust game for modern
 hardware, using a player's locally supplied original assets. Preserve the chosen
-gameplay baseline. (The original plan also allowed optional modern rendering and
-replacement art; neither is in scope for this Classic checkout.)
+gameplay baseline. The owner also approved an optional FFED3D-based Modern
+renderer in this same application; it changes presentation only, not simulation.
 
 For agents working on this project:
 
@@ -241,17 +241,15 @@ Proceed through evidence gates. If a required behavior cannot be explained by
 the existing source and permitted observations, record the exact missing routine,
 format, or test case and return to the owner; do not silently decompile or invent it.
 
-## 4. Modern renderer — out of scope
+## 4. Classic and Modern graphics
 
-Not part of this Classic checkout. The assessment (a wgpu renderer, its
-difficulty table and the Enhanced vertical slice) is kept in
-[docs/archive/claude-out-of-scope.md](docs/archive/claude-out-of-scope.md).
-
-## 5. Graphics packs and options — out of scope, except audio
-
-Graphics packs, the upscale export and 4K sizing, and the Enhanced options UX
-are not part of this checkout; they are kept in the same archive file. The audio
-decision below still applies.
+Classic remains the source-compatible renderer. Modern uses the restored
+high-resolution renderer and local FFED3D models/textures, selected from the
+launcher and available only with Hardware rendering. The launcher may offer to
+download FFED3D-AJ art into the ignored `ffed3d/` folder; install art files only,
+never execute the bundled game. Keep graphics selection independent of the
+Classic/Modern control presets. The archive records the superseded proposal and
+research; this section and `docs/WORK_HANDOFF.md` define current scope.
 
 ### Audio decision
 

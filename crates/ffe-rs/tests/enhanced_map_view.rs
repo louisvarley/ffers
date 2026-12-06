@@ -1,12 +1,12 @@
 //! Local-only frame checks for the enhanced (flat) galaxy map: the stars, the line to the
 //! player's own system, the route (legs that cannot be flown in red), what hovering a star
-//! says and the console panel, drawn through the same `enhanced_map::scene` the game uses.
+//! says and the console panel, drawn through the same `galaxy_map::scene` the game uses.
 //!
 //! `FFE_WORLD_CACHE=<data.bin> FFE_SHOT_DIR=<dir> cargo test -p ffe-rs --test
 //! enhanced_map_view -- --ignored --nocapture`
 
 use ffe_rs::camera::ViewState;
-use ffe_rs::enhanced_map::{self, EnhancedMap, SceneContext, Toggled};
+use ffe_rs::enhancements::galaxy_map::{self, EnhancedMap, SceneContext, Toggled};
 use ffe_rs::flight::{Flight, Mode};
 use ffe_rs::model_viewer::ModelViewer;
 use ffe_rs::navigation::{DriveState, Navigator};
@@ -64,10 +64,11 @@ fn draw(world: &World, map: &mut EnhancedMap, mouse: Option<(i32, i32)>, name: &
         check_route: &|route| world.nav.check_route(route),
         drive_fuel: world.nav.drive.map_or(0, |drive| drive.fuel),
         leg_fuel: &|distance| world.nav.leg_fuel(distance),
+        commodity_name: &|index| world.nav.market_tables()?.name(index).map(str::to_owned),
         date: world.nav.date_text(),
         mouse,
     };
-    let scene = enhanced_map::scene(map, &context);
+    let scene = galaxy_map::scene(map, &context);
     let mut screen = Screen::new(&world.cache).unwrap();
     screen.enhanced_galaxy = Some(scene);
     let state = Flight {
@@ -153,12 +154,18 @@ fn the_enhanced_map_draws_its_states() {
                 check_route: &|route| world.nav.check_route(route),
                 drive_fuel: 12,
                 leg_fuel: &|distance| world.nav.leg_fuel(distance),
+                commodity_name: &|index| world.nav.market_tables()?.name(index).map(str::to_owned),
                 date: String::new(),
                 mouse: Some((plot.x, plot.y)),
             };
-            enhanced_map::scene(&mut map, &context)
+            galaxy_map::scene(&mut map, &context)
         };
-        let lines: Vec<&str> = screen_scene.hover.iter().map(|(t, _)| t.as_str()).collect();
+        let lines: Vec<&str> = screen_scene
+            .hover
+            .iter()
+            .chain(&screen_scene.hover_footer)
+            .map(|(t, _)| t.as_str())
+            .collect();
         assert!(!lines.is_empty(), "hovering a plotted star says something");
         // The panel opens with the name and the distance from the player's system.
         assert!(lines[0].contains(" ly"), "{lines:?}");
@@ -170,14 +177,14 @@ fn the_enhanced_map_draws_its_states() {
             last.starts_with("Fuel Required")
                 || last.starts_with("Insufficient Fuel")
                 || last.starts_with("Out of range")
-                || last.starts_with("Course:")
+                || last.contains(" jumps, ")
                 || own_system
                 || on_route,
             "{lines:?}"
         );
         // Insufficient fuel is said once, in red.
         let shortage: Vec<_> = screen_scene
-            .hover
+            .hover_footer
             .iter()
             .filter(|(text, _)| text.contains("Insufficient Fuel"))
             .collect();
@@ -185,14 +192,14 @@ fn the_enhanced_map_draws_its_states() {
         assert!(
             shortage
                 .iter()
-                .all(|(_, colour)| *colour == enhanced_map::UNPOPULATED),
+                .all(|(_, colour)| *colour == galaxy_map::UNPOPULATED),
             "{lines:?}"
         );
         if lines[1] == "Unpopulated" {
-            assert_eq!(screen_scene.hover[1].1, enhanced_map::UNPOPULATED);
+            assert_eq!(screen_scene.hover[1].1, galaxy_map::UNPOPULATED);
         } else {
             assert_eq!(lines[1], "Populated", "{lines:?}");
-            assert_eq!(screen_scene.hover[1].1, enhanced_map::POPULATED);
+            assert_eq!(screen_scene.hover[1].1, galaxy_map::POPULATED);
             assert!(
                 lines.iter().any(|line| line.starts_with("Danger: ")),
                 "{lines:?}"
@@ -232,7 +239,7 @@ fn the_enhanced_map_draws_its_states() {
     let systems =
         ffe_core::galaxy::Tables::new(world.cache.asset("base:world/system-tables").unwrap())
             .unwrap();
-    let scene = enhanced_map::scene(
+    let scene = galaxy_map::scene(
         &mut dry_map,
         &SceneContext {
             sectors: &sectors_again,
@@ -247,17 +254,18 @@ fn the_enhanced_map_draws_its_states() {
             check_route: &|route| dry.nav.check_route(route),
             drive_fuel: 0,
             leg_fuel: &|distance| world.nav.leg_fuel(distance),
+            commodity_name: &|index| world.nav.market_tables()?.name(index).map(str::to_owned),
             date: String::new(),
             mouse: Some((target.x, target.y)),
         },
     );
     let shortage: Vec<_> = scene
-        .hover
+        .hover_footer
         .iter()
         .filter(|(text, _)| text.contains("Insufficient Fuel"))
         .collect();
-    assert_eq!(shortage.len(), 1, "{:?}", scene.hover);
-    assert_eq!(shortage[0].1, enhanced_map::UNPOPULATED, "in red");
+    assert_eq!(shortage.len(), 1, "{:?}", scene.hover_footer);
+    assert_eq!(shortage[0].1, galaxy_map::UNPOPULATED, "in red");
 
     // Panned a long way: the line to the player's own system leaves the view.
     map.pan_pixels(420.0, 150.0);
@@ -314,7 +322,7 @@ fn find_sol() {
                     // The map's Sol pointer aims at the star, not the sector's corner.
                     assert_eq!(
                         ffe_core::sector::position(x, y, &star.vector),
-                        ffe_rs::enhanced_map::SOL_POSITION
+                        ffe_rs::enhancements::galaxy_map::SOL_POSITION
                     );
                     assert_eq!((x, y), (0x1718, 0x1524));
                     found = true;
@@ -510,7 +518,7 @@ fn the_tunnel_animation_frames() {
 #[test]
 #[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
 fn a_far_star_is_reached_through_a_plotted_course() {
-    use ffe_rs::enhanced_map::{Clicked, PlanContext};
+    use ffe_rs::enhancements::galaxy_map::{Clicked, PlanContext};
     let mut world = world();
     world.nav = Navigator::new(&world.cache).unwrap();
     world.nav.drive = Some(DriveState {
@@ -536,7 +544,7 @@ fn a_far_star_is_reached_through_a_plotted_course() {
             sectors
                 .stars(x, y)
                 .first()
-                .map(|star| ffe_rs::course::Stop {
+                .map(|star| ffe_rs::enhancements::galaxy_map::course::Stop {
                     code: ffe_rs::galaxy_map::sector_code(x, y),
                     position: ffe_core::sector::position(x, y, &star.vector),
                 })
@@ -560,7 +568,7 @@ fn a_far_star_is_reached_through_a_plotted_course() {
     // Fewest jumps: no shorter chain could cover the distance.
     assert_eq!(
         stops.len(),
-        ffe_rs::course::jumps_needed(map.home, far.position, reach)
+        ffe_rs::enhancements::galaxy_map::course::jumps_needed(map.home, far.position, reach)
             .max(stops.len().min(stops.len()))
     );
     // Every leg is within the drive's range, and the route is the stops, auto but the last.
@@ -605,7 +613,7 @@ fn a_far_star_is_reached_through_a_plotted_course() {
 #[test]
 #[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
 fn an_unreachable_or_unflyable_course_says_why() {
-    use ffe_rs::enhanced_map::{Clicked, PlanContext};
+    use ffe_rs::enhancements::galaxy_map::{Clicked, PlanContext};
     let mut world = world();
     world.nav = Navigator::new(&world.cache).unwrap();
     world.nav.drive = Some(DriveState {
@@ -625,7 +633,7 @@ fn an_unreachable_or_unflyable_course_says_why() {
         fuel: &|_| None,
     };
     // Far beyond the plotter's jump guard (`course::MAX_HOPS`).
-    let faraway = ffe_rs::course::Stop {
+    let faraway = ffe_rs::enhancements::galaxy_map::course::Stop {
         code: 77,
         position: [map.home[0] + 0x200_0000, map.home[1], map.home[2]],
     };
@@ -661,7 +669,7 @@ fn an_unreachable_or_unflyable_course_says_why() {
 #[test]
 #[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
 fn a_plotted_course_draws() {
-    use ffe_rs::enhanced_map::{Clicked, PlanContext};
+    use ffe_rs::enhancements::galaxy_map::{Clicked, PlanContext};
     let world = world();
     let sectors =
         ffe_core::sector::Tables::new(world.cache.asset("base:world/galaxy-tables").unwrap())
@@ -674,7 +682,7 @@ fn a_plotted_course_draws() {
     map.reach = world.nav.reach().unwrap();
     let (hx, hy) = ((map.home[0] >> 16) as u16, (map.home[1] >> 16) as u16);
     let star = sectors.stars(hx + 4, hy).first().copied().expect("a star");
-    let far = ffe_rs::course::Stop {
+    let far = ffe_rs::enhancements::galaxy_map::course::Stop {
         code: ffe_rs::galaxy_map::sector_code(hx + 4, hy),
         position: ffe_core::sector::position(hx + 4, hy, &star.vector),
     };
@@ -705,10 +713,11 @@ fn a_plotted_course_draws() {
         check_route: &|route| world.nav.check_route(route),
         drive_fuel: 12,
         leg_fuel: &|distance| world.nav.leg_fuel(distance),
+        commodity_name: &|index| world.nav.market_tables()?.name(index).map(str::to_owned),
         date: String::new(),
         mouse: None,
     };
-    let scene = enhanced_map::scene(&mut map, &context);
+    let scene = galaxy_map::scene(&mut map, &context);
     for (index, waypoint) in map.route.iter().enumerate() {
         let (x, y, _) = map.project(waypoint.position);
         let label = scene.labels.iter().find(|(lx, ly, _)| (*lx, *ly) == (x, y));

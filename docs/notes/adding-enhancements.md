@@ -20,7 +20,7 @@ turning it off always reproduces the original path byte-for-byte.
 
 ## The checklist (in order)
 
-Adding `enhancement-N` takes seven edits across four crates/documents, plus a
+Adding `enhancement-N` takes seven edits across code and documents, plus a
 regression test. Work top to bottom; each step keeps the whole thing compiling.
 
 ### 1. The setting — `crates/ffe-rs/src/settings.rs`
@@ -64,30 +64,33 @@ fn values(&self) -> [bool; 12] {
 `enhancement.enhanced_galaxy_map=on|off` and read back automatically. Bump the
 array length literals (`[bool; N]`, `[&'static str; N]`) to match.
 
-### 2. The launcher row — `crates/ffe-launcher/src/main.rs`
+### 2. The catalogue entry — `crates/ffe-rs/src/enhancements/catalog.rs`
 
-Add an `Enhancement` entry to a category in `ENHANCEMENT_GROUPS` (or add a new
-category with a `heading`, a one-line `blurb` and `living_settings: false`).
-`slot` is the index from step 1. Each entry is a card on the launcher's
-Enhancements page; set `needs: Some(slot)` when it has no effect without
-another enhancement (the card then says so while that one is off), else `None`.
+Add one `Entry` to its group in `GROUPS` (or add a `Group`). The launcher's
+Enhancements page and the game both read this list, and a test fails unless every
+setting is listed exactly once.
 
 ```rust
-Enhancement {
-    slot: 11,
+Entry {
+    key: "enhanced_galaxy_map", // one of `Enhancements::KEYS`
+    engines: Engines::Both,     // or ClassicOnly, ModernOnly
     title: "Enhanced galaxy map",
-    about: "Replaces the 3D star map with a flat, clearer map: multi-step X \
-            routes, hover station info, SOL indicator, middle-mouse zoom and \
-            right-drag pan.",
-    // An optional tip shown under the description, or `None`.
+    about: "A clearer galaxy map with multi-jump route planning.",
     note: Some("Best with Elite Dangerous hyperspace."),
-    // The slot this one needs to have any effect, or `None`.
-    needs: None,
+    needs: None, // the key of an enhancement this one has no effect without
 },
 ```
 
-The launcher reads `settings::Enhancements::KEYS` for the order and writes
-`config.cfg` with the game's own reader/writer, so other settings are preserved.
+`engines` says which graphics engines the item works with. The launcher labels
+each card and greys out the ones the chosen engine does not support, keeping the
+player's choice for the other engine. The game reads the switches through
+`catalog::active(chosen, graphics)`, so an unsupported item is off. **An item
+that changes play, not just the picture, must be `Engines::Both`**, so switching
+engines never changes the rules.
+
+A feature with code of its own gets a folder under `enhancements/`: `mod.rs` for
+what it does, `view.rs` for its drawing, and `modern.rs` where Modern draws it
+differently. Add it to the table in `enhancements/mod.rs`.
 
 ### 3. The game side — the behaviour gate
 
@@ -103,9 +106,8 @@ if config.enhancements.enhanced_galaxy_map {
 }
 ```
 
-For a large feature (a replacement map screen) prefer a new module
-(`galaxy_map2.rs`, `map_routes.rs`, …) so the legacy path stays isolated and
-diffable, and `main.rs` only switches which one it calls.
+For a large feature (a replacement map screen) use its own folder under
+`enhancements/` so the legacy path stays isolated and diffable, and `main.rs` only switches which one it calls.
 
 ### 4. Document the item — `docs/notes/enhancements.md`
 

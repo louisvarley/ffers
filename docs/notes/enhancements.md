@@ -17,6 +17,12 @@ in the commander save. The step-by-step recipe for adding a new one is
 
 ## The items
 
+**Engines and layout.** `crates/ffe-rs/src/enhancements/catalog.rs` lists every
+item with the graphics engines it supports; all work with both except
+`enhancement-25` (Modern only). The launcher labels each card and greys out those
+the chosen engine does not support. Features with code of their own have a folder
+under `enhancements/`; older module names further down this page now live there.
+
 The launcher groups these under headers: **Combat enhancements** (the items in
 the Combat & missiles and Combat display sections below), **Flight**,
 **Autopilot**, **Missions** (the mission fixes and the tracker), **Galaxy map**,
@@ -132,11 +138,18 @@ EXP-046.
   map** (Shift slows them, as on the 3D map), as does the right-drag; the wheel,
   Page Up/Down and `+`/`-` zoom. **Hovering a star says** whether anyone lives
   there (a green "Populated" or a red "Unpopulated", with its faction) and, for a
-  populated one, how dangerous it is to arrive in, then the fuel the jump needs from
-  where the route has got to; for a star beyond one jump it plots the course there and
-  then and says "Course: 3 jumps, 3t of fuel" in white, and "Out of range" in red
-  only when the fuel aboard cannot pay for it ("need 25t, have 20t") or no chain of
-  stars reaches it; the console panel names the selected star's
+  populated one, its government, economy, allegiance and population (the line reads
+  "Government:", not the original's "Government Type:"), its tech level ("Tech Level: 5"
+  on a 1-13 scale of the equipment steps; a span such as "Tech Levels: 2-3" would show
+  if a system's ports differed, but the data holds one tech byte per system), its major
+  then minor imports and exports (F843's economy page, read off the stock flags), and how
+  dangerous it is to arrive in. When the text is longer than the panel it scrolls slowly
+  down a pixel every 0.2 s (a 2 s pause at the top, a pause at the end, then
+  again; moving to another star restarts it). **What the jump needs is pinned to the
+  bottom of the panel, in green, with a gap above it**: "Fuel Required: 2t"; for a star
+  beyond one jump the course is plotted there and then and it says "3 jumps, 3t of fuel";
+  "Out of range" stays in red, only when the fuel aboard cannot pay for it ("need 25t,
+  have 20t") or no chain of stars reaches it; the console panel names the selected star's
   danger too. `H` flies the whole
   route **as one jump**: every leg is checked first, the legs' jump times run
   together as a single transit, and the tunnel and the hyperspace sound last for
@@ -189,14 +202,28 @@ EXP-046.
   own WAV files, embedded in the game (`crates/ffe-rs/assets/hyperspace/`); should one
   fail to decode, the original sample repeats as before. Off, the original tunnel, sound
   and timing are kept.
+  **The ship lines up first, and a route is flown a star at a time.** While the drive
+  charges, the ship turns itself (up to about 29 degrees a second, easing off as the nose closes
+  in, so a 20 degree correction takes about two seconds and a half turn about seven; the
+  player's controls ignored, as under the autopilot) to the destination's heading, and the jump waits for
+  both the 5 s charge and the nose to be within 1.5 degrees ("ALIGNING TO <STAR>" replaces "CHARGING"
+  while the nose is still coming round; H cancels). The heading is the galaxy's direction from the star
+  being left to the destination, read in the system frame (so the way back is the opposite
+  heading); stars at one point get a direction picked from the two system codes. A heading
+  that would point straight at a planet, station or the star (within 12 degrees of its
+  edge) is tilted clear, by an amount and axis picked from the same two codes. Nothing
+  here reads the game's random numbers (`jump_heading`). **A marked route no longer runs
+  together as one transit:** the ship jumps to the first star and stops, lines up on the
+  next and jumps again, with the charge and the countdown each time; a mis-jump, a refused
+  jump or a leg the fuel can no longer pay for ends the route where the ship is. A single
+  destination jumps as before, after lining up.
 
 ### Ideas from modern games (2026-11-26)
 
 - `enhancement-16` — **Velocity markers** (launcher group Flight). F1112's velocity
   marker (bitmap 98, the direction the ship is moving) is drawn in every
   first-person view (front, rear and both turrets), not only the front, and a
-  retrograde marker (an amber ring and cross) sits opposite it: point the nose
-  there to brake. Both stay inside F1112's own bounds and are not drawn when off
+  retrograde marker (the same ring turned a quarter, open at the top and bottom, in white) sits opposite it: point the nose there to brake. Both stay inside F1112's own bounds and are not drawn when off
   the view; the retrograde one is not drawn when the ship is still.
 - `enhancement-17` — **Mission tracker** (group Missions). The most urgent active
   contract (earliest deadline) is shown at the top of the flight view, centred
@@ -217,8 +244,10 @@ EXP-046.
 - `enhancement-19` — **Market price guide** (group Stations). After each price the
   market draws a green down arrow when the price is more than 10% below the
   commodity's galactic average, an orange up arrow when it is more than 10% above,
-  and a grey dash in between; the selected commodity's average and the difference
-  ("$12.3  +15%") show at the lower left above the cargo block. The average is the
+  and a grey dash in between; the average and the difference ("$12.3  +15%") of
+  the commodity under the pointer (the selected one while the pointer is off the
+  list) show at the lower left above the cargo block, following the pointer row by
+  row (`station::list_row_at`, `MarketView::hover`). The average is the
   commodity's base price (`DATA_006169`): F619's price with no supply variance in a
   danger-0 system, whose 0.5 multiplier cancels F619's doubling. Dangerous systems,
   local supply and the black market's doubling move a market off it.
@@ -286,6 +315,60 @@ EXP-046.
     cargo, morale, record, reputation and why it was spawned; `--living-dump`
     prints the roster and recent events to stderr on each system entry.
 
+### Living planets (2026-12-02)
+
+- **Modern, 2026-12-06 (EXP-080, EXP-081).** Worlds with no air or only ice get a
+  colony of linked domes (`town_plan/domes.rs`) with homes and works under the
+  glass and only gas storage, solar panels and pads outside. Places with air
+  gain tank farms and equipment (`town_plan/fittings.rs`) from the storage tank
+  and colony packs. This replaces the roads, bunkers and drones described below
+  for such worlds.
+- **Modern, 2026-12-05 (EXP-077).** Settlements are now planned on their ground
+  (`ffe_core::town_plan`): a branching road network in place of the grid
+  described below, districts, farms, mines, landing pads, hover traffic, drones
+  and lamps, all suited to the system's technology, economy and policing
+  (`ffe_core::planet`). Bought vehicle, container, lamp and drone models are
+  baked by `tools/bake-props.py` into `cities.bin`.
+- **Modern, 2026-12-04.** The Hardware Modern engine now draws this differently from the
+  description below: every solid world of a populated system is settled (those without
+  a starport far less), the ground is generated paving, roads, pads and fields, airless
+  worlds have domed colonies, lots use the modular pieces from `cities.bin`, and
+  starports grow into towns (EXP-073, `docs/WORK_HANDOFF.md`).
+- `enhancement-25` — **Living planets** (launcher group Living galaxy, one toggle that works on its own). Populated
+  planets grow settlements round their starports, made from the system's
+  population band (the byte the map's People page prints as "Less than 1,000" up to
+  "More than 10 Billion"; `ffe_core::settlement`). Display only: the original's
+  random numbers, objects and saves are untouched, and nothing in play changes.
+  - **What is built.** Only a planet or moon with an open-air starport is settled.
+    Each starport gets a city beside it (the biggest class the band allows), and
+    most of the rest cluster in the regions round the ports. A class runs outpost,
+    hamlet, village, town, city, metropolis; the band sets the count (1 for band 1,
+    about 320 on an Earth-sized world at band 9, fewer on small moons) and how big
+    the biggest may be. Band 0 builds nothing.
+  - **What it looks like.** Streets on a grid over paving; downtown towers of
+    three tiers, ten-sided drum towers and towers with a mast and beacon, ribbed
+    with window bands (some lit, some dark glass) that stand taller towards the
+    centre (up to about 760 m in a metropolis, 280 m in a city, 70 m in a town);
+    mid-rise blocks round them, then houses, sheds and silos at the edge; civic
+    domes near the middle of bigger places; farmland round the small places where
+    the climate is green or dry (colours by climate); and a landing pad beside the
+    large ones. The outline wanders instead of being a circle, the first city is
+    built ahead of the starport's launch direction, and distance fades the colour
+    into the air. An airless world has sealed domes and metal bunkers.
+    Every settlement is made from the planet's own seed, so it is the same on every
+    visit, and each is turned by its own seed so streets do not all run one way.
+  - **On the real terrain.** Each settlement measures the Modern ground under it
+    (a smoothed height field, 200 samples a frame) and the drawn ground is
+    levelled to that field (EXP-075). A part on open water is left out, so a
+    coastal city ends at the shore. Plants keep off what is built. Settlements
+    are made when the player is within 300 km of the surface.
+  - **Drawing.** Each face is back-face culled, clipped to the near plane, lit by the
+    star and filled flat through the frame's own depth-keyed queue, so a ship in
+    front of a tower is drawn over it. A part under a pixel, beyond 60 km or behind
+    the planet's horizon is left out, and at most 1,400 of the nearest are drawn.
+  - **Not done.** Surface traffic and flying cars, platform cities on water
+    worlds and roads between settlements.
+
 ## Implementation convention
 
 ### Keys
@@ -328,6 +411,7 @@ its own options on exit).
 | `enhancement-21` | `enhancement.living_persistent` | `living_persistent` | off |
 | `enhancement-21` | `enhancement.living_conflict` | `living_conflict` | off |
 | `enhancement-21` | `enhancement.living_radio` | `living_radio` | off |
+| `enhancement-25` | `enhancement.living_planets` | `living_planets` | off |
 
 Values are `on|off` when written; `on|off|true|false|1|0` are accepted when
 read. A missing key keeps the default (off). An unknown `enhancement.*` name is

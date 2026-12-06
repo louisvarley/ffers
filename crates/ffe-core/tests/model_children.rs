@@ -66,6 +66,7 @@ const PARENT_VERTICES: [u8; 6] = [0, 0, 0, 0, 100, 0];
 fn environment(models: &Models, arena: u32) -> ChildEnvironment<'_> {
     ChildEnvironment {
         models,
+        inherit_basis: false,
         shades: std::array::from_fn(|i| [i as u8; 3]),
         light: [0x1000, 0, 0],
         arena,
@@ -121,6 +122,7 @@ fn a_failed_child_subtree_does_not_discard_its_siblings() {
     let mut live = Vertices::new(&PARENT_VERTICES, 2).unwrap();
     let environment = ChildEnvironment {
         models: &models,
+        inherit_basis: false,
         shades: std::array::from_fn(|i| [i as u8; 3]),
         light: [0x1000, 0, 0],
         arena: 0,

@@ -434,11 +434,20 @@ pub struct ChildModel<'a> {
 /// The model table as child calls see it. Unknown or undecodable slots are errors.
 pub trait ChildModels {
     fn model(&self, index: u16) -> Result<ChildModel<'_>, String>;
+
+    /// Whether this child takes its parent's selected basis, where it differs
+    /// from [`ChildEnvironment::inherit_basis`].
+    fn inherits_basis(&self, _index: u16) -> Option<bool> {
+        None
+    }
 }
 
 /// Global state a child call reads besides its parent instance.
 pub struct ChildEnvironment<'a> {
     pub models: &'a dyn ChildModels,
+    /// A child starts with its parent's current basis, as the Elite II
+    /// renderer does; First Encounters leaves it undefined until selected.
+    pub inherit_basis: bool,
     /// `DATA_008831`: eight RGB shades every instance copies to +0x84 (child locals
     /// 12..17 and the F1480 colours of normals 0/1).
     pub shades: [[u8; 3]; 8],
@@ -2097,6 +2106,10 @@ fn call_child(
         ChildScale::Local(index) => crate::model::checked_variable(0xc0 | index, parent)?,
     };
     let model = environment.models.model(submodel.model)?;
+    let inherit = environment
+        .models
+        .inherits_basis(submodel.model)
+        .unwrap_or(environment.inherit_basis);
     // F1750: child scale = argument + descriptor +0x14 + +0x18 - parent +0x130.
     let scale = argument
         .wrapping_add(model.scale)
@@ -2255,9 +2268,13 @@ fn call_child(
         globals: parent.globals,
         locals,
         colour,
-        basis: crate::model::IDENTITY,
+        basis: if inherit {
+            parent.basis
+        } else {
+            crate::model::IDENTITY
+        },
         base_handedness,
-        handedness: 0,
+        handedness: if inherit { parent.handedness } else { 0 },
         direction,
         undefined_locals,
     };
@@ -2291,8 +2308,8 @@ fn call_child(
         table: frame.table,
         instance,
         defined: Defined {
-            basis: false,
-            handedness: false,
+            basis: inherit && defined.basis,
+            handedness: inherit && defined.handedness,
             base_handedness: base_handedness_defined,
             direction: lit,
         },

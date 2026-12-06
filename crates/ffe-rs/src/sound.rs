@@ -246,6 +246,8 @@ pub struct GameAudio {
     audio: Box<dyn Audio>,
     /// F919: the front end restarts song 0 whenever it finishes.
     front_end: bool,
+    /// The front end's theme: song 0, or the Elite II intro's.
+    front_end_song: i16,
     /// F750/F770: a battle is in progress (song 14 / silence when it ends).
     battle: bool,
 }
@@ -257,6 +259,7 @@ impl GameAudio {
         Self {
             audio: Box::new(audio),
             front_end: false,
+            front_end_song: 0,
             battle: false,
         }
     }
@@ -372,6 +375,12 @@ impl GameAudio {
         true
     }
 
+    /// The Modern engine's weather: thunder after a lightning flash.
+    pub fn weather_thunder(&mut self, level: u8) {
+        self.audio
+            .play_sample(ffe_audio::mixer::THUNDER_SAMPLE, level, -1);
+    }
+
     /// F1910 (JJFFE's build) as F1042/F1043/F1046 drive it each flight frame:
     /// sample 0x10 re-sent with volume `raw` and pitch `raw + 0x10000`, gated
     /// by the "Space station" sound switch (`DATA_009030`). `raw` is the
@@ -412,8 +421,14 @@ impl GameAudio {
 
     /// `F919`: the front end plays song 0 and restarts it when it finishes.
     pub fn front_end_music(&mut self) {
+        self.front_end_theme(0);
+    }
+
+    /// The front end with another theme, replayed in the same way.
+    pub fn front_end_theme(&mut self, song: i16) {
         self.front_end = true;
-        let _ = self.audio.play_song(0);
+        self.front_end_song = song;
+        let _ = self.audio.play_song(song);
     }
 
     /// `F919` cleanup: leaving the front end stops its theme.
@@ -526,7 +541,7 @@ impl GameAudio {
     pub fn update_music(&mut self) {
         if self.front_end {
             if self.audio.song_done() {
-                let _ = self.audio.play_song(0);
+                let _ = self.audio.play_song(self.front_end_song);
             }
             return;
         }
@@ -572,7 +587,36 @@ fn cached_effects(cache: &VerifiedCache) -> EffectLibrary {
             eprintln!("Effect {id}: {error}");
         }
     }
+    effects.insert_sample("modern-thunder", thunder_sample());
     effects
+}
+
+/// Generate a short crack over a slower low-frequency rumble, without an external asset.
+fn thunder_sample() -> ffe_audio::mixer::EffectSample {
+    const RATE: u32 = 22_050;
+    let mut rumble = 0.0;
+    let mut body = 0.0;
+    let mut crack = 0.0;
+    let pcm = (0..RATE * 4)
+        .map(|frame| {
+            let time = frame as f32 / RATE as f32;
+            let noise = crate::modern_world::pcg(frame) as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            rumble += (noise - rumble) * 0.018;
+            body += (noise - body) * 0.055;
+            crack += (noise - crack) * 0.32;
+            let onset = (time * 90.0).min(1.0);
+            let tail = (-time * 1.55).exp() * ((4.0 - time) * 2.0).clamp(0.0, 1.0);
+            let rolls = 0.58 + 0.23 * (time * 9.6).sin() + 0.19 * (time * 19.1).cos();
+            let wave = (time * 53.0 + 1.4 * (time * 12.0).sin()).sin();
+            let signal = (rumble * 2.8 + body * 1.4 + wave * 0.095) * rolls
+                + crack * 0.6 * (-time * 11.0).exp();
+            (signal * onset * tail * 28_000.0).clamp(-32767.0, 32767.0) as i16
+        })
+        .collect();
+    ffe_audio::mixer::EffectSample {
+        pcm,
+        sample_rate: RATE,
+    }
 }
 
 #[cfg(test)]

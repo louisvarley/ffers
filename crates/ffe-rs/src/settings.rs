@@ -89,7 +89,7 @@ pub struct Enhancements {
     /// `enhancement-20`: the ship may launch with any number of crew (F381/F1056's
     /// 0x9938 test is skipped). Hiring and the roster are unchanged.
     pub no_crew: bool,
-    /// `enhancement-21`: the living galaxy (`crate::living`): persistent NPC
+    /// `enhancement-21`: the living galaxy (`crate::enhancements::living_galaxy`): persistent NPC
     /// identities with journeys between systems, a director with its own
     /// random stream and a sidecar save. Off: the original's traffic only.
     pub living_galaxy: bool,
@@ -100,11 +100,15 @@ pub struct Enhancements {
     pub living_conflict: bool,
     /// The living galaxy's event-driven radio chatter in the message area.
     pub living_radio: bool,
+    /// `enhancement-25`: the populated planets' surfaces carry settlements made
+    /// from the system's population band (`ffe_core::settlement`): towns, cities,
+    /// roads, farmland, domes on airless worlds.
+    pub living_planets: bool,
 }
 
 impl Enhancements {
     /// The `enhancement.<name>` key suffixes, in item order.
-    pub const KEYS: [&'static str; 23] = [
+    pub const KEYS: [&'static str; 24] = [
         "turrets_paused",
         "missile_launch",
         "autopilot_waypoint",
@@ -128,6 +132,7 @@ impl Enhancements {
         "living_persistent",
         "living_conflict",
         "living_radio",
+        "living_planets",
     ];
 
     /// The field at `index` in [`Self::KEYS`] order.
@@ -156,8 +161,15 @@ impl Enhancements {
             20 => &mut self.living_persistent,
             21 => &mut self.living_conflict,
             22 => &mut self.living_radio,
+            23 => &mut self.living_planets,
             _ => return None,
         })
+    }
+
+    /// The switch called `key` (one of [`Self::KEYS`]).
+    pub fn by_key(&mut self, key: &str) -> Option<&mut bool> {
+        let index = Self::KEYS.iter().position(|name| *name == key)?;
+        self.slot(index)
     }
 
     /// The `enhancement.<name>=on|off` lines, in item order.
@@ -183,7 +195,7 @@ impl Enhancements {
     }
 
     /// Every field in [`Self::KEYS`] order.
-    fn values(&self) -> [bool; 23] {
+    fn values(&self) -> [bool; 24] {
         [
             self.turrets_paused,
             self.missile_launch,
@@ -208,6 +220,7 @@ impl Enhancements {
             self.living_persistent,
             self.living_conflict,
             self.living_radio,
+            self.living_planets,
         ]
     }
 }
@@ -242,6 +255,9 @@ pub struct Config {
     /// its cap on active ships in the player's system.
     pub living_density: u8,
     pub living_max_ships: u8,
+    /// The Modern engine's text font (a [`crate::modern::FONTS`] Windows file
+    /// name); `None` uses the default order (Agency FB first).
+    pub font: Option<String>,
     pub remap: BTreeMap<String, String>,
 }
 
@@ -265,6 +281,7 @@ impl Default for Config {
             enhancements: Enhancements::default(),
             living_density: 1,
             living_max_ships: 40,
+            font: None,
             remap: BTreeMap::new(),
         }
     }
@@ -312,6 +329,9 @@ impl Config {
         out.push_str(&self.enhancements.to_config());
         out.push_str(&format!("living.density={}\n", self.living_density.min(2)));
         out.push_str(&format!("living.max_ships={}\n", self.living_max_ships));
+        if let Some(font) = &self.font {
+            out.push_str(&format!("font={font}\n"));
+        }
         for (action, key) in &self.remap {
             out.push_str(&format!("bind.{action}={key}\n"));
         }
@@ -375,8 +395,8 @@ impl Config {
                     }
                     config.starport_approach = parsed;
                 }
-                // Older builds stored a Modern-graphics font and launcher backend; ignored.
-                "font" => {}
+                "font" => config.font = Some(value.to_owned()),
+                // Older builds stored a launcher backend; ignored.
                 "backend" => {}
                 // The retired World Options page (extra traffic, the police and
                 // pirate switches, Advanced NPCs and the Improved combat aids,
@@ -751,7 +771,6 @@ mod tests {
         config.display.scale = 3;
         config.display.filter = crate::display::Filter::Scale2x;
         config.display.scanlines = true;
-        config.display.scanline_intensity = 0.9;
         config.fullscreen = true;
         config.others[1] = true;
         config.maps[4] = true;
@@ -830,7 +849,8 @@ mod tests {
             filter: Filter::Linear,
             aspect: PixelAspect::Wide,
             scanlines: false,
-            scanline_intensity: 0.3,
+            render: crate::display::RenderMode::Software,
+            graphics: crate::modern::Graphics::Classic,
         };
         save_display(&path, settings).unwrap();
         assert_eq!(load_display(&path), Some(settings));

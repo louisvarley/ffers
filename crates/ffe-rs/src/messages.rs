@@ -105,7 +105,7 @@ pub enum Source {
     Comms,
     /// Port enhancement (`living_galaxy`): the living galaxy's radio chatter.
     /// It does not reset the time acceleration (the original has no such
-    /// writer; `crate::living`).
+    /// writer; `crate::enhancements::living_galaxy`).
     Radio,
 }
 
@@ -171,7 +171,7 @@ impl Source {
             Source::Journal => "F89 0xa600 new journal issue (ffe.asm:11420)",
             Source::Script => "F349/F352 mission-script console line (ffe.asm:27059)",
             Source::Comms => "F372/F349 comms reply, F366 remote fine (ffe.asm:27854-28098)",
-            Source::Radio => "port enhancement living_galaxy radio (crate::living, F271's log)",
+            Source::Radio => "port enhancement living_galaxy radio (crate::enhancements::living_galaxy, F271's log)",
         }
     }
 }

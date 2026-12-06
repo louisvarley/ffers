@@ -558,6 +558,9 @@ fn with_system<R>(
     generator.set_names(&names);
     generator.generate(&entry.params)?;
     let mut system = generator.list.clone();
+    if ffe_core::earth::enabled() {
+        real_earth(&mut system, generator.count as usize);
+    }
     let tables_view = Tables::new(blob)?;
     let models = Models {
         records: cache
@@ -594,6 +597,43 @@ fn with_system<R>(
         placement.advance(&mut list, clock);
     }
     Ok(f(&placement, &mut list, &system, generator.count as usize))
+}
+
+/// The "Accurate Earth" setting: Earth is the wet world's model, and its starports
+/// stand where their cities do. The system objects hold a starport's place as two
+/// angle words, F879's latitude (`+0x12`) turning about the planet's pole and its
+/// longitude (`+0x22`) rising from the equator, which are the real longitude and
+/// latitude: a direction is `(cos b cos a, sin b, -cos b sin a)`, as
+/// [`ffe_core::earth::EarthMap::direction`] has it.
+fn real_earth(system: &mut [u8], count: usize) {
+    let word = |system: &[u8], at: usize| u16::from_le_bytes([system[at], system[at + 1]]);
+    let Some(earth) = (0..count).find(|k| {
+        let at = k * OBJECT_BYTES;
+        u32::from_le_bytes(system[at + 4..at + 8].try_into().unwrap())
+            == ffe_core::earth::EARTH_SEED
+    }) else {
+        return;
+    };
+    let map = ffe_core::earth::map();
+    system[earth * OBJECT_BYTES + 0xc..][..2]
+        .copy_from_slice(&ffe_core::earth::MODEL.to_le_bytes());
+    for k in 0..count {
+        let at = k * OBJECT_BYTES;
+        if word(system, at + 0xa) != 0x23 || usize::from(word(system, at + 8)) != earth + 1 {
+            continue;
+        }
+        let field = &system[at + 0x26..at + 0x3f];
+        let name = &field[..field.iter().position(|b| *b == 0).unwrap_or(field.len())];
+        let Some((_, lat, lon)) = ffe_core::earth::CITIES
+            .iter()
+            .find(|city| city.0.as_bytes() == name)
+        else {
+            continue;
+        };
+        let (lat, lon) = map.nearest_inland(*lat, *lon);
+        system[at + 0x12..][..2].copy_from_slice(&ffe_core::earth::angle_word(lon).to_le_bytes());
+        system[at + 0x22..][..2].copy_from_slice(&ffe_core::earth::angle_word(lat).to_le_bytes());
+    }
 }
 
 /// F297's F879 for a mission script's building: an object of `model` on the
@@ -1601,6 +1641,9 @@ pub struct Navigator {
     /// The player's model radius at the last traffic tick: its F606 weight
     /// (`+0xda`) as a frame candidate for the ships and missiles around it.
     player_radius: i64,
+    /// The settlements of the living planets enhancement (`planet_life`), made
+    /// as the player nears a populated planet. Not saved: they are regenerated.
+    life: planet_life::PlanetLife,
     /// Each body's velocity in the system root's frame, millimetres a second,
     /// measured by [`Self::refresh`] from the body's last placement. F604/F605
     /// read it when an object changes frame. Not saved: it is rebuilt by the
@@ -3364,6 +3407,7 @@ impl Navigator {
             persisted: Vec::new(),
             player_at: [0; 3],
             player_radius: 0,
+            life: planet_life::PlanetLife::default(),
             body_motion: Vec::new(),
             pursuit: npc::Pursuit::default(),
             effects: effects::Effects::new(),
@@ -6541,7 +6585,7 @@ impl Navigator {
         self.spawned == Some(self.current)
     }
 
-    /// The living galaxy's ships (`crate::living`): each gets a fresh id, a
+    /// The living galaxy's ships (`crate::enhancements::living_galaxy`): each gets a fresh id, a
     /// docked one its bay (or it is dropped when its place has none free), and
     /// an object slot. Returns the ids given, in order (`None` for a dropped one).
     pub fn add_living_ships(&mut self, ships: Vec<NpcShip>) -> Vec<Option<u32>> {
@@ -8913,6 +8957,16 @@ impl Navigator {
         self.entries[self.current].params.code
     }
 
+    /// The seed of Sol's Paris starport, when this is Sol: Modern stands the
+    /// Eiffel Tower there.
+    pub fn eiffel_port(&self) -> Option<u32> {
+        self.bodies
+            .iter()
+            .find(|body| body.kind == Kind::Starport && body.name == "Paris")
+            .filter(|_| self.system_name() == "Sol")
+            .map(|body| body.seed)
+    }
+
     /// How many systems the galaxy list holds.
     pub fn system_count(&self) -> usize {
         self.entries.len()
@@ -11096,6 +11150,10 @@ mod tests {
         assert!(neighbours_within(home_code, home, 0, |_, _| unreachable!()).is_empty());
     }
 }
+
+#[path = "enhancements/living_planets/placement.rs"]
+mod planet_life;
+pub use planet_life::Patch;
 
 #[cfg(test)]
 #[path = "navigation_save_tests.rs"]

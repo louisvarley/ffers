@@ -5,7 +5,7 @@ linked into `ffe-rs` and `ffe-launcher` for Windows x64, with their SPDX licence
 expression from each crate's manifest. Full licence and notice texts for a package come
 from `python tools/third-party.py --texts FILE` (run by `tools/package.ps1`).
 
-221 third-party crates.
+245 third-party crates.
 
 ## Acknowledged by the owner
 
@@ -20,52 +20,70 @@ from `python tools/third-party.py --texts FILE` (run by `tools/package.ps1`).
 | Item | Where | Terms |
 |---|---|---|
 | GeneralUser GS v2.0.3 SoundFont (32 MB) | `crates/ffe-audio/assets/soundfont/GeneralUser-GS.sf2`, compiled into the executable with `include_bytes!` (`crates/ffe-audio/src/render.rs`); licence text beside it | Free for use in software projects and to modify or repackage. The author states he cannot be certain where every sample came from, though none came from commercial banks; see the licence file. Ship that file with the package. |
+| Real Earth map (land mask and heights) | `crates/ffe-core/assets/earth.bin`, compiled into the executable | Natural Earth land (public domain) and AWS/Mapzen terrain tiles (SRTM, GEBCO, ETOPO1 and others); see `docs/DATA_SOURCES.md`. |
+| Factory hall, slum tower and housing collection (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner (2026-12-06); the owner has said the models in `cities.bin` are licensed, but these three packs' terms are not checked here. |
+| Sci-fi platform road pack: bridge towers and lamp (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner, who has confirmed (2026-12-06) that they are licensed to use it. |
 | Launcher icon and background | `crates/ffe-launcher/assets/` | Project assets. |
+| Modular sci-fi base pieces (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner, who has licensed them for release with the game. Only the converted pieces the game draws are included, not the source files. |
+| Flying car, mining container, street lamps, security drone, sphere drone, industrial storage tanks, oil drums and pallets, colony habitat, hangar, domes, solar panels, masts, dish and generator (converted, simplified meshes and textures) | `cities.bin`, beside the game | Supplied by the owner in `assets/new`, to be packaged with the game (`tools/bake-props.py`). Confirm each licence before a release. |
+
+## Learned from
+
+The Frontier: Elite II intro (`crates/ffe-content/src/fe2_intro.rs` and
+`crates/ffe-rs/src/screen/elite_ii.rs`) reads the player's own copy of that game.
+Its file layout and how its renderer reads it were learned from
+[FrontierC](https://github.com/Trugath/FrontierC), MIT licence, Copyright (c)
+2026 Elliot Stirling. The code here is this project's own, and no Elite II data
+is bundled.
 
 No original game data, music, videos or generated caches are bundled; `tools/package.ps1`
 refuses to build a package that contains any.
 
 ## Crates by licence
 
-### MIT OR Apache-2.0 (117)
+### MIT OR Apache-2.0 (131)
 
-`ahash 0.8.12`, `arboard 3.7.0`, `arrayvec 0.7.8`, `ash 0.38.0+1.3.281`, `bitflags 2.13.2`, `block-buffer 0.10.4`, `bumpalo 3.20.3`, `cc 1.9.0`, `cfg-if 1.0.5`, `cpufeatures 0.2.17`, `crc32fast 1.5.3`, `crypto-common 0.1.7`, `digest 0.10.7`, `displaydoc 0.2.7`, `document-features 0.2.12`, `ecolor 0.31.1`, `eframe 0.31.1`, `egui 0.31.1`, `egui-wgpu 0.31.1`, `egui-winit 0.31.1`, `egui_glow 0.31.1`, `emath 0.31.1`, `epaint 0.31.1`, `fdeflate 0.3.7`, `find-msvc-tools 0.1.15`, `flate2 1.1.10`, `form_urlencoded 1.2.2`, `getrandom 0.3.4`, `getrandom 0.4.3`, `gpu-alloc 0.6.2`, `gpu-alloc-types 0.3.1`, `gpu-descriptor 0.3.2`, `gpu-descriptor-types 0.2.0`, `half 2.7.1`, `hashbrown 0.15.5`, `hashbrown 0.17.1`, `heck 0.5.0`, `idna 1.1.0`, `image 0.25.10`, `itoa 1.0.18`, `jobserver 0.1.35`, `libc 0.2.191`, `litrs 1.0.1`, `lock_api 0.4.14`, `log 0.4.34`, `minifb 0.28.0`, `naga 24.0.0`, `num-traits 0.2.19`, `once_cell 1.21.4`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `pkg-config 0.3.34`, `png 0.17.16`, `png 0.18.1`, `proc-macro2 1.0.107`, `profiling 1.0.18`, `quote 1.0.47`, `renderdoc-sys 1.1.0`, `rustversion 1.0.23`, `scopeguard 1.2.0`, `serde 1.0.229`, `serde_core 1.0.229`, `serde_derive 1.0.229`, `serde_json 1.0.154`, `serde_spanned 1.1.3`, `sha2 0.10.9`, `shlex 2.0.1`, `smallvec 1.16.5`, `smol_str 0.2.2`, `stable_deref_trait 1.2.1`, `static_assertions 1.1.0`, `syn 2.0.119`, `syn 3.0.9`, `thiserror 1.0.69`, `thiserror 2.0.21`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.21`, `toml 1.2.1+spec-1.1.0`, `toml_datetime 1.1.3+spec-1.1.0`, `toml_parser 1.1.5+spec-1.1.0`, `toml_writer 1.2.0+spec-1.1.0`, `ttf-parser 0.25.1`, `typenum 1.20.1`, `unicode-segmentation 1.13.3`, `unicode-width 0.1.14`, `unicode-xid 0.2.6`, `url 2.5.8`, `web-time 1.1.0`, `webbrowser 1.2.6`, `weezl 0.1.12`, `wgpu 24.0.5`, `wgpu-core 24.0.5`, `wgpu-hal 24.0.4`, `wgpu-types 24.0.0`, `windows 0.58.0`, `windows 0.62.2`, `windows-collections 0.3.2`, `windows-core 0.58.0`, `windows-core 0.62.2`, `windows-future 0.3.2`, `windows-implement 0.58.0`, `windows-implement 0.60.2`, `windows-interface 0.58.0`, `windows-interface 0.59.3`, `windows-link 0.2.1`, `windows-numerics 0.3.1`, `windows-result 0.2.0`, `windows-result 0.4.1`, `windows-strings 0.1.0`, `windows-strings 0.5.1`, `windows-sys 0.52.0`, `windows-sys 0.59.0`, `windows-sys 0.61.2`, `windows-targets 0.52.6`, `windows-threading 0.2.1`, `windows_x86_64_msvc 0.52.6`
+`ahash 0.8.12`, `allocator-api2 0.2.21`, `arboard 3.7.0`, `arrayvec 0.7.8`, `ash 0.38.0+1.3.281`, `bitflags 2.13.2`, `block-buffer 0.10.4`, `bumpalo 3.20.3`, `cc 1.9.0`, `cfg-if 1.0.5`, `cpufeatures 0.2.17`, `crc32fast 1.5.3`, `crypto-common 0.1.7`, `digest 0.10.7`, `displaydoc 0.2.7`, `document-features 0.2.12`, `ecolor 0.31.1`, `eframe 0.31.1`, `egui 0.31.1`, `egui-wgpu 0.31.1`, `egui-winit 0.31.1`, `egui_glow 0.31.1`, `emath 0.31.1`, `epaint 0.31.1`, `fdeflate 0.3.7`, `find-msvc-tools 0.1.15`, `flate2 1.1.10`, `form_urlencoded 1.2.2`, `getrandom 0.3.4`, `getrandom 0.4.3`, `gpu-alloc 0.6.2`, `gpu-alloc-types 0.3.1`, `gpu-allocator 0.27.0`, `gpu-allocator 0.28.0`, `gpu-descriptor 0.3.2`, `gpu-descriptor-types 0.2.0`, `half 2.7.1`, `hashbrown 0.15.5`, `hashbrown 0.16.1`, `hashbrown 0.17.1`, `heck 0.5.0`, `idna 1.1.0`, `image 0.25.10`, `itoa 1.0.18`, `jobserver 0.1.35`, `libc 0.2.191`, `litrs 1.0.1`, `lock_api 0.4.14`, `log 0.4.34`, `minifb 0.28.0`, `naga 24.0.0`, `naga 30.0.1`, `naga-types 30.0.1`, `num-traits 0.2.19`, `once_cell 1.21.4`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `pkg-config 0.3.34`, `png 0.17.16`, `png 0.18.1`, `presser 0.3.1`, `proc-macro2 1.0.107`, `profiling 1.0.18`, `quote 1.0.47`, `range-alloc 0.1.5`, `renderdoc-sys 1.1.0`, `rustversion 1.0.23`, `scopeguard 1.2.0`, `serde 1.0.229`, `serde_core 1.0.229`, `serde_derive 1.0.229`, `serde_json 1.0.154`, `serde_spanned 1.1.3`, `sha2 0.10.9`, `shlex 2.0.1`, `smallvec 1.16.5`, `smol_str 0.2.2`, `stable_deref_trait 1.2.1`, `static_assertions 1.1.0`, `syn 2.0.119`, `syn 3.0.9`, `thiserror 1.0.69`, `thiserror 2.0.21`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.21`, `toml 1.2.1+spec-1.1.0`, `toml_datetime 1.1.3+spec-1.1.0`, `toml_parser 1.1.5+spec-1.1.0`, `toml_writer 1.2.0+spec-1.1.0`, `ttf-parser 0.25.1`, `typenum 1.20.1`, `unicode-segmentation 1.13.3`, `unicode-width 0.1.14`, `unicode-xid 0.2.6`, `url 2.5.8`, `web-time 1.1.0`, `webbrowser 1.2.6`, `weezl 0.1.12`, `wgpu 24.0.5`, `wgpu 30.0.1`, `wgpu-core 24.0.5`, `wgpu-core 30.0.1`, `wgpu-core-deps-windows-linux-android 30.0.1`, `wgpu-hal 24.0.4`, `wgpu-hal 30.0.1`, `wgpu-naga-bridge 30.0.1`, `wgpu-types 24.0.0`, `wgpu-types 30.0.1`, `windows 0.58.0`, `windows 0.62.2`, `windows-collections 0.3.2`, `windows-core 0.58.0`, `windows-core 0.62.2`, `windows-future 0.3.2`, `windows-implement 0.58.0`, `windows-implement 0.60.2`, `windows-interface 0.58.0`, `windows-interface 0.59.3`, `windows-link 0.2.1`, `windows-numerics 0.3.1`, `windows-result 0.2.0`, `windows-result 0.4.1`, `windows-strings 0.1.0`, `windows-strings 0.5.1`, `windows-sys 0.52.0`, `windows-sys 0.59.0`, `windows-sys 0.61.2`, `windows-targets 0.52.6`, `windows-threading 0.2.1`, `windows_x86_64_msvc 0.52.6`
 
-### MIT (21)
+### MIT (23)
 
-`cfg_aliases 0.2.2`, `fax 0.2.7`, `generic-array 0.14.7`, `glutin-winit 0.5.0`, `memoffset 0.9.1`, `ordered-float 4.6.0`, `rfd 0.15.4`, `simd-adler32 0.3.10`, `soundfont 0.1.0`, `strum 0.26.3`, `strum_macros 0.26.4`, `synstructure 0.14.0`, `tiff 0.11.3`, `tracing 0.1.44`, `tracing-attributes 0.1.31`, `tracing-core 0.1.36`, `winnow 1.0.5`, `winresource 0.1.34`, `xml-rs 0.8.29`, `zip 2.6.1`, `zmij 1.0.23`
+`cfg_aliases 0.2.2`, `core_maths 0.1.1`, `fax 0.2.7`, `generic-array 0.14.7`, `glutin-winit 0.5.0`, `libm 0.2.16`, `memoffset 0.9.1`, `ordered-float 4.6.0`, `rfd 0.15.4`, `simd-adler32 0.3.10`, `soundfont 0.1.0`, `strum 0.26.3`, `strum_macros 0.26.4`, `synstructure 0.14.0`, `tiff 0.11.3`, `tracing 0.1.44`, `tracing-attributes 0.1.31`, `tracing-core 0.1.36`, `winnow 1.0.5`, `winresource 0.1.34`, `xml-rs 0.8.29`, `zip 2.6.1`, `zmij 1.0.23`
 
 ### Unicode-3.0 (18)
 
 `icu_collections 2.4.0`, `icu_locale_core 2.4.0`, `icu_normalizer 2.4.0`, `icu_normalizer_data 2.4.0`, `icu_properties 2.4.0`, `icu_properties_data 2.4.0`, `icu_provider 2.4.0`, `litemap 0.8.3`, `potential_utf 0.1.6`, `tinystr 0.8.5`, `writeable 0.6.4`, `yoke 0.8.4`, `yoke-derive 0.8.4`, `zerofrom 0.1.8`, `zerofrom-derive 0.1.8`, `zerotrie 0.2.5`, `zerovec 0.11.9`, `zerovec-derive 0.11.7`
 
-### Apache-2.0 (12)
+### Apache-2.0 (14)
 
-`ab_glyph 0.2.32`, `ab_glyph_rasterizer 0.1.10`, `codespan-reporting 0.11.1`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `owned_ttf_parser 0.25.1`, `spirv 0.3.0+sdk-1.3.268.0`, `winit 0.30.13`, `zopfli 0.8.4`
+`ab_glyph 0.2.32`, `ab_glyph_rasterizer 0.1.10`, `codespan-reporting 0.11.1`, `codespan-reporting 0.13.1`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `owned_ttf_parser 0.25.1`, `spirv 0.3.0+sdk-1.3.268.0`, `spirv 0.4.0+sdk-1.4.341.0`, `winit 0.30.13`, `zopfli 0.8.4`
 
-### Apache-2.0 OR MIT (12)
+### Apache-2.0 OR MIT (14)
 
-`autocfg 1.5.1`, `bit-set 0.8.0`, `bit-vec 0.8.0`, `equivalent 1.0.3`, `idna_adapter 1.2.2`, `indexmap 2.14.2`, `nohash-hasher 0.2.0`, `pin-project-lite 0.2.17`, `rustc-hash 2.1.3`, `utf8_iter 1.1.0`, `utf_types 1.0.0`, `uuid 1.29.0`
+`autocfg 1.5.1`, `bit-set 0.10.0`, `bit-set 0.8.0`, `bit-vec 0.8.0`, `bit-vec 0.9.1`, `equivalent 1.0.3`, `idna_adapter 1.2.2`, `indexmap 2.14.2`, `nohash-hasher 0.2.0`, `pin-project-lite 0.2.17`, `rustc-hash 2.1.3`, `utf8_iter 1.1.0`, `utf_types 1.0.0`, `uuid 1.29.0`
 
 ### MIT/Apache-2.0 (7)
 
 `bitflags 1.3.2`, `khronos-egl 6.0.0`, `quick-error 2.0.1`, `type-map 0.5.1`, `vec_map 0.8.2`, `version_check 0.9.5`, `winapi 0.3.9`
 
-### MIT OR Apache-2.0 OR Zlib (5)
+### MIT OR Apache-2.0 OR Zlib (6)
 
-`cursor-icon 1.2.0`, `glow 0.16.0`, `raw-window-handle 0.6.2`, `zune-core 0.5.3`, `zune-jpeg 0.5.15`
+`cursor-icon 1.2.0`, `fontdue 0.9.5`, `glow 0.16.0`, `raw-window-handle 0.6.2`, `zune-core 0.5.3`, `zune-jpeg 0.5.15`
+
+### Apache-2.0/MIT (5)
+
+`gilrs 0.11.2`, `gilrs-core 0.6.8`, `pollster 0.4.0`, `pollster 1.0.1`, `rustc-hash 1.1.0`
 
 ### Unlicense OR MIT (4)
 
 `byteorder-lite 0.1.0`, `memchr 2.8.3`, `termcolor 1.4.1`, `winapi-util 0.1.11`
 
-### Apache-2.0/MIT (3)
-
-`gilrs 0.11.2`, `gilrs-core 0.6.8`, `rustc-hash 1.1.0`
-
 ### LGPL-2.1 (3)
 
 `oxisynth 0.1.0`, `oxisynth-chorus 0.1.0`, `oxisynth-reverb 0.1.0`
+
+### Zlib (3)
+
+`foldhash 0.1.5`, `foldhash 0.2.0`, `zlib-rs 0.6.8`
 
 ### BSD-2-Clause OR Apache-2.0 OR MIT (2)
 
@@ -82,10 +100,6 @@ refuses to build a package that contains any.
 ### MIT OR Zlib OR Apache-2.0 (2)
 
 `miniz_oxide 0.8.9`, `miniz_oxide 0.9.1`
-
-### Zlib (2)
-
-`foldhash 0.1.5`, `zlib-rs 0.6.8`
 
 ### Zlib OR Apache-2.0 OR MIT (2)
 

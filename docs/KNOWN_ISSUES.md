@@ -155,6 +155,65 @@ history, not as the current state.
 
 ---
 
+## Modern cities by day and night (2026-12-04)
+
+- The far procedural skyline is plain untextured boxes by day; only night gives them windows.
+- A few untextured starport blocks stay black at night.
+- Checked on the Hope start only. Street lamp pools and lightning were not seen in a still picture.
+
+## Modern towns and domed colonies (2026-12-04)
+
+- Towns, generated ground and domes are a picture only: they have no collision.
+- Dome colonies (2026-12-06) were seen on the moon at the Ross 154 start in the
+  test renderer only, not in play, and not round a starport on a real such world.
+- Houses inside the domes did not show in the test renderer when it left out the
+  local atmosphere; they show with it, as the game runs.
+- The glass, tubes, tanks and panels have no collision.
+- Under a port's own large dome on the frozen start the ground is dark green
+  art that does not suit snow.
+- On a murky-atmosphere world a town is very dim from the air.
+- At night the Hope pad ground near the ship is almost black.
+
+## Modern spaceport ground and stand-ins (2026-12-04)
+
+- Round a starport the drawn ground is levelled to the deck; outside the deck it
+  differs from the ground the game collides with, so a ship set down there can
+  look sunk or floating. Checked on the Hope port only.
+- Model 272 (a tile of separate towers, no FFED3D art) is not drawn. The game
+  may still treat its towers as solid; not tried in flight.
+- Other port parts without FFED3D art still draw as plain boxes.
+
+## Modern: Earth city ports stood in water (fixed 2026-12-05)
+
+The original's coarse height field puts Paris, London, New York and others
+below its own sea line. Modern now raises the drawn land round a starport
+(`modern_terrain/coast.rs`). Paris still sits in a hollow with steep banks.
+
+## Elite II intro (2026-12-06)
+
+- With **Accurate Earth** off, Earth comes out sand with a pink sky in Classic.
+  That is how the original draws it: Sol's Earth is planet model 129, whose
+  surface programme gives a thick brown haze, and fans describe the original
+  Earth as a featureless brown ball (frontierastro.co.uk/Earth/earth.html). With
+  it on (the default) Earth uses model 128 and the real map; see EXP-082.
+- The two ship stand-ins were chosen by appearance. The ship followed is First
+  Encounters model 56; the ones after it are model 23 at four times the size.
+- Engines burn by scene (off for landing and the pad), not on Elite II's own
+  timing, and the blue glows Elite II drew at them are gone with its ships.
+- In Modern with the FFED3D art, ships seen from their unlit side in space are
+  nearly black.
+- The original's title and credit lettering overlay is not shown.
+- Only the one DOS release the loader knows by hash is accepted.
+- Checked in rendered frames from a local test, not watched in the game window.
+  The launcher's Intro row has not been looked at on screen.
+
+## Modern raised port parts (2026-12-06)
+
+- The plinths under control towers are drawn (EXP-079), but only the Mars one
+  has been looked at.
+- Models 379-381 and 414 stand raised at Fortress Saskatoon and Old Curie with
+  nothing found under them; they have not been looked at on screen.
+
 ## 5. How to add an issue
 
 Use a short ID, affected subsystem, exact source reference, baseline/build,
@@ -427,3 +486,63 @@ accumulator rounding in a regime ordinary play does not reach.
 `tools/reference/headless.c` prints, on stderr only, the player's thrust words,
 limits and rows for frames 161-176, 200, 260 and 426-436 when `FFE_PLAYER_DUMP` is set (the
 stdout trace and its hashes are unchanged).
+
+## Living planets: what is not there (2026-12-02)
+
+`enhancement-25` (docs/notes/enhancements.md). Still open:
+
+- **Water worlds get nothing.** A planet whose terrain is all at or below sea level has no settlements; a platform city would be the answer.
+- **Roads stop at the settlement.** There are no roads between places.
+- **Levelled ground is a picture.** Modern levels the drawn ground under a town; the game still collides with the unlevelled ground, so a ship set down in or beside a town can look sunk or floating by some metres (1.4 to 3.5 m of smoothing on the three Hope settlements measured).
+- **Airless worlds.** Without air the ground and the buildings do not share depth, so a building behind a hill is still drawn over it. Not seen on a real airless world.
+- **Seen only in stills and a replay.** Not flown by hand at speed.
+- **Rivers** look like flat dark strips and can end abruptly.
+- **Snow** follows latitude only, not altitude.
+- **Water** shows a faint speckle at middle distance.
+- **Ground on worlds without a starport** is estimated until measured.
+- **Some places fall short.** One Earth mining village got no mine yard; some outlying sites fall in the sea and lose parts; building pads are uniform squares.
+- **Not explained.** The Moon around Apollonius City looked dark at every date tried; older port-town blocks look pale from about 14 km.
+- **Machines.** Vehicles follow fixed circuits and do not avoid one another; van, freight, police and utility vehicles and farm and courier drones are simple shapes. Headlight pools are warm even under cool lamps.
+- **Untested.** Whether a settlement's layout changes with the surface detail setting.
+
+## Modern graphics (open, 2026-12-04)
+
+- The Elite Dangerous hyperspace tunnel looks brighter than in Classic (the
+  renderer's automatic exposure brightens it by up to 1.7 times).
+- Over that tunnel the red countdown is hard to read, and the speed and
+  destination readouts stay on screen where Classic hides them.
+- Low passes over a procedural city run at about 41 FPS on an RTX 3090 (see
+  `WORK_HANDOFF.md`).
+
+## Accurate Earth (2026-12-06)
+
+- The sea floor is made up from the distance to the coast, not surveyed.
+- The map is 4096 x 2048 (about 10 km a cell), so small islands, lakes and
+  narrow straits are missing or blocky close to the ground; terrain below the
+  map's detail is the original's noise.
+- Starports are moved a few km inland where the real city is on the coast
+  (Sydney, San Francisco, New York); the map cannot hold a harbour.
+- Modern's orbit globe shows a soft blue halo along coasts, and the desert and
+  forest bands step where the map's latitude belts meet.
+- Classic from very close in uses model 128's own lit haze, which whitens the
+  middle of the disc; the original terrain does the same on that model.
+- Not flown by hand: landing and collision near London are covered only by the
+  engine sharing the same height function as the picture.
+
+## Factory, slum and housing models (2026-12-06)
+
+- The platform and road pack (`sci-fi-platform-road-pack`) is not used: its pieces
+  are 28 to 150 m long curved road slabs and a 25 m pylon, which the road planner
+  cannot lay. Its textures are in `assets/new` if a use is found.
+- Houses are placed on the outskirts only, not along streets, and face the way
+  the outskirts bend; they are not seen in a lit in-game frame yet.
+- The factory's own textures are missing from its file; it is painted flat by
+  material name. The slum tower's ground slab is part of the model.
+
+## Built-in intro (2026-12-06)
+
+- The flight is plain: one ship, no traffic, no commentary, no scene cuts. It
+  ends on a low pass over the port rather than a landing.
+- In the test harness Modern's mid-range Earth (1 to 1.6 radii) shows blocky coasts
+  because the streamed tiles are coarse at the harness's view width; the game uses
+  the window's width, so it should be finer. Not checked in the game.

@@ -16,6 +16,7 @@ Usage:
   ffe-tools inspect-data --data <file> [--json]
   ffe-tools verify-reference --vectors <jsonl> --state <jsonl> [--json]
   ffe-tools model-census [--game <directory>] [--json]
+  ffe-tools pack-cities [--assets <directory>] [--out <file>]
   ffe-tools --help
   ffe-tools --version
 
@@ -38,6 +39,9 @@ tracks into music.bin) and parts of the executable's data remain unimported, so
 inspect-data's own report lists what is missing for the profile.
 verify-reference compares fixed legacy RNG/timer vectors and bounded new-game
 clock transitions against native Rust primitives. It is not full flight validation.
+pack-cities puts the baked city models (tools/bake-city-packs.cjs, and
+tools/bake-props.py for vehicles and street furniture) into cities.bin, which
+releases ship beside the game. It replaces an old one.
 model-census reports, read-only, how far each of the 465 original models gets
 through native import, decoding and execution, and what blocks the rest.
 ";
@@ -221,6 +225,20 @@ fn run() -> Result<u8, String> {
     if args.len() == 1 && args[0] == "--version" {
         writeln!(output, "ffe-tools {}", env!("CARGO_PKG_VERSION"))
             .map_err(|error| error.to_string())?;
+        return Ok(0);
+    }
+    if args.first().is_some_and(|arg| arg == "pack-cities") {
+        let mut assets = PathBuf::from("assets");
+        let mut out = PathBuf::from("cities.bin");
+        for pair in args[1..].chunks(2) {
+            match pair {
+                [flag, value] if flag == "--assets" => assets = value.into(),
+                [flag, value] if flag == "--out" => out = value.into(),
+                _ => return Err("pack-cities takes --assets <directory> --out <file>.".to_owned()),
+            }
+        }
+        let line = ffe_tools::cities::pack_cities(&assets, &out)?;
+        writeln!(output, "{line}").map_err(|error| error.to_string())?;
         return Ok(0);
     }
     let options = parse_options(args)?;

@@ -395,7 +395,7 @@ fn a_jump_to_a_star_beyond_the_offer_generates_its_system() {
 #[test]
 #[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
 fn the_enhanced_map_plots_stars_and_routes() {
-    use ffe_rs::enhanced_map::EnhancedMap;
+    use ffe_rs::enhancements::galaxy_map::EnhancedMap;
     let cache =
         ffe_content::read(&std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap())
             .unwrap();
@@ -423,7 +423,7 @@ fn the_enhanced_map_plots_stars_and_routes() {
     let selected = map.selected.as_ref().unwrap();
     assert!(plots.iter().any(|plot| plot.code == selected.code));
     // Sol's distance is from the view's centre (here the home system's x and y).
-    let sol = ffe_rs::enhanced_map::SOL_POSITION;
+    let sol = ffe_rs::enhancements::galaxy_map::SOL_POSITION;
     assert_eq!(
         map.sol().2,
         ffe_core::sector::distance([home[0], home[1], sol[2]], sol)

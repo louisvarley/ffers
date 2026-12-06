@@ -8,6 +8,9 @@
 # The player's own FFED3D download (replacement models): local only, never committed.
 /full-download/
 /Frontier-First-Encounters*/
+# The player's own Frontier: Elite II copy (the optional intro): never commit.
+/elite2/
+/Frontier-Elite-II*/
 legacy/Elite 3/
 legacy/Elite3/
 legacy/ffed3d/
@@ -128,6 +131,10 @@ ffe-rs.toml.local
 *.ffe-input
 tools/redraw-swarmui.ps1
 /ffed3d
+/FFED3DAJ.zip
+/FFED3DAJ.zip.part
+/FFED3DAJ.invalid.zip
+/ffed3d-previous*/
 
 # Local original CD videos and matching stills; never commit.
 /FMVs/
@@ -141,3 +148,6 @@ tools/redraw-swarmui.ps1
 
 # Developer screenshots and captured frames (PPM) are never tracked.
 *.ppm
+
+# Baked bought city models: a release artifact built by ffe-tools, never committed.
+/cities.bin

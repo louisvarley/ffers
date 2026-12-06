@@ -26,8 +26,9 @@
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// The GitHub repository releases are read from.
 pub const REPO: &str = "louisvarley/ffers";
@@ -480,7 +481,7 @@ pub fn download_and_install(release: &Release, install: &Path) -> Result<usize, 
 }
 
 /// Download `url` into the file `to` (HTTPS only).
-fn download(url: &str, to: &Path) -> Result<(), String> {
+pub(super) fn download(url: &str, to: &Path) -> Result<(), String> {
     let status = curl()
         .args([
             "--silent",
@@ -506,6 +507,99 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
             "The download failed: {}",
             String::from_utf8_lossy(&status.stderr).trim()
         ))
+    }
+}
+
+/// Download a file while estimating progress from its growing output file.
+pub(super) fn download_with_progress<F>(
+    url: &str,
+    to: &Path,
+    expected_bytes: u64,
+    progress: F,
+) -> Result<(), String>
+where
+    F: Fn(f32) + Send + Clone + 'static,
+{
+    let mut child = curl()
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--fail",
+            "--retry",
+            "10",
+            "--retry-all-errors",
+            "--retry-delay",
+            "5",
+            "--continue-at",
+            "-",
+            "--proto",
+            "=https",
+            "--max-time",
+            "1800",
+            "--header",
+            "User-Agent: ffe-rs-launcher",
+            "--output",
+        ])
+        .arg(to)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Could not run curl: {error}"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Could not read download error output.")?;
+    let completed_progress = progress.clone();
+    let reader = std::thread::spawn(move || {
+        let mut stderr = stderr;
+        let mut errors = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        loop {
+            match stderr.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) if errors.len() < 8192 => {
+                    let keep = (8192 - errors.len()).min(read);
+                    errors.extend_from_slice(&buffer[..keep]);
+                }
+                Ok(_) => {}
+            }
+        }
+        String::from_utf8_lossy(&errors).trim().to_owned()
+    });
+    let mut last_percent = -1_i32;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if let Ok(metadata) = std::fs::metadata(to) {
+                    let value = (metadata.len() as f64 / expected_bytes.max(1) as f64)
+                        .clamp(0.0, 0.99) as f32;
+                    let percent = (value * 100.0).floor() as i32;
+                    if percent > last_percent {
+                        progress(value);
+                        last_percent = percent;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!("Could not monitor curl: {error}"));
+            }
+        }
+    };
+    let stderr = reader
+        .join()
+        .unwrap_or_else(|_| "Could not read the download result.".to_owned());
+    if status.success() {
+        completed_progress(1.0);
+        Ok(())
+    } else {
+        Err(format!("The download failed: {stderr}"))
     }
 }
 

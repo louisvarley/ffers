@@ -175,7 +175,7 @@ content.rs      ContentRegistry trait (read-only lookups)
 - All RNG calls explicit and traced (seed1/seed2, call site/tag).
 - Integer operations use explicit widths and `wrapping_*`/`saturating_*`; no accidental `usize` math on serialized data.
 - FFP/fixed-point newtypes; no f32/f64 in simulation except where the reference is known to use them, and then with an explicit precision policy.
-- No `unsafe` unless justified and documented; `cargo clippy -- -D warnings`, `cargo fmt`. The sole current exception outside `ffe-audio` is `ffe-rs::display`: `GetSystemMetrics`/`GetAsyncKeyState` (Windows only) supply the monitor size for borderless full-screen and the physical Alt state that minifb 0.28 does not report. Both take scalar arguments and hold no pointers; non-Windows builds have safe fallbacks.
+- No `unsafe` unless justified and documented; `cargo clippy -- -D warnings`, `cargo fmt`. The sole current exception outside `ffe-audio` is `ffe-rs::display`: `GetSystemMetrics`/`GetAsyncKeyState` (Windows only) supply the monitor size for borderless full-screen and the physical Alt state that minifb 0.28 does not report. Both take scalar arguments and hold no pointers; non-Windows builds have safe fallbacks. The GPU presenter adds one more: `ffe-rs::gpu` calls `wgpu`'s `create_surface_unsafe` to put a drawing surface on the minifb window (minifb's window is not `Send`/`Sync`, so the safe constructor does not apply). The `GameWindow` holds the surface before the window, so it is dropped first, and it is used only on the window's thread; if the surface cannot be made the CPU presenter runs.
 - The 50 Hz loop drives `tick(dt_tics, input)`; rendering is a separate consumer of `RenderFrame`.
 
 ### 2.3 Trace hooks

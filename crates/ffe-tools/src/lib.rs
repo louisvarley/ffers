@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub mod cache;
 pub mod census;
+pub mod cities;
 pub mod external;
 pub mod images;
 pub mod media;

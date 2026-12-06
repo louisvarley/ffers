@@ -74,7 +74,12 @@ mod tests {
         let save = directory.path().join("mine.json");
         assert_eq!(path_for(&save), directory.path().join("mine.galaxy.json"));
         let mut director = Director::new(5, 100.0);
-        director.populate(3, 100.0, 1.0, &mut crate::living::tests::Line);
+        director.populate(
+            3,
+            100.0,
+            1.0,
+            &mut crate::enhancements::living_galaxy::tests::Line,
+        );
         write(&save, &director, 100.0).unwrap();
         assert_eq!(read(&save, 100.0), Some(director));
         // An older build saved over the main save: the clocks differ.
