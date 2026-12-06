@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "ffe-launcher"
-version = "0.9.29"
+version = "0.9.30"
 dependencies = [
  "eframe",
  "ffe-audio",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "ffe-rs"
-version = "0.9.29"
+version = "0.9.30"
 dependencies = [
  "bytemuck",
  "epaint_default_fonts",
