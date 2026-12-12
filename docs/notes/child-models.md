@@ -2,8 +2,8 @@
 
 Status: ported and verified against the executed original (2026-10-22). This note
 records how the original sets up a child instance, what `ffe-core` now does, how it
-was checked, and what remains. It does not replace `docs/PORT_LOG.md`,
-`docs/STATUS.md` or `docs/MODEL_COMMANDS.md`; fold it into them when merging.
+was checked, and what remains. It does not replace `docs/MODEL_COMMANDS.md`;
+fold it into it when merging.
 
 ## The original call path
 
@@ -126,8 +126,7 @@ locals 0..2, key scale, and when defined +0x44 and the observer/light hash),
 whether F1774 ran it, all nested events, points/lines, the whole queue log, final
 root state.
 
-Result (floppy 1.02, Linux reference; the v0.42 numbers are in
-`docs/PORT_LOG.md`, this is the v0.38 record):
+Result (floppy 1.02, Linux reference; this is the v0.38 record):
 
 - **417 models compared, 0 mismatched**; 161 make child calls. **1,239 child runs
   executed** (8,866 child faces, nesting depth up to 4), 696 culled, 0 without

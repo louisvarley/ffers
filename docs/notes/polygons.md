@@ -4,7 +4,7 @@ Working notes for the polygon port. Code: `ffe-core::model_polygon` (segments,
 handlers, helpers, outline), `model_commands::Polygon` (structured segments),
 `model_execute` opcode 5 (`PolygonEmission::{outline, colour}`),
 `model_math::table_root` (F1467), `model_instance::Vertices::with_normal_records`.
-Not yet merged into `STATUS.md`/`PORT_LOG.md`/`MODEL_COMMANDS.md`.
+Not yet merged into `MODEL_COMMANDS.md`.
 
 ## Record and segment format
 

@@ -230,5 +230,4 @@ device and their output is unchanged.
    v29 to 1813 assets. V28 caches remain loadable and use `MUSIC/` for songs
    1..16.
 
-No dashboard, `docs/PORT_LOG.md`, `docs/STATUS.md` or
-`docs/archive/agent-streams.md` edits were made by this stream.
+No dashboard or process-record edits were made by this stream.

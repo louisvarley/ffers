@@ -22,7 +22,7 @@ Please include:
    - the unlicensed reverse-engineering reference (`legacy/ffed3d*`) — never committed; if found tracked, it is removed;
    - the upscale pack (`upscaled.bin`) — derived from original art; if requested, it is removed from the current tree and, where practical, from history/LFS, and the release stops shipping it;
    - the project's original Rust code/docs — the project owner decides the licence/response; the AI does not choose a licence.
-3. **Act promptly**: remove or disable the material, or replace it with a compliant alternative, and document the change in `docs/PORT_LOG.md` if appropriate.
+3. **Act promptly**: remove or disable the material, or replace it with a compliant alternative, and document the change if appropriate.
 4. **Notify** the reporter of the action and, if relevant, how to obtain a compliant build.
 
 ## Good-faith policy

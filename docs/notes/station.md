@@ -333,8 +333,7 @@ owner wants it, the next step is to follow the F2 console action
 4. **Bulletin board entries**. Ported: `F622`/`F633`'s generation and daily
    update, the `+0x132` 18 x 24-byte array, `DATA_006170`, the templates
    0x981a..0x982d and the embedded 0x99xx name/passage strings. Those generators have since been
-   ported draw for draw (F636, F637 with F857's destination picker, F641;
-   `docs/PORT_LOG.md`, 2026-11-11). The BBS entry's `+0x131` service flags are
+   ported draw for draw (F636, F637 with F857's destination picker, F641). The BBS entry's `+0x131` service flags are
    ported (2026-11-20): `F642` posts at most one Federal (`0x9827`, bit 0x4)
    and one Imperial (`0x9828`, bit 0x8) recruitment notice per board, and
    `F633` clears the replaced notice's bit before `F621` draws the replacement

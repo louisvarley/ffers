@@ -24,7 +24,7 @@ row out of this file).
 fitted-drive and failure state, `parity-06` set-speed controls, `parity-16`
 system-wide traffic and police placement, `parity-19` the starting hold and
 `parity-23` no silent prototype fallback. Their evidence is in the work-item
-JSON and [PORT_LOG.md](PORT_LOG.md).
+JSON.
 
 ## Accepted at about 95%
 
@@ -181,5 +181,4 @@ F674/F675/F680 persistence were already replayed against the executed original
 ## Not accepted yet
 
 `parity-20` and `parity-22`
-stay open. Their blockers are in the work-item JSON and
-[STATUS.md](STATUS.md).
+stay open. Their blockers are in the work-item JSON.

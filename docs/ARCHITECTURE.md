@@ -80,8 +80,7 @@ cannot be finalized. A separate 1..4096-operation budget bounds this abstraction
 it does not emulate original allocator words or nested child-model queues.
 These helpers are now composed in `model_execute::execute_live` (v0.11), including
 live view-space vertex state (v0.10) and the abstract `Order` token queue. The
-executor still stops at point/text, submodels, other transform forms and colour;
-see `docs/archive/MODEL_EXECUTION_PLAN.md` §8 for the next task.
+executor still stops at point/text, submodels, other transform forms and colour.
 Experimental input now uses a release-to-rearm latch: blocked keys cannot become
 flight controls merely because focus or a modal state changes. Modern is the
 owner-selected startup input preset; F3 retains the Classic alternative

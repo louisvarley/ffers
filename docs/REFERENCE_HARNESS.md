@@ -79,8 +79,7 @@ Copy an existing `verify-*.py` (e.g. `verify-depth.py` for a key helper,
 4. For each tamper field, alter a reachable row and assert the Rust test **fails**.
 5. Assert an **empty** trace is rejected.
 6. Re-run the untouched trace and assert it **passes**.
-7. Print a summary including `trace_sha256`; copy that hash into `docs/PORT_LOG.md`
-   and `docs/STATUS.md`.
+7. Print a summary including `trace_sha256` and record the hash with the test.
 
 ## 5. Rules
 

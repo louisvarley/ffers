@@ -257,8 +257,7 @@ The port's `State` names the subset it runs and lists its original codes in
   words shifted left 10). It joins the attack, in state 1, when F750 ends the
   leader's interception or F751 sees the leader in state 1; if the leader dies
   it heads for a starport (F782/F783/F762). Other escorts (the assassination
-  guards) still fly to their station and engage within four standoffs. See
-  `docs/PORT_LOG.md`, the 2026-11-26 pirate audit.
+  guards) still fly to their station and engage within four standoffs.
 - **Fleeing.** A hostile ship whose hull drops to 25 % runs for the jump time
   `+0xfa` (F738/F764; the port's `FLEE_SECONDS` three seconds remains for a
   flee without F776's words) and then `State::Escaped` (F787/F738's hidden
@@ -869,7 +868,7 @@ float axes lost the low bits). Not ported then: the accelerated near-offset plac
 Launched police (F239) take F773's outfit (`NpcShip::apply_outfit`: laser byte, pylon words, equipment dword) and F659's launch
 vector: `police::launch_offset` selects `DATA_006202`..`006205` by the starport's bay count (`+0xce`), or `DATA_006209` for a
 closed station, rotates it by the body's axes and shifts it left 10, and the caller adds the body's position. They ride the
-planet's orbital motion with everything else (`Navigator::refresh`). See `docs/PORT_LOG.md` 2026-11-20.
+planet's orbital motion with everything else (`Navigator::refresh`).
 
 ## 2026-11-20: the remaining agent gaps (gameplay-6/7/18 closure)
 

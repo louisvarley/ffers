@@ -172,7 +172,7 @@ The map is a separate console page, not the flight page with a map on top:
   map. **F9/F10 (ui-26)**: done 2026-11-19 (`map_pages::economy` and `people`; F870's
   stock flags give the five goods columns, F869's allegiance word and population byte the
   people page). **Click on a body (ui-27)** and **F8 picture mode (ui-28)**: done
-  2026-11-19 (`map_pages::body_info`, `body_at` and `picture`; see the PORT_LOG entry).
+  2026-11-19 (`map_pages::body_info`, `body_at` and `picture`).
 
 The port's arrow scrolling, Page Up/Down and +/- zoom, mouse drag, `C`
 recentre, `G`/F3-icon entry and `H`/Enter jump are retained alongside the

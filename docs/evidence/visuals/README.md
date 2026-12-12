@@ -64,8 +64,8 @@ isolates the handedness fix. The ship-order pair is `--capture-intro` at
   frame (`cmp [..+0xf8],0; jnl`); without it every glyph was mirrored. The fix
   is the shared `model_math::text_frame` used by all three word children, so
   GAME!TEK, PRESENTS and DAVID BRABEN'S are no longer mirrored. There is no
-  second logo draw path. The executed reference's model string is `FRONTIER`
-  (`intro-todo.md` D5); the port keeps the DOS cache's `GAME!TEK`.
+  second logo draw path. The executed reference's model string is `FRONTIER`;
+  the port keeps the DOS cache's `GAME!TEK`.
 * **Depth order.** F1840/F1841 queue their curved-surface entries into the same
   F1778/F1788 list as the model faces, keyed by F1777. The port drew every
   surface after every primitive, so the intro planet painted over the nearer

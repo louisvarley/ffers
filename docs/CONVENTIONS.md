@@ -50,9 +50,8 @@ Where the docs are silent, these are the de facto rules the code already follows
 
 ## Process
 
-- Every new milestone must append a `docs/PORT_LOG.md` entry (newest first),
-  update `docs/STATUS.md`, and extend `docs/FORMATS.md`/`CLAUDE.MD` where the
-  contract changed. Update the test count and build/version strings in
+- Every new milestone must extend `docs/FORMATS.md`/`CLAUDE.MD` where the
+  contract changed and update the test count and build/version strings in
   `README.md` in the same change.
 - Every intentional behaviour change goes in `docs/DEVIATIONS.md` before it
   becomes the default, with a failing test first.

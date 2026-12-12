@@ -128,8 +128,8 @@ share the console; those are listed under mode-specific UI.
   (cache manifest; imported byte-exact). `screen.rs:711` blits it at y158.
 - All console art (primary 43, secondary 96..346) is 8-bit indices into the
   **low palette**, `base:palette/low` (128 RGB6 entries). `screen.rs` expands
-  them with `palette_rgb6`. The runtime **upper palette** is not reproduced
-  (`docs/STATUS.md`, item 2), so colours the original approximates at runtime
+  them with `palette_rgb6`. The runtime **upper palette** is not reproduced, so
+  colours the original approximates at runtime
   (notably text and the map) are approximations.
 - Console text colours are COLPAL values passed through `FUNC_001399/1401/
   1586`; the message log injects control bytes `0x01 0x04` (date) and
@@ -159,7 +159,7 @@ behaviour), **missing**. Evidence is a file:line, a test, or a capture folder.
 |---|---|---|---|---|---|
 | 1 | Console panel (primary 43 at y158) | `F272` `ffe.asm:21021`; `F1439` `86138` | done | `screen.rs`; cache asset `base:bitmap/primary/043`; `verify-assets.py` | The original HUD and message window are drawn over it; the scanner globe and contacts are the original's now |
 | 2 | 0..157 / 158 split | `F1610/F1714` y<0x9e; `fills.md` | done | `screen.rs:14`; `camera.rs` projection | — |
-| 3 | Low palette / colour | `F1601` etc.; low palette asset | partial | `screen.rs:206-264`, `palette_rgb6` | Runtime upper palette and original text colours unknown (`STATUS.md` item 2) |
+| 3 | Low palette / colour | `F1601` etc.; low palette asset | partial | `screen.rs:206-264`, `palette_rgb6` | Runtime upper palette and original text colours unknown |
 | 4 | Screen buttons F4,F3,F2,F1 (0x0b-0x0e) | `DATA_005100` 0x0b-0x0e; `F261`; `F1439` | partial | `console.rs` table; `main.rs` F1/F2/F3/F4 clicks; `tests/console_table.rs` | F1 views, F2 status page, F3 map and F4 services (`F343`, from `0x2a`/`0x30`) are consumed; F5 writes "not ported" into the log. The DOS F2 key itself is not established; the console record is the original's |
 | 5 | View buttons front/rear/turret/external (0x15-0x18) | `F1001/F1002/F1003`; `views.md` | done (4 of 6) | `screen.rs:198-203,732-743`; `tests/views.rs` | Missile (0x14) and combat (0x13) hidden by absent equipment; turret shown only >2 mounts as original |
 | 6 | Time-acceleration meter 0x26-0x2b | `F208` `ffe.asm:17066`; `F1439`; `F224` | done | `console.rs:19-28`; `screen.rs:725-730`; `tests/console.rs:14-74` | Pause lights 0x26 (bitmap 252) as `F224`; 0x25 is the system menu's red block (bitmap 253) and is not drawn; `DATA_008808 -= 0xc22e` quirk not ported |
@@ -700,7 +700,7 @@ What is missing is **tables and state**:
 | Ship/target state | `ship+0xe0/e2/e4`, `+0x11e`, `+0xea`, `+0xc8..+0xcb`, `+0xd2+view`, `+0x98/9a`, `+0x8a`, target `+0xe2` | Lasers, energy, heat, refire, drive and the cooling booster are modelled in `combat.rs` (on `Flight`); the player's shields/hull are still absent, and no live target carries target `+0xe2/e0/e4`. |
 | Scanner object list | live slots `0x72..1`, presence byte, scanner flag 0x10, model/descriptor | `Navigator` has bodies, but not the original's object flags/contact colour; `ModelViewer` has the models. |
 | Message log | `DATA_008681` ring, `DATA_008678/79/682` | Ten 1025-byte entry buffers (stride 0x40e); implement in Rust, no asset. |
-| Runtime upper palette | `docs/STATUS.md` item 2 | Unknown; affects text/colour fidelity. |
+| Runtime upper palette | source read | Unknown; affects text/colour fidelity. |
 
 RVAs are not recorded in the repo for these tables. Use `ffedat.asm` line refs
 and the asset-id convention above; if an RVA is required, derive it from the
@@ -886,8 +886,7 @@ port block are **done** (`hud`, `combat` and earlier rounds). What remains:
      the HUD string positions/values. Add `verify-dashboard.py` + a reference
      fixture in `crates/ffe-rs/tests/`.
    - This is the only way to settle the uncertain gauge meanings, contact
-     colours, and text positions; a whole-frame pixel oracle does not exist yet
-     (`STATUS.md`).
+     colours, and text positions; a whole-frame pixel oracle does not exist yet.
 5. **Captures**:
    - `ffe-rs.exe --root . --capture DIR` and `--capture-planet DIR` already
      produce frames (`shots-capture*`); add a mode that opens the map/docked/

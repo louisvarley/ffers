@@ -4,8 +4,7 @@ Status (2026-10-22): researched in the JJFFE 2.8a7 assembly, ported to
 `ffe-core::model_animation` and verified against the executed original where
 marked. The F6 viewer animates models over its own game clock and the flight
 station spins at the original rate. This note does not replace
-`docs/PORT_LOG.md`, `docs/STATUS.md` or `docs/MODEL_COMMANDS.md`; fold it in when
-merging.
+`docs/MODEL_COMMANDS.md`; fold it in when merging.
 
 Claim status: **verified** = compared against the executed original by
 `tools/reference/verify-animation.py`; **read** = from the assembly, not
