@@ -34,12 +34,15 @@ pub const BYLINE: u16 = 0xa602;
 
 /// F76's subscription column in the ship-library archive (F79): `0xa605`
 /// expands the remaining-issue count and `0xa606` is shown otherwise.
+/// Expiry is stored in the mission scripts' absolute calendar.
 pub fn subscription_status(
     journal: &ffe_core::journal_library::Journal,
-    today: u32,
+    clock: f64,
     messages: &ffe_core::message_strings::Messages<'_>,
 ) -> Option<String> {
-    let remaining = journal.expiry.saturating_sub(today);
+    let remaining = journal
+        .expiry
+        .saturating_sub(crate::scripts::absolute_day(clock));
     if journal.flags & ffe_core::journal_library::SUBSCRIBED != 0
         && journal.period != 0
         && remaining / journal.period > 0
@@ -448,25 +451,27 @@ mod tests {
         strings[6] = b"No subscription".to_vec();
         let bytes = ffe_core::message_strings::encode(&[(19, strings)]).unwrap();
         let messages = ffe_core::message_strings::Messages::new(&bytes).unwrap();
+        let today = 1_187_400;
+        let clock = f64::from(today) * 86_400.0;
         let mut journal = ffe_core::journal_library::Journal {
             period: 30,
             flags: ffe_core::journal_library::SUBSCRIBED,
-            expiry: 61,
+            expiry: today + 61,
             ..Default::default()
         };
 
         assert_eq!(
-            subscription_status(&journal, 0, &messages).as_deref(),
+            subscription_status(&journal, clock, &messages).as_deref(),
             Some("2 issues remaining")
         );
-        journal.expiry = 30;
+        journal.expiry = today + 30;
         assert_eq!(
-            subscription_status(&journal, 0, &messages).as_deref(),
+            subscription_status(&journal, clock, &messages).as_deref(),
             Some("0 issues remaining")
         );
         journal.flags = 0;
         assert_eq!(
-            subscription_status(&journal, 0, &messages).as_deref(),
+            subscription_status(&journal, clock, &messages).as_deref(),
             Some("No subscription")
         );
     }

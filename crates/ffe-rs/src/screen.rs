@@ -19,6 +19,7 @@ use ffe_core::model::JITTER_SEED;
 use ffe_core::model_fill::{fill_polygon, fill_quad, fill_triangle};
 use ffe_core::model_lighting::pack;
 use ffe_core::model_line::{draw_curve, draw_line};
+use std::cell::RefCell;
 use std::io::Cursor;
 
 // Each enhancement's drawing lives in its folder under `enhancements/`; the modules
@@ -26,6 +27,7 @@ use std::io::Cursor;
 #[path = "enhancements/edge_indicator/view.rs"]
 mod edge_indicator_view;
 mod elite_ii;
+mod first_intro;
 #[path = "enhancements/flight_markers/view.rs"]
 mod flight_markers_view;
 mod flyby;
@@ -48,12 +50,15 @@ mod mission_tracker_view;
 pub use elite_ii::EliteIi;
 pub use flyby::{Flyby, Showcase};
 mod modern_scene;
+mod ship_flames;
+mod stage;
+pub use stage::sun_toward;
 #[path = "enhancements/targeting_computer/view.rs"]
 mod targeting_computer_view;
 
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
-const VIEW_HEIGHT: usize = 158;
+pub(crate) const VIEW_HEIGHT: usize = 158;
 /// The rows [`Screen::draw_pref_list`] has room for above its footer.
 pub const PREF_LIST_ROWS: usize = 11;
 
@@ -63,6 +68,9 @@ pub const PREF_LIST_ROWS: usize = 11;
 pub struct Disc {
     /// Original system object type (record +0x0a), when available.
     pub system_type: Option<u16>,
+    /// A habitable world in an industrial and mining system: its sky and
+    /// ground are polluted.
+    pub polluted: bool,
     pub centre: [f64; 3],
     pub radius: f64,
     pub light: [f64; 3],
@@ -83,7 +91,41 @@ const DUST_SPREAD: f64 = 8.0;
 /// How many spacings the speed dust reaches each way from the ship.
 const DUST_REACH: u32 = 5;
 /// The share of the speed dust's places that hold a mote.
-const DUST_CHANCE: f64 = 0.8;
+const DUST_CHANCE: f64 = 0.85;
+/// The longest a mote's streak may look, as a share of the focal length: about ten of the
+/// original's 200 rows, however fast the ship or the clock goes.
+const DUST_LONGEST: f64 = 0.04;
+
+/// The pace the speed dust shows (log2 of spacings a second) for the closest layer's true pace:
+/// the true one up to eight spacings a second, then rising gently to no more than 32, so a mote
+/// never jumps more than about half a spacing between frames.
+fn dust_pace(true_pace: f64) -> f64 {
+    if true_pace <= 3.0 {
+        true_pace
+    } else {
+        (3.0 + (true_pace - 3.0) * 0.2).min(5.0)
+    }
+}
+
+/// Where a mote's streak ends: `tail` drawn in towards `head` (view space, `head` ahead of the
+/// eye) until it looks no longer than [`DUST_LONGEST`].
+fn dust_tail(head: [f64; 3], tail: [f64; 3]) -> [f64; 3] {
+    let mut share = 1.0;
+    for _ in 0..8 {
+        let end: [f64; 3] = std::array::from_fn(|k| head[k] + (tail[k] - head[k]) * share);
+        if end[2] <= head[2] * 0.1 {
+            share *= 0.5;
+            continue;
+        }
+        let looks =
+            (end[0] / end[2] - head[0] / head[2]).hypot(end[1] / end[2] - head[1] / head[2]);
+        if looks <= DUST_LONGEST * 1.02 {
+            return end;
+        }
+        share *= DUST_LONGEST / looks;
+    }
+    head
+}
 
 /// A place of the speed dust, hashed (SplitMix64): the same place always holds the same mote.
 fn dust_hash(at: [i64; 3], layer: usize) -> u64 {
@@ -160,15 +202,47 @@ pub struct SystemStation {
     pub seed: u32,
 }
 
+/// A station the player is docking at or launching from (`enhancement-27`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StationTunnel {
+    /// Its [`SystemStation::centre`].
+    pub centre: [f64; 3],
+    /// How far its outer door is shown shut: 1 shut, 0 open.
+    pub shut: f32,
+    /// Docking, rather than launching.
+    pub arriving: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePort {
     /// F650 pad centres in system millimetres. Enclosed ports have no pads.
     pub pads: [Option<[i64; 3]>; 8],
 }
 
+/// What a surface port is built for, taken from the system's record: the
+/// population band, the market's character and the ground's climate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortSite {
+    pub allegiance: u16,
+    pub band: u8,
+    pub character: ffe_core::planet::Character,
+    pub tier: ffe_core::planet::Tier,
+    pub climate: ffe_core::settlement::Climate,
+}
+
 /// The farthest a station is drawn from (millimetres from the eye): the viewer's
 /// view space is 32-bit, and an orbital city is under a pixel beyond it.
 const STATION_DRAW_RANGE: f64 = 2.0e9;
+
+/// The fireball of a ship's blast in Modern, in flight units (about 90 m).
+const BLAST_RADIUS: f64 = 9.0;
+/// F942's half-size explosion of a light ship, as Modern draws it.
+const SMALL_BLAST: f64 = 0.6;
+/// How near the ground (flight units, about 1.5 km) a blast throws up an airless world's dust.
+const GROUND_REACH: f64 = 150.0;
+/// A hyperspace cloud or a blast the modern engine draws, waiting for its place among the
+/// objects: how far it is from the eye, and what it is made of.
+type LightShow = (f64, crate::modern_blast::Pieces);
 
 /// The lift scene of a docking or launching stage (`ffe_core::lift`), drawn in the
 /// front view after the outside world (or alone, inside the station).
@@ -220,6 +294,10 @@ pub struct SystemMapScene {
 pub struct EnhancedGalaxy {
     /// Every star dot: x, y, radius (pixels), colour (faction or danger).
     pub dots: Vec<(i32, i32, i32, u8)>,
+    /// Whether the dots are sparse enough for the Modern engine to draw their
+    /// soft glow; off when the map is crowded, where the glow costs more than
+    /// it shows.
+    pub star_glow: bool,
     /// System-name labels at screen points (inhabited systems and the selection).
     pub labels: Vec<(i32, i32, String)>,
     /// The star under the mouse: x, y, radius.
@@ -250,6 +328,8 @@ pub struct EnhancedGalaxy {
     /// the view: its name and distance, whether it is inhabited, the original map's
     /// facts about it, how dangerous it is, its description and what a jump there needs.
     pub hover: Vec<(String, u8)>,
+    /// Docking facilities in the hovered system, shown in the Modern hover card.
+    pub hover_ports: Option<String>,
     /// What the jump there needs (the fuel in green, or why not in red): pinned to the
     /// bottom of the hover panel, with a gap above it, while `hover` scrolls.
     pub hover_footer: Vec<(String, u8)>,
@@ -297,6 +377,62 @@ pub struct MarketView {
 }
 
 impl MarketView {
+    pub fn dock_view(&self, visible: usize, projected: bool) -> DockView {
+        let first = self.scroll.min(self.rows.len().saturating_sub(visible));
+        let rows = self
+            .rows
+            .iter()
+            .skip(first)
+            .take(visible)
+            .map(|row| {
+                let columns = vec![
+                    (
+                        station::MARKET_PRICE_X,
+                        format!("${}", crate::trade::credits(row.price)),
+                        0x7d,
+                    ),
+                    (station::MARKET_STOCK_X, format!("{}t", row.stock), 0x7d),
+                    (
+                        station::MARKET_CARGO_X,
+                        if row.held > 0 {
+                            format!("{}t", row.held)
+                        } else {
+                            "-".to_owned()
+                        },
+                        0x2b,
+                    ),
+                ];
+                DockRow {
+                    main: row.name.clone(),
+                    detail: row
+                        .average
+                        .filter(|_| projected)
+                        .map(|average| format!("Avg ${}", crate::trade::credits(average))),
+                    columns,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        DockView {
+            screen: StationScreen::Market,
+            title: if self.black_market {
+                self.station.clone()
+            } else {
+                format!("{} Stockmarket", self.station)
+            },
+            rows,
+            status: Status {
+                cargo_used: self.used,
+                cargo_capacity: self.capacity,
+                cash: self.cash,
+                ..Status::default()
+            },
+            scroll: first,
+            selected: self.selected,
+            total: self.rows.len(),
+        }
+    }
+
     /// The commodity whose galactic average is shown: the row under the pointer, else the
     /// selected one.
     pub fn readout_row(&self) -> usize {
@@ -329,6 +465,15 @@ const NPC_SQUARE_HALF: i32 = 10;
 /// The length of each corner bracket of the red target square.
 const NPC_SQUARE_ARM: i32 = 5;
 
+/// The Modern head-up display's navigation green and combat red, softer than the palette's.
+const HUD_NAVIGATION: [u8; 3] = [104, 255, 176];
+const HUD_COMBAT: [u8; 3] = [255, 92, 80];
+
+/// Half the side of the third-person aim reticle: smaller than the front view's
+/// auto-targetter box (4) and combat circle (radius 6), so it marks the aim
+/// without covering the ship the camera follows.
+const THIRD_PERSON_RETICLE: i32 = 3;
+
 /// The locked body as it shows in the view: its screen position, a pick radius in pixels,
 /// and whether the autopilot is flying to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +482,14 @@ pub struct TargetMark {
     pub y: i32,
     pub radius: i32,
     pub engaged: bool,
+}
+
+/// Modern flight cues for the current pirate attacker.
+pub struct DogfightHud {
+    pub label: String,
+    pub detail: String,
+    pub mark: Option<(i32, i32, i32)>,
+    pub in_range: bool,
 }
 
 /// F1100's target readout: the target's screen position (`object+0x98/+0x9a`,
@@ -419,6 +572,8 @@ pub struct SystemEffect {
     /// Object global word 1 (`+0x9e`): F942's `0xffff` on the explosion,
     /// model 155's fragment size (`global1 >> 7`); 0 otherwise.
     pub size: u16,
+    /// A hyperspace cloud (model 0x9a) left by an arrival rather than a departure.
+    pub exit: bool,
     /// The effect model's scale shifted by its distance word, or `None` to
     /// draw at the model's own scale.
     pub scale: Option<u32>,
@@ -447,6 +602,7 @@ impl SystemEffect {
                 // Clouds' ramp, debris pods' and sparks' cloned `+0x9e`.
                 _ => effect.size,
             },
+            exit: effect.exit,
             scale,
         }
     }
@@ -639,6 +795,40 @@ pub struct IssueView {
     pub more: String,
 }
 
+impl IssueView {
+    pub fn projection(
+        &self,
+        advance: impl Fn(u8) -> Option<i32>,
+    ) -> crate::glass_dash::bulletin::Issue {
+        use crate::journal_page::{self, TOP};
+        let page = journal_page::layout(&self.text, self.y, advance);
+        let mut text = String::new();
+        let mut line = None;
+        for glyph in page.glyphs.into_iter().filter(|glyph| glyph.y >= TOP) {
+            if line.is_some_and(|y| y != glyph.y) {
+                text.push('\n');
+            }
+            line = Some(glyph.y);
+            text.push(char::from(glyph.code));
+        }
+        crate::glass_dash::bulletin::Issue {
+            text,
+            earlier: self.y < TOP,
+            more: page.more_below,
+        }
+    }
+}
+
+/// The cabin pixels a bitmap on a docked or status page must not repeat, for
+/// [`IndexedImage::blit_over`]: only Modern graphics replaces them with its own art.
+fn behind(capture: bool, cabins: &[Vec<u32>], index: usize) -> &[u32] {
+    if capture {
+        &cabins[index]
+    } else {
+        &[]
+    }
+}
+
 /// What every status page draws under its text: F956's cabin, F288's ship
 /// and, on the equipment and cargo pages, F310's cargo/cabins/cash block.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -657,6 +847,7 @@ pub struct StatusBackdrop {
 /// What F439's View page draws this frame: the page (texts, model) and the
 /// clock for the spin and the animation.
 pub struct ShipViewFrame {
+    pub skin_seed: u16,
     pub page: crate::ship_view::Page,
     /// The game clock (65536 a second) for the model's animation.
     pub tics: u32,
@@ -667,6 +858,50 @@ pub struct ShipViewFrame {
 
 /// A port town's ground: its station's seed and model, and the kind of world.
 type PortKey = (u32, u32, u8);
+
+/// What the weather has left lying about over the frames: snow settled on the
+/// ground and objects, and how wet the ground is. Presentation only - it reads
+/// the game clock and the precipitation at the eye, never a game random number.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct WeatherState {
+    /// Settled snow, 0..1.
+    snow: f32,
+    /// Ground wetness, 0..1.
+    wet: f32,
+    /// The clock of the last advance, so each frame's own elapsed time is used.
+    clock: f64,
+}
+
+impl WeatherState {
+    /// One frame. `snowing` and `raining` are the precipitation strengths at the
+    /// eye; `snow_ground` says the country itself is snow-covered, so snow settles
+    /// there even between flurries. Rain soaks the ground quickly and it dries
+    /// slowly; snow melts slowly once it stops.
+    fn advance(&mut self, seconds: f64, snowing: f32, raining: f32, snow_ground: bool) {
+        let dt = (seconds - self.clock).clamp(0.0, 0.1) as f32;
+        self.clock = seconds;
+        let target = if snowing > 0.0 {
+            1.0
+        } else if snow_ground {
+            0.75
+        } else {
+            0.0
+        };
+        let rate = if target > self.snow { 0.6 } else { 0.02 };
+        let step = dt * rate;
+        self.snow = if self.snow < target {
+            (self.snow + step).min(target)
+        } else {
+            (self.snow - step).max(target)
+        };
+        if raining > 0.0 {
+            self.wet = (self.wet + dt * 0.8 * raining).min(1.0);
+        } else {
+            // A wet ground takes a few minutes of dry weather to dry.
+            self.wet = (self.wet - dt / 150.0).max(0.0);
+        }
+    }
+}
 
 pub struct Screen {
     pub pixels: Vec<u32>,
@@ -707,6 +942,10 @@ pub struct Screen {
     /// engine (`crate::modern3d`) instead of being drawn into the frame. Set by the caller each
     /// frame; Classic leaves it off and the frame is the original's.
     pub capture: bool,
+    /// While Modern captures a ship's model: its 2-D shapes with no face of their own
+    /// (the landing-gear beams) are left to the FFED3D mesh, which has its own
+    /// undercarriage, rather than painted beside it.
+    capture_ship: bool,
     /// The Elite II intro's scene, drawn with the flight view's objects; the
     /// console and every readout are then left off.
     director: Option<elite_ii::Director>,
@@ -722,6 +961,16 @@ pub struct Screen {
     /// Settlement paving moved with the ground levelled for a port, by the
     /// settlement's floors and how often that ground has changed.
     levelled_floors: std::collections::HashMap<(usize, u64), living_planets_view::LevelledFloors>,
+    /// Paving being moved on a worker thread (it can take over a second for a big town), by the
+    /// same key; until it arrives the settlement keeps the paving it had.
+    levelling: std::collections::HashMap<
+        (usize, u64),
+        std::sync::mpsc::Receiver<living_planets_view::LevelledFloors>,
+    >,
+    /// The latest levelled paving of each settlement's floors (by the floors' address).
+    levelled_latest: std::collections::HashMap<usize, living_planets_view::LevelledFloors>,
+    /// Loose stones and grass round the settlements drawn.
+    scatter: crate::modern_scatter::Scatter,
     /// Generated ground of the port towns seen, by station seed, model and kind.
     port_floors:
         std::collections::HashMap<PortKey, std::sync::Arc<Vec<crate::modern_floor::Chunk>>>,
@@ -731,11 +980,16 @@ pub struct Screen {
     settlement_glow: f32,
     /// Each batch's object model and view-space placement, for FFED3D's replacement models.
     batch_models: Vec<Option<crate::modern3d::Replacement>>,
+    batch_ship_skins: std::collections::HashMap<usize, crate::ffed3d::ShipSkin>,
     facility_parts: std::collections::HashMap<usize, crate::modern3d::FacilityParts>,
     /// The planets' atmospheres so far this frame, by the batch they go over.
     atmospheres: Vec<(usize, crate::model_viewer::Shell)>,
     /// The light each object's batch was drawn in, by batch.
     lights: Vec<(usize, [i32; 3])>,
+    /// Modern's clouds and blasts, by batch.
+    volumes: Vec<(usize, Vec<ffe_render::Volume>)>,
+    /// Those not yet placed among the objects, farthest last.
+    light_shows: Vec<LightShow>,
     /// How much of the star each object's batch sees past the planets (1 all), by batch.
     eclipses: Vec<(usize, f32)>,
     /// The batches of the bodies (star, planets, moons) this frame.
@@ -746,6 +1000,13 @@ pub struct Screen {
     /// The objects' view units per flight unit (`model_scale`), this frame.
     object_scale: f64,
     local_atmosphere: Option<(usize, f32)>,
+    /// The model and seed of each world drawn as red desert (modern).
+    arid_air: Vec<(u32, u32)>,
+    /// Modern: the loose cover of the world under the port ahead.
+    port_cover: u8,
+    /// What the port's lit boards read.
+    port_names: std::collections::HashMap<(u32, u32), String>,
+    port_system_name: String,
     terrain_scales: Vec<(usize, f32)>,
     ground_bases: Vec<(usize, crate::modern3d::GroundBasis)>,
     terrain_streamer: Option<crate::modern_terrain::TerrainStreamer>,
@@ -761,6 +1022,10 @@ pub struct Screen {
     /// An intro is being drawn: a planet whose ground tiles are not ready is drawn
     /// as Modern's globe, never as the original's model.
     pub(super) showcase: bool,
+    /// Sol's bodies for the First Encounters intro's planets in Modern.
+    intro_worlds: Option<first_intro::IntroWorlds>,
+    /// Draw the next bodies as globes seen from space, without streamed ground.
+    globe_only: bool,
     /// Drawing the bodies themselves (they cast the eclipses, and are not shaded by them).
     in_discs: bool,
     /// The star in view this frame, for the modern engine's glare and flare.
@@ -774,6 +1039,14 @@ pub struct Screen {
     /// The Others page's "Space dust, clouds etc": with the modern engine, the speed dust
     /// ([`Self::speed_dust`]) in place of the original's dust clouds.
     pub dust_visible: bool,
+    /// How a showcase turns the generated sky (a rotation, applied to the sky's axes).
+    pub(crate) sky_turn: Option<[[f32; 3]; 3]>,
+    /// The Elite II intro's title as Modern draws it, for the world being collected.
+    title: Vec<ffe_render::Batch>,
+    /// The Elite II intro's laser beams, held through their blinking.
+    held_beams: elite_ii::HeldBeams,
+    /// The Elite II intro's explosion in progress.
+    blast: elite_ii::HeldBlast,
     /// For tests: the real seconds the next frame's speed dust takes instead of the clock's.
     pub dust_step: Option<f64>,
     /// How far the ship has gone in its own frame, for the speed dust (flight units), and when
@@ -786,6 +1059,7 @@ pub struct Screen {
     emissive: bool,
     /// The batches that give off light, this frame.
     glowing: Vec<usize>,
+    shared_depth: Vec<usize>,
     /// The next object drawn is on fire (an explosion).
     on_fire: bool,
     /// The batches on fire, this frame.
@@ -805,6 +1079,11 @@ pub struct Screen {
     object_queue: Option<Vec<(u32, Shape)>>,
     /// The last flight view's set-aside faces and world-phase frame (`capture` only).
     world: Option<crate::modern3d::World>,
+    /// The last flight view's camera and projection, for the Modern engine's temporal
+    /// filter: the next frame's reprojection is measured from them.
+    modern_view: Option<(crate::camera::Camera, ffe_render::Projection)>,
+    /// Snow settled and ground wetness carried between frames.
+    weather: WeatherState,
     /// The system's bodies as discs (set by the caller each frame).
     pub discs: Vec<Disc>,
     /// The system's stations (set by the caller each frame, in system flight).
@@ -813,15 +1092,26 @@ pub struct Screen {
     /// (set by the caller each frame; empty when the enhancement is off).
     pub scenery: Vec<crate::navigation::Patch>,
     pub city_models: Option<std::sync::Arc<crate::modern_city::CityModels>>,
-    /// Modern only: grow a surface starport into a town on this kind of world,
-    /// built to this level of technology (set by the caller).
-    pub port_town: Option<(ffe_core::settlement::Climate, ffe_core::planet::Tier)>,
+    /// Modern only: what a surface starport is built for (set by the caller).
+    /// Its town grows on this kind of world, to this level of technology.
+    pub port_site: Option<PortSite>,
     /// The seed of the Sol port where Modern stands the Eiffel Tower (Paris), when
     /// in Sol (set by the caller). Classic draws the original layouts.
     pub eiffel_port: Option<u32>,
     port_pads: Option<ffe_core::pads::Pads>,
     /// The system's NPC ships (set by the caller each frame).
     pub ships: Vec<SystemShip>,
+    pub npc_ship_skins: Vec<crate::ffed3d::ShipSkin>,
+    /// A scripted scene's engines and undercarriages, for the first of `ships`.
+    ship_rigs: Vec<stage::Rig>,
+    /// Modern's FFED3D ship art, read on demand, and the lift each ship model's
+    /// art needs to rest on its collision sphere (model units along up).
+    ship_art_source: Option<crate::art_source::ArtSource>,
+    model_viewer_skin: Option<(u32, u32)>,
+    ship_art: RefCell<Option<crate::ffed3d::Models>>,
+    ship_anchors: RefCell<std::collections::HashMap<u32, Option<f64>>>,
+    /// See [`stage::Stage::emblem`].
+    emblem: Option<u32>,
     /// The system's short-lived visuals: F939 hit particles, F942 explosions
     /// and F926 debris (set by the caller each frame).
     pub effects: Vec<SystemEffect>,
@@ -855,6 +1145,13 @@ pub struct Screen {
     pub pad_services: bool,
     /// The lift scene to draw this frame, in a docking or launching sequence.
     pub lift: Option<LiftView>,
+    /// How lit the boosters are, 0 to 1 (eased over a moment, not on and off):
+    /// the ship's exhaust turns yellow and grows with it.
+    pub boost: f32,
+    /// The debug console's loose camera (`noclip`, `gta`): the world is drawn
+    /// from it, with the player's ship in view and no cockpit marks.
+    pub free_camera: Option<Camera>,
+    pub port_preview: Option<crate::modern3d::PortPreview>,
     /// The view is from inside a station (a launch before the ship is in
     /// flight): the port's own status block and map buttons are left out.
     pub station_view: bool,
@@ -865,6 +1162,8 @@ pub struct Screen {
     pub lock: String,
     /// Where the locked body shows in the view (set by the caller each frame).
     pub target_mark: Option<TargetMark>,
+    /// Modern pirate threat label, range rate, projected bracket and laser range.
+    pub dogfight_hud: Option<DogfightHud>,
     /// F274/F275's scanner contacts and the player's frame, when in flight.
     pub scanner: Option<scanner::View>,
     /// F1100's targeting tunnels for the locked target (`DATA_009024`/`025`).
@@ -900,10 +1199,19 @@ pub struct Screen {
     /// sight line instead of the beam from the gun mount.
     pub fixed_laser: bool,
     /// `fixed_laser`'s line, held until the modern engine's world phase ends.
-    sight_line: Option<u32>,
+    pending_sight_line: Option<u32>,
     /// `enhancement-16`: F1112's velocity marker in every first-person view, and a
     /// retrograde marker opposite it.
     pub velocity_markers: bool,
+    /// `enhancement-27`: draw Modern's lift and bay with the game's own interior.
+    pub station_interiors: bool,
+    /// What those interiors' screens show.
+    pub station_channel: Option<std::sync::Arc<crate::enhancements::station_interiors::Channel>>,
+    station_look: crate::enhancements::station_interiors::Style,
+    /// The station whose tunnel those interiors show the player in, for this frame.
+    pub station_tunnel: Option<StationTunnel>,
+    /// The ship being brought into line for a docking, in that tunnel.
+    pub station_align: Option<crate::enhancements::station_interiors::exit::Align>,
     /// `enhancement-17`: the most urgent contract's two tracker lines, and whether it is
     /// overdue (drawn red), for this frame.
     pub mission_tracker: Option<([String; 2], bool)>,
@@ -912,6 +1220,12 @@ pub struct Screen {
     /// The energy pool (`+0x11e`) and heat (`+0xea`) F270's first two bars show.
     pub energy: u32,
     pub heat: u16,
+    /// The owner's fuel bar (tank plus hold) in F270's gauge units, for Modern;
+    /// Classic keeps the energy bar above.
+    pub fuel_gauge: u32,
+    /// The Modern weapons reserve (the NRG bar), in F270's gauge units. Only
+    /// Modern draws it; Classic keeps the energy bar above.
+    pub nrg_gauge: u32,
     /// The drive byte (`+0xd0`) the energy bar scales by.
     pub drive: u8,
     /// F1100's target range text, when a target is locked.
@@ -934,6 +1248,9 @@ pub struct Screen {
     pub npc_button: bool,
     /// `enhancement-10`: draw the NPC targeting list this frame.
     pub npc_list_open: bool,
+    /// The glass dashboard's radar contacts and scan target, set each frame by the main loop
+    /// while that enhancement is on.
+    pub glass_data: Option<crate::glass_dash::Data>,
     /// `enhancement-10`: the ship selected in the list, for the row highlight.
     pub npc_list_selected: Option<u32>,
     /// `enhancement-10`: the embedded button artwork, decoded once.
@@ -979,6 +1296,7 @@ pub struct Screen {
     pub console: Console,
     modern_dashboard: Option<crate::modern_panel::Dashboard>,
     pub modern_console: bool,
+    system_map_art: crate::ffed3d::Textures,
     /// F270's three bar bitmaps (primary 275, 274, 273), when cached.
     gauges: [Option<IndexedImage>; 3],
     /// The original console view icons (secondary bitmaps 63..81), when cached.
@@ -987,6 +1305,7 @@ pub struct Screen {
     marker: Option<IndexedImage>,
     /// The primary bitmaps F851's body diagram blits (ids 11 to 42).
     diagram: Vec<Option<IndexedImage>>,
+    diagram_art: crate::ffed3d::Textures,
     /// The docked screen's row button and arrows: primary bitmaps 0x2e, 0x2f
     /// and 0x30 (F328/F330).
     dock_icons: [Option<IndexedImage>; 3],
@@ -1076,6 +1395,17 @@ impl Default for Jitter {
 }
 
 impl Screen {
+    /// Extend the undercarriage rigs for the NPC models on outdoor pads.
+    pub fn set_parked_ship_gear(&mut self, parked: &[bool]) {
+        self.ship_rigs.clear();
+        if parked.iter().any(|&down| down) {
+            self.ship_rigs.extend(parked.iter().map(|&down| stage::Rig {
+                thrust: 0.0,
+                gear: if down { u16::MAX } else { 0 },
+            }));
+        }
+    }
+
     pub fn new(cache: &VerifiedCache) -> Result<Self, String> {
         let asset = |id| {
             cache.asset(id).ok_or_else(|| {
@@ -1119,9 +1449,6 @@ impl Screen {
         // F962's primary bitmap 0x42 and the raw credit/width assets (cache v27).
         screen.intro_bitmap = indexed_bitmap(cache, "base:bitmap/primary/066");
         screen.intro_text = IntroText::new(cache).ok();
-        // enhancement-10: the port-only NPC targeting icon, compiled in.
-        screen.npc_icon = crate::enhancements::targeting_computer::npc_icon().ok();
-        screen.npc_icon_pressed = crate::enhancements::targeting_computer::npc_icon_pressed().ok();
         // Console bitmap ids 96 and up are the secondary table; the table has 251
         // entries, so the equipment page's 0x3a (268) and the lamps (up to 287)
         // are loaded too.
@@ -1419,6 +1746,7 @@ impl Screen {
             stars_visible: true,
             lock_external: true,
             capture: false,
+            capture_ship: false,
             shape_detail: [1, 1],
             batches: Vec::new(),
             city_geometry: Vec::new(),
@@ -1427,14 +1755,21 @@ impl Screen {
             director: None,
             director_error: None,
             batch_models: Vec::new(),
+            batch_ship_skins: Default::default(),
             facility_parts: Default::default(),
             atmospheres: Vec::new(),
             lights: Vec::new(),
+            volumes: Vec::new(),
+            light_shows: Vec::new(),
             eclipses: Vec::new(),
             body_batches: Vec::new(),
             casters: Vec::new(),
             object_scale: 1.0,
             local_atmosphere: None,
+            arid_air: Vec::new(),
+            port_cover: 0,
+            port_names: Default::default(),
+            port_system_name: String::new(),
             terrain_scales: Vec::new(),
             ground_bases: Vec::new(),
             terrain_streamer: None,
@@ -1448,18 +1783,27 @@ impl Screen {
             weather_thunder: None,
             weather_override: Default::default(),
             showcase: false,
+            free_camera: None,
+            port_preview: None,
+            intro_worlds: None,
+            globe_only: false,
             in_discs: false,
             star: None,
             stellar_batches: Vec::new(),
             orbital_bodies: Vec::new(),
             star_colours: std::collections::HashMap::new(),
             dust_visible: true,
+            sky_turn: None,
+            title: Vec::new(),
+            held_beams: Default::default(),
+            blast: Default::default(),
             dust_step: None,
             dust_travel: [0.0; 3],
             dust_clock: None,
             dust: Vec::new(),
             emissive: false,
             glowing: Vec::new(),
+            shared_depth: Vec::new(),
             on_fire: false,
             burning: Vec::new(),
             sky_view: None,
@@ -1468,18 +1812,30 @@ impl Screen {
             deferred: Vec::new(),
             object_queue: None,
             world: None,
+            modern_view: None,
+            weather: WeatherState::default(),
             discs: Vec::new(),
             stations: Vec::new(),
             scenery: Vec::new(),
             city_models: None,
-            port_town: None,
+            port_site: None,
             eiffel_port: None,
             glass_shells: Vec::new(),
             footprints: Vec::new(),
             levelled_floors: Default::default(),
+            levelling: Default::default(),
+            levelled_latest: Default::default(),
+            scatter: Default::default(),
             port_floors: Default::default(),
             port_pads: None,
             ships: Vec::new(),
+            npc_ship_skins: Vec::new(),
+            ship_rigs: Vec::new(),
+            ship_art_source: None,
+            model_viewer_skin: None,
+            ship_art: RefCell::new(None),
+            ship_anchors: RefCell::new(std::collections::HashMap::new()),
+            emblem: None,
             effects: Vec::new(),
             missiles: Vec::new(),
             ship_beams: Vec::new(),
@@ -1493,8 +1849,10 @@ impl Screen {
             mastheads: Vec::new(),
             pad_services: false,
             lift: None,
+            boost: 0.0,
             station_view: false,
             target_mark: None,
+            dogfight_hud: None,
             scanner: None,
             tunnels: None,
             targeter: None,
@@ -1510,12 +1868,19 @@ impl Screen {
             lasers: [0; 4],
             beam: None,
             fixed_laser: false,
-            sight_line: None,
+            pending_sight_line: None,
             velocity_markers: false,
+            station_interiors: false,
+            station_channel: None,
+            station_look: Default::default(),
+            station_tunnel: None,
+            station_align: None,
             mission_tracker: None,
             comms: None,
             energy: 0,
             heat: 0,
+            fuel_gauge: 0,
+            nrg_gauge: 0,
             drive: 0,
             target_hud: None,
             target_damage: None,
@@ -1525,6 +1890,7 @@ impl Screen {
             combat_labels: Vec::new(),
             npc_button: false,
             npc_list_open: false,
+            glass_data: None,
             npc_list_selected: None,
             npc_icon: None,
             npc_icon_pressed: None,
@@ -1546,6 +1912,7 @@ impl Screen {
             console: Console::new(),
             modern_dashboard: None,
             modern_console: false,
+            system_map_art: Default::default(),
             gauges: [None, None, None],
             system: String::new(),
             station: String::new(),
@@ -1553,6 +1920,7 @@ impl Screen {
             icons: Vec::new(),
             marker: None,
             diagram: Vec::new(),
+            diagram_art: Default::default(),
             dock_icons: [None, None, None],
             prefs_on: None,
             prefs_off: None,
@@ -1582,11 +1950,14 @@ impl Screen {
     /// heat, and the third value (always zero in this build). Each is clipped
     /// from the top at `0xad - (value * 12 >> 16)`.
     fn draw_gauges(&mut self) {
-        let values = [
-            ffe_core::laser::energy_gauge(self.energy, self.drive),
-            u32::from(self.heat),
-            0,
-        ];
+        // Modern's NRG bar is the ship's own reserve (fuel is kept for FTL);
+        // Classic keeps F929's shared energy pool.
+        let energy = if self.capture {
+            self.nrg_gauge
+        } else {
+            ffe_core::laser::energy_gauge(self.energy, self.drive)
+        };
+        let values = [energy, u32::from(self.heat), 0];
         for (index, value) in values.into_iter().enumerate() {
             if let Some(icon) = self.gauges[index].as_ref() {
                 let ymin = 0xad - ffe_core::laser::gauge_height(value);
@@ -1605,34 +1976,49 @@ impl Screen {
         camera: &Camera,
     ) {
         let camera = *camera;
-        if let Some(beam) = self.beam {
-            if beam_visible(view) {
-                if self.fixed_laser && first_person_view(view) {
-                    // enhancement-13: a fixed sight line from the foot of the
-                    // view to the reticle, the Saker's look, instead of the beam
-                    // from the gun mount.
-                    // The line takes the colour of the laser fitted: the beam model's ray
-                    // is red, orange, white, yellow, blue or green by laser type.
-                    let colour = scene
-                        .and_then(|scene| self.render_beam(scene, state, &beam, &camera))
-                        .and_then(|frame| ray_colour(&frame.shapes));
-                    let value = colour.unwrap_or(self.palette[0x5f]);
-                    if self.capture {
-                        // Modern: it lies over the 3-D view, so it waits for the
-                        // world phase to end.
-                        self.sight_line = Some(value);
-                    } else {
-                        self.draw_sight_line(value);
-                    }
-                } else if let Some(scene) = scene {
-                    self.draw_beam(scene, state, &beam, &camera);
-                }
-            }
+        let Some(beam) = self.beam.filter(|_| beam_visible(view)) else {
+            return;
+        };
+        if self.fixed_laser && first_person_view(view) {
+            self.draw_fixed_sight(state, scene, &camera, &beam);
+        } else if let Some(scene) = scene {
+            self.draw_beam(scene, state, &beam, &camera);
+        }
+    }
+
+    /// `enhancement-13`: a fixed sight line from the foot of the view to the
+    /// reticle, the Saker's look, instead of the beam from the gun mount.
+    /// Modern lights it as the other shots are, a stroke of light in the 3-D
+    /// view that thins to the reticle; without a scene the original 2-D line
+    /// takes the laser's colour and waits for the world phase to end.
+    fn draw_fixed_sight(
+        &mut self,
+        state: &Flight,
+        scene: Option<&ModelViewer>,
+        camera: &Camera,
+        beam: &crate::combat::LaserBeam,
+    ) {
+        if let (true, Some(scene)) = (self.capture, scene) {
+            self.draw_modern_beam(scene, state, beam, camera, true);
+            return;
+        }
+        // The line takes the colour of the laser fitted: the beam model's ray
+        // is red, orange, white, yellow, blue or green by laser type.
+        let colour = scene
+            .and_then(|scene| self.render_beam(scene, state, beam, camera))
+            .and_then(|frame| ray_colour(&frame.shapes));
+        let value = colour.unwrap_or(self.palette[0x5f]);
+        if self.capture {
+            // Modern without a scene: it lies over the 3-D view, so it waits
+            // for the world phase to end.
+            self.pending_sight_line = Some(value);
+        } else {
+            self.draw_sight_line(value);
         }
     }
 
     /// F1776's visible beam: model 0x9c (156) at the gun, oriented along the
-    /// mount's axes.
+    /// mount's axes. Modern lights the same shot as a stroke of light instead.
     fn draw_beam(
         &mut self,
         scene: &ModelViewer,
@@ -1640,11 +2026,64 @@ impl Screen {
         beam: &crate::combat::LaserBeam,
         camera: &Camera,
     ) {
+        if self.capture {
+            self.draw_modern_beam(scene, state, beam, camera, false);
+            return;
+        }
         if let Some(frame) = self.render_beam(scene, state, beam, camera) {
             self.emissive = true;
             self.draw_frame(scene, &frame);
             self.emissive = false;
         }
+    }
+
+    /// Modern's shot: the beam model still runs, for its colour and so that the jitter stream
+    /// advances as drawing it does, but its faces are left out for a stroke of light
+    /// ([`crate::modern_laser`]) from the gun to where the ray ended. With `sight` (the fixed
+    /// laser sight of the views from the cockpit) the stroke rises from the foot of the view
+    /// to the reticle instead, as the same light and no flash at a gun that is not seen.
+    fn draw_modern_beam(
+        &mut self,
+        scene: &ModelViewer,
+        state: &Flight,
+        beam: &crate::combat::LaserBeam,
+        camera: &Camera,
+        sight: bool,
+    ) {
+        let Some(frame) = self.render_beam(scene, state, beam, camera) else {
+            return;
+        };
+        let scale = model_scale(scene).unwrap_or(DEFAULT_MODEL_SCALE);
+        let colour = ray_colour(&frame.shapes).map_or([255, 60, 40], |rgb| {
+            [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
+        });
+        let hit = beam.length != crate::combat::MISS_LENGTH;
+        // F931 keeps a hit's distance >> 7 in position units; a miss runs on to its range.
+        let reach = f64::from(beam.length) * 128.0 / crate::original_flight::UNITS_PER_FLIGHT_UNIT;
+        let end: [f64; 3] = std::array::from_fn(|k| beam.origin[k] + beam.axes[2][k] * reach);
+        let view = |at: [f64; 3]| camera.point(at).map(|v| (v * scale) as f32);
+        let code = beam.code.unwrap_or(self.lasers[beam.mount]);
+        let metre = (scale * 1000.0 / crate::original_flight::UNITS_PER_FLIGHT_UNIT) as f32;
+        let (from, to) = if sight {
+            // The foot of the view is a little under a third of the depth below the eye's
+            // line; the reticle is straight ahead.
+            let near = metre * crate::modern_laser::SIGHT_FOOT;
+            let ahead = (reach * scale) as f32;
+            ([0.0, -near * 0.3, near], [0.0, 0.0, ahead.max(near * 2.0)])
+        } else {
+            (view(beam.origin), view(end))
+        };
+        let shot = crate::modern_laser::Shot {
+            from,
+            to,
+            colour,
+            hit,
+            muzzle: !sight,
+            beam: code >= ffe_core::laser::BEAM_1MW,
+            seed: flight_tics(state),
+            metre,
+        };
+        self.place_light_show(crate::modern_laser::pieces(&shot), None);
     }
 
     /// The beam model's frame for `beam`, with the jitter stream advanced as drawing it does.
@@ -1670,15 +2109,41 @@ impl Screen {
         let view_origin = camera.point(beam.origin);
         let origin = view_origin.map(|v| v * scale);
         let light = self.scene_light(scene, camera);
-        let mut inputs = AnimationInputs::original(flight_tics(state), 0, &scene.shades());
+        let code = beam.code.unwrap_or(self.lasers[beam.mount]);
+        self.beam_model(
+            scene,
+            rows,
+            origin,
+            light,
+            flight_tics(state),
+            code,
+            beam.length,
+        )
+    }
+
+    /// Model 0x9c from `origin` (view space, model units) along `rows`, for a laser of `code`
+    /// whose ray is F931's `length`. Every laser the game shows is drawn by this: flight's and
+    /// the intros'.
+    #[allow(clippy::too_many_arguments)]
+    fn beam_model(
+        &mut self,
+        scene: &ModelViewer,
+        rows: [[f64; 3]; 3],
+        origin: [f64; 3],
+        light: [f64; 3],
+        tics: u32,
+        code: u8,
+        length: u16,
+    ) -> Option<Frame> {
+        let mut inputs = AnimationInputs::original(tics, 0, &scene.shades());
         inputs.jitter = self.jitter.cursor;
         // F1776 stores the mount's laser type at `+0xa4` (global 4), which
         // picks the flash and ray; F931 left the shot's length at `+0xe6`
         // (global 37). The ray's far end is the gun plus 0x40 << 17 (the
         // model's own scale, F931's 0x7fffff range) times length / 0x10000,
         // so a hit's `distance >> 7` ends it on the target.
-        inputs.globals[4] = u16::from(beam.code.unwrap_or(self.lasers[beam.mount]));
-        inputs.globals[37] = beam.length;
+        inputs.globals[4] = u16::from(code);
+        inputs.globals[37] = length;
         let frame = scene
             .render_scene_with_scale(
                 crate::combat::BEAM_MODEL,
@@ -1709,16 +2174,18 @@ impl Screen {
         (self.lasers[mount] != 0).then_some(mount)
     }
 
-    fn draw_gunsight(&mut self, view: ViewMode) {
+    fn draw_gunsight(&mut self, view: ViewMode, state: &Flight, camera: &Camera) {
+        if view == ViewMode::External {
+            self.draw_third_person_reticle(state, camera);
+            return;
+        }
         if self.gunsight_mount(view).is_none() {
             return;
         }
         if let Some(Some(icon)) = self.icons.get(crate::combat::GUNSIGHT_BITMAP as usize) {
             let before = self.crisp_start();
             icon.blit_colours(&mut self.frame, &self.palette, 129, 48);
-            // The bitmap's colour 15 is its line; 9 and 12 only soften its edges.
-            let rgb = self.rgb(15);
-            self.crisp_end(before, || vec![HudShape::gunsight([129.0, 48.0], rgb)]);
+            self.crisp_end(before, || HudShape::gunsight([129.0, 48.0]).to_vec());
         }
         self.draw_targeter_cursor(view);
         // F1111: the combat target (`DATA_007247`) draws F1114's circle at
@@ -1732,10 +2199,50 @@ impl Screen {
         }
     }
 
+    /// The third-person aim point: the ship's nose projected on the view, drawn
+    /// as a small box reticle instead of the front view's fixed gunsight, which
+    /// F1099 skips in the external view. Red while a target is locked, green
+    /// otherwise. Modern only; Classic keeps the original's bare external view.
+    fn draw_third_person_reticle(&mut self, state: &Flight, camera: &Camera) {
+        if !self.modern_hud() {
+            return;
+        }
+        let nose = crate::camera::ship_axes(state)[2];
+        let Some((x, y)) = camera.project(nose, false) else {
+            return;
+        };
+        if !(0..320).contains(&x) || !(0..VIEW_HEIGHT as i32).contains(&y) {
+            return;
+        }
+        let (colour, rgb) = if self.has_lock {
+            (targeter::COMBAT_COLOUR, HUD_COMBAT)
+        } else {
+            (targeter::NAVIGATION_COLOUR, HUD_NAVIGATION)
+        };
+        let value = self.palette[usize::from(colour)];
+        let before = self.crisp_start();
+        for (from, to) in targeter::box_edges(x, y, THIRD_PERSON_RETICLE) {
+            self.line_value(from, to, value);
+        }
+        self.crisp_end(before, || {
+            HudShape::reticle(
+                [x as f32 + 0.5, y as f32 + 0.5],
+                THIRD_PERSON_RETICLE as f32,
+                rgb,
+                1.0,
+            )
+        });
+    }
+
     /// A palette colour as red, green and blue.
     fn rgb(&self, index: u8) -> [u8; 3] {
         let value = self.palette[usize::from(index)];
         [(value >> 16) as u8, (value >> 8) as u8, value as u8]
+    }
+
+    /// Whether the modern engine draws this frame's head-up display shapes.
+    fn modern_hud(&self) -> bool {
+        self.capture && self.world.is_some()
     }
 
     /// With the modern engine, the frame before a HUD shape that [`Self::crisp_end`] draws crisp.
@@ -1771,6 +2278,15 @@ impl Screen {
         let Some(cursor) = self.targeter else {
             return;
         };
+        if let (targeter::Cursor::Navigation, true) = (cursor, self.modern_hud()) {
+            let ((x, y), half) = targeter::CURSOR_BOX;
+            let centre = [x as f32 + 0.5, y as f32 + 0.5];
+            if let Some(world) = self.world.as_mut() {
+                let shapes = HudShape::reticle(centre, half as f32, HUD_NAVIGATION, 1.0);
+                world.hud.extend(shapes);
+            }
+            return;
+        }
         let before = self.crisp_start();
         match cursor {
             targeter::Cursor::Navigation => {
@@ -1804,6 +2320,25 @@ impl Screen {
         let Some(tunnels) = self.tunnels else {
             return;
         };
+        if self.modern_hud() {
+            let rgb = if tunnels.colour == targeter::NAVIGATION_COLOUR {
+                HUD_NAVIGATION
+            } else {
+                HUD_COMBAT
+            };
+            let boxes = targeter::tunnels(tunnels);
+            let widest = boxes.iter().map(|b| b.half).max().unwrap_or(1).max(1);
+            if let Some(world) = self.world.as_mut() {
+                for boxed in boxes {
+                    let centre = [boxed.x as f32 + 0.5, boxed.y as f32 + 0.5];
+                    // The small boxes by the target are the brightest.
+                    let strength = 1.0 - 0.55 * boxed.half as f32 / widest as f32;
+                    let shapes = HudShape::reticle(centre, boxed.half as f32, rgb, strength);
+                    world.hud.extend(shapes);
+                }
+            }
+            return;
+        }
         let value = self.palette[usize::from(tunnels.colour)];
         for boxed in targeter::tunnels(tunnels) {
             for (from, to) in targeter::box_edges(boxed.x, boxed.y, boxed.half) {
@@ -1889,25 +2424,42 @@ impl Screen {
         }
     }
 
+    /// F1112's marker bitmap and its top-left draw position for `direction`.
+    /// The caller owns the pixels; this only resolves the pose, from `icons`
+    /// alone so the frame can be drawn at the same time.
+    fn velocity_marker_at<'a>(
+        icons: &'a [Option<IndexedImage>],
+        camera: &Camera,
+        direction: [f64; 3],
+    ) -> Option<((i32, i32), &'a IndexedImage)> {
+        let (x, y) = crate::combat::velocity_marker(camera, direction)?;
+        let (dx, dy) = crate::combat::VELOCITY_MARKER_OFFSET;
+        let icon = icons
+            .get(crate::combat::VELOCITY_MARKER_BITMAP as usize)?
+            .as_ref()?;
+        Some(((x + dx, y + dy), icon))
+    }
+
     /// F1112's velocity marker: bitmap 98 at the velocity direction, offset by
     /// (-19,-18), in the front view only.
     fn draw_velocity_marker(&mut self, state: &Flight, camera: &Camera) {
-        let Some((x, y)) = crate::combat::velocity_marker(camera, state.velocity) else {
+        let Some((at, icon)) = Self::velocity_marker_at(&self.icons, camera, state.velocity) else {
             return;
         };
-        if let Some(Some(icon)) = self
-            .icons
-            .get(crate::combat::VELOCITY_MARKER_BITMAP as usize)
-        {
-            let before = self.crisp_start();
-            icon.blit_colours(&mut self.frame, &self.palette, x - 19, y - 18);
-            // The bitmap's arcs are colour 15 and its spokes about 8; the rest soften edges.
-            let (ring, spoke) = (self.rgb(15), self.rgb(8));
-            let at = [(x - 19) as f32, (y - 18) as f32];
-            self.crisp_end(before, || {
-                HudShape::velocity_marker(at, ring, spoke).to_vec()
-            });
-        }
+        let before = self.crisp_start();
+        icon.blit_colours(&mut self.frame, &self.palette, at.0, at.1);
+        self.crisp_end(before, || {
+            let [mut ring, mut spokes] = HudShape::velocity_marker(
+                [at.0 as f32, at.1 as f32],
+                [191, 224, 239],
+                [125, 176, 201],
+            );
+            ring.alpha = 0.78;
+            ring.width = 0.58;
+            spokes.alpha = 0.58;
+            spokes.width = 0.5;
+            vec![ring, spokes]
+        });
     }
 
     /// F1100's range text, and F1099's target shields/hull (when a ship target
@@ -1943,7 +2495,14 @@ impl Screen {
             self.text_bytes(x.max(0) as usize, y.max(0) as usize, &text, target.colour);
             // The Combat Targeting Computer's target square: a red square round
             // the combat target while it is in the view, drawn as four corners.
-            if square {
+            if square && self.modern_hud() {
+                let centre = [target.x as f32 + 0.5, target.y as f32 + 0.5];
+                let half = NPC_SQUARE_HALF as f32;
+                if let Some(world) = self.world.as_mut() {
+                    let shapes = HudShape::reticle(centre, half, HUD_COMBAT, 1.0);
+                    world.hud.extend(shapes);
+                }
+            } else if square {
                 let value = self.palette[usize::from(targeter::COMBAT_COLOUR)];
                 let (half, arm) = (NPC_SQUARE_HALF, NPC_SQUARE_ARM);
                 for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
@@ -2198,9 +2757,25 @@ impl Screen {
         let Some((model, seed)) = disc.model else {
             return;
         };
+        let dusty = self.arid_air.contains(&(model, seed));
         for (offset, (_, shell)) in self.atmospheres[first_shell..].iter_mut().enumerate() {
             if shell.radius <= 0 || shell.outer <= shell.radius {
                 continue;
+            }
+            if dusty {
+                shell.model = crate::modern3d::DUSTY_AIR;
+                shell.rgb = crate::modern3d::DUST_RGB;
+            }
+            let polluted = disc.polluted || model == 447;
+            let smog_preview = matches!(
+                self.weather_override,
+                crate::modern3d::WeatherOverride::Polluted
+                    | crate::modern3d::WeatherOverride::PollutedStorm
+            );
+            if polluted || smog_preview {
+                shell.model = crate::modern3d::POLLUTED_AIR;
+                shell.rgb = crate::modern3d::POLLUTED_RGB;
+                shell.outer = shell.radius + (shell.outer - shell.radius) * 6 / 5;
             }
             let relative = (shell.outer - shell.radius) as f64 / shell.radius as f64;
             let eye = shell
@@ -2217,8 +2792,16 @@ impl Screen {
             }
             shell.outer =
                 shell.radius + (shell.radius as f64 * (relative * 0.15).clamp(0.001, 0.09)) as i64;
+            // A world shown as dust (Mars) has a dust world's thin, dry sky.
+            let weather_model = if polluted || smog_preview {
+                447
+            } else if dusty {
+                130
+            } else {
+                model
+            };
             if let Some(mut clouds) = crate::modern3d::weather(
-                model,
+                weather_model,
                 disc.system_type,
                 seed,
                 disc.temperature,
@@ -2227,7 +2810,7 @@ impl Screen {
                 disc.orientation
                     .map(|axis| camera.direction(axis).map(|v| v as f32)),
             ) {
-                self.weather_override.apply(&mut clouds, model);
+                self.weather_override.apply(&mut clouds, weather_model);
                 self.clouds.push((first_shell + offset, clouds));
             }
             if eye < shell.outer as f64 {
@@ -2277,6 +2860,27 @@ impl Screen {
         Some(std::array::from_fn(|k| inverse.map(|row| row[k])))
     }
 
+    /// Ground cover at a system-frame position, shared by scenery and surface ambience.
+    pub fn surface_cover(
+        planet: &crate::navigation::Body,
+        position: [i64; 3],
+    ) -> Option<crate::modern_zones::Cover> {
+        let relative: [f64; 3] = std::array::from_fn(|k| (position[k] - planet.position[k]) as f64);
+        let eye = Self::body_local_rows(planet.orientation)?.map(|axis| {
+            axis.into_iter()
+                .zip(relative)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+        });
+        let length = eye.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+        let direction = eye.map(|v| (v / length) as f32);
+        Some(
+            crate::modern_terrain::world_of(planet)
+                .ground(direction)
+                .cover,
+        )
+    }
+
     fn terrain_pose(
         disc: Disc,
         camera: &Camera,
@@ -2298,6 +2902,9 @@ impl Screen {
     }
 
     fn disc_colour(&self, disc: Disc) -> [u8; 3] {
+        if disc.polluted {
+            return [96, 78, 58];
+        }
         if let Some((model, _)) = disc.model {
             let kind = crate::modern_world::Kind::from_model(model);
             if kind == crate::modern_world::Kind::Ice {
@@ -2540,13 +3147,7 @@ impl Screen {
     fn text_screen(&mut self, x: usize, y: i32, message: &str, colour: u8) {
         let bytes: Vec<u8> = message
             .chars()
-            .map(|character| {
-                if character.is_ascii() && !character.is_ascii_control() {
-                    character as u8
-                } else {
-                    b'?'
-                }
-            })
+            .map(|letter| self.font.code(letter).unwrap_or(b'?'))
             .collect();
         self.text_bytes_rows(x, y, &bytes, colour, 0, 200);
     }
@@ -2587,6 +3188,19 @@ impl Screen {
                 break;
             }
             if let Some(glyph) = self.font.glyph(code) {
+                let quote: &[u8] = match code {
+                    b'\'' if self.modern_console => &[0xc0, 0xc0, 0x80],
+                    b'"' if self.modern_console => &[0xd8, 0xd8, 0x90],
+                    _ => glyph.rows,
+                };
+                let glyph = crate::indexed::Glyph {
+                    rows: quote,
+                    advance: if self.modern_console && code == b'"' {
+                        glyph.advance.max(6)
+                    } else {
+                        glyph.advance
+                    },
+                };
                 if self.text_layer.glyphs.len() >= crate::modern::TextLayer::LIMIT {
                     self.text_layer = Default::default();
                 }
@@ -2665,6 +3279,18 @@ impl Screen {
         &self.frame
     }
 
+    pub fn begin_startup_view(&mut self) {
+        if let Some(terrain) = &mut self.terrain_streamer {
+            terrain.view_pending = false;
+        }
+    }
+
+    pub fn startup_view_pending(&self) -> bool {
+        self.terrain_streamer
+            .as_ref()
+            .is_some_and(|terrain| terrain.view_pending)
+    }
+
     /// The 320x200 frame to draw over after [`Screen::draw`] (a CD video);
     /// [`Screen::recompose`] then refreshes the presented copy.
     pub fn logical_pixels_mut(&mut self) -> &mut [u32] {
@@ -2684,6 +3310,13 @@ impl Screen {
             .map_while(|code| self.font.advance(code))
             .map(|advance| advance as u8)
             .collect()
+    }
+
+    /// enhancement-10: the port-only NPC targeting button's two icons.
+    pub fn load_npc_icons(&mut self, art: Option<&crate::art_source::ArtSource>) {
+        use crate::enhancements::targeting_computer::{npc_icon, npc_icon_pressed};
+        self.npc_icon = npc_icon(art).map_err(|e| eprintln!("{e}")).ok();
+        self.npc_icon_pressed = npc_icon_pressed(art).map_err(|e| eprintln!("{e}")).ok();
     }
 
     /// The six cabin backdrops (320x158 RGB each), in F955's order.
@@ -2748,13 +3381,7 @@ impl Screen {
     fn text_clipped(&mut self, x: usize, y: i32, message: &str, colour: u8, top: i32, bottom: i32) {
         let bytes: Vec<u8> = message
             .chars()
-            .map(|character| {
-                if character.is_ascii() && !character.is_ascii_control() {
-                    character as u8
-                } else {
-                    b'?'
-                }
-            })
+            .map(|letter| self.font.code(letter).unwrap_or(b'?'))
             .collect();
         self.text_bytes_rows(x, y, &bytes, colour, top, bottom);
     }
@@ -2796,12 +3423,12 @@ impl Screen {
     /// original's F2 frame.
     fn draw_equipment_status(&mut self, page: &EquipmentStatus) {
         const TEXT: u8 = 0x0f;
-        self.shadow_text(8, 5, &page.title, STATUS_TITLE);
+        self.instrument_text(8, 5, &page.title, STATUS_TITLE);
         for (row, line) in page.status.iter().enumerate() {
             let y = 15 + row as i32 * 10;
             for (column, part) in line.split('\t').enumerate() {
                 let x = [5, 68, 130][column.min(2)];
-                self.shadow_text(x, y, part, TEXT);
+                self.instrument_text(x, y, part, TEXT);
             }
         }
         // F283: the scroll arrows (bitmap 0x30 while more rows follow, 0x2f
@@ -2811,12 +3438,24 @@ impl Screen {
         let palette = self.palette;
         if last > scroll {
             if let Some(Some(icon)) = self.dock_icons.get(2) {
-                icon.blit_rgb(&mut self.frame, &palette, 0x14, 0x70);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    0x14,
+                    0x70,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
         }
         if scroll > 0 {
             if let Some(Some(icon)) = self.dock_icons.get(1) {
-                icon.blit_rgb(&mut self.frame, &palette, 0x20, 0x70);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    0x20,
+                    0x70,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
         }
         for (index, (name, damaged)) in page.equipment.iter().enumerate() {
@@ -2829,12 +3468,12 @@ impl Screen {
                 continue;
             }
             let y = 47 + (row - scroll) as i32 * 9;
-            self.shadow_text(x, y, name, if *damaged { 0x10 } else { 0x11 });
+            self.instrument_text(x, y, name, if *damaged { 0x10 } else { 0x11 });
         }
         for (row, (mount, laser, tab)) in page.lasers.iter().enumerate() {
             let y = 125 + row as i32 * 10;
-            self.shadow_text(5, y, &format!("{mount}:"), TEXT);
-            self.shadow_text(*tab as i32, y, laser, TEXT);
+            self.instrument_text(5, y, &format!("{mount}:"), TEXT);
+            self.instrument_text(*tab as i32, y, laser, TEXT);
         }
     }
 
@@ -2842,14 +3481,49 @@ impl Screen {
     fn draw_status_backdrop(&mut self, backdrop: &StatusBackdrop, scene: Option<&ModelViewer>) {
         // The page covers the view: drop the flight's 3-D scene.
         self.world = None;
-        self.frame[..320 * VIEW_HEIGHT]
-            .copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
+        self.clear_modern_readouts();
+        self.draw_instrument_backdrop();
         if let Some(scene) = scene {
             self.draw_spinning_model(scene, backdrop);
         }
         if backdrop.cargo_block {
             self.draw_status_hold(&backdrop.hold);
         }
+    }
+
+    /// Retain the source cabin in Classic. Modern menus are instrument screens.
+    fn draw_instrument_backdrop(&mut self) {
+        let view = &mut self.frame[..320 * VIEW_HEIGHT];
+        if !self.modern_console {
+            view.copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
+            return;
+        }
+        self.text_layer.cockpit_font = true;
+        for (y, row) in view.chunks_exact_mut(320).enumerate() {
+            let shade = (y * 8 / VIEW_HEIGHT) as u32;
+            let base = 0x07121d + shade * 0x010101;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                *pixel = if x % 24 == 0 || y % 24 == 0 {
+                    base + 0x030609
+                } else {
+                    base
+                };
+            }
+        }
+    }
+
+    pub fn set_local_art(&mut self, source: Option<&crate::art_source::ArtSource>) {
+        self.diagram_art = source
+            .cloned()
+            .map(crate::ffed3d::Textures::from_source)
+            .unwrap_or_default();
+    }
+
+    pub fn set_system_map_art(&mut self, source: Option<&crate::art_source::ArtSource>) {
+        self.system_map_art = source
+            .cloned()
+            .map(crate::ffed3d::Textures::from_source)
+            .unwrap_or_default();
     }
 
     /// F295's roster: F318's `0x9c06` title at (30,5) and its headings at
@@ -2860,28 +3534,28 @@ impl Screen {
     /// and the payment at 162.
     fn draw_roster(&mut self, rows: &[RosterRow]) {
         const TEXT: u8 = 0x0f;
-        self.shadow_text(30, 5, "PASSENGER AND SMALL ITEMS ROSTER", STATUS_TITLE);
+        self.instrument_text(30, 5, "PASSENGER AND SMALL ITEMS ROSTER", STATUS_TITLE);
         for (x, heading) in [
             (6, "Client"),
             (72, "Group"),
             (100, "Destination"),
             (162, "To pay"),
         ] {
-            self.shadow_text(x, 25, heading, STATUS_TITLE);
+            self.instrument_text(x, 25, heading, STATUS_TITLE);
         }
         for (index, row) in rows.iter().take(13).enumerate() {
             let y = 35 + index as i32 * 10;
-            self.shadow_text(2, y, &row.client, TEXT);
+            self.instrument_text(2, y, &row.client, TEXT);
             let group_x = match row.group.as_str() {
                 "Parcel" => 72,
                 "-" => 84,
                 _ => 80,
             };
             let cursor = 2 + self.font.width(&row.client).unwrap_or(0) as i32;
-            self.shadow_text(cursor.max(group_x), y, &row.group, TEXT);
-            self.shadow_text(100, y, &row.destination, TEXT);
+            self.instrument_text(cursor.max(group_x), y, &row.group, TEXT);
+            self.instrument_text(100, y, &row.destination, TEXT);
             let pay = format!("${}", row.reward);
-            self.shadow_text(162, y, &pay, TEXT);
+            self.instrument_text(162, y, &pay, TEXT);
         }
     }
 
@@ -2893,30 +3567,36 @@ impl Screen {
     /// widest name (F1399's tab position is approximated).
     fn draw_crew_roster(&mut self, roster: &CrewRoster) {
         const TEXT: u8 = 0x0f;
-        self.shadow_text(30, 5, "CREW ROSTER", STATUS_TITLE);
+        self.instrument_text(30, 5, "CREW ROSTER", STATUS_TITLE);
         /// The salary column past the name's start.
         const SALARY: i32 = 0x46;
-        self.shadow_text(1, 0x19, "Dismiss  Crew Member", STATUS_TITLE);
-        self.shadow_text(0x18 + SALARY, 0x19, "Salary", STATUS_TITLE);
+        self.instrument_text(1, 0x19, "Dismiss  Crew Member", STATUS_TITLE);
+        self.instrument_text(0x18 + SALARY, 0x19, "Salary", STATUS_TITLE);
         for (index, (name, salary)) in roster.rows.iter().take(24).enumerate() {
             let x = if index < 12 { 0x18 } else { 0x72 };
             let y = 0x23 + 9 * (index % 12) as i32;
             if let Some(marker) = &self.marker {
-                marker.blit_colours(&mut self.frame, &self.palette, x - 0x12, y - 1);
+                marker.blit_over(
+                    &mut self.frame,
+                    &self.palette,
+                    x - 0x12,
+                    y - 1,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
-            self.shadow_text(x, y, name, TEXT);
-            self.shadow_text(x + SALARY, y, salary, TEXT);
+            self.instrument_text(x, y, name, TEXT);
+            self.instrument_text(x + SALARY, y, salary, TEXT);
         }
         if let Some(owed) = &roster.owed {
-            self.shadow_text(6, 0x82, &format!("Cash Owed to crew: {owed}"), TEXT);
+            self.instrument_text(6, 0x82, &format!("Cash Owed to crew: {owed}"), TEXT);
         }
-        self.shadow_text(
+        self.instrument_text(
             6,
             0x91,
             &format!("Next wage due at midnight on {}", roster.next_due),
             TEXT,
         );
-        self.shadow_text(
+        self.instrument_text(
             6,
             0x9b,
             &format!("Crew Needed (After Commander): {}", roster.needed),
@@ -2930,16 +3610,22 @@ impl Screen {
     /// and the hopper at the 0x46 tab.
     fn draw_mining_list(&mut self, rows: &[MiningRow]) {
         const TEXT: u8 = 0x0f;
-        self.shadow_text(30, 5, "MINING EQUIPMENT LIST", STATUS_TITLE);
+        self.instrument_text(30, 5, "MINING EQUIPMENT LIST", STATUS_TITLE);
         for (index, row) in rows.iter().take(12).enumerate() {
             let y = 0x23 + index as i32 * 10;
             if let Some(marker) = &self.marker {
-                marker.blit_colours(&mut self.frame, &self.palette, 0x18 - 0x12, y - 1);
+                marker.blit_over(
+                    &mut self.frame,
+                    &self.palette,
+                    0x18 - 0x12,
+                    y - 1,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
-            self.shadow_text(0x18, y, &row.status, TEXT);
-            self.shadow_text(0x18 + 0x50, y, &row.system, TEXT);
-            self.shadow_text(0x18 + 0x50 + 0x46, y, &row.planet, TEXT);
-            self.shadow_text(0x18 + 0x50 + 0x46 + 0x5a, y, &row.hopper, TEXT);
+            self.instrument_text(0x18, y, &row.status, TEXT);
+            self.instrument_text(0x18 + 0x50, y, &row.system, TEXT);
+            self.instrument_text(0x18 + 0x50 + 0x46, y, &row.planet, TEXT);
+            self.instrument_text(0x18 + 0x50 + 0x46 + 0x5a, y, &row.hopper, TEXT);
         }
     }
 
@@ -2951,7 +3637,7 @@ impl Screen {
     /// deadline at 202 and the payment at 292 (`0x9c22`/`0x9c28`).
     fn draw_contracts(&mut self, rows: &[ContractRow]) {
         const TEXT: u8 = 0x0f;
-        self.shadow_text(120, 5, "OUTSTANDING CONTRACTS", STATUS_TITLE);
+        self.instrument_text(120, 5, "OUTSTANDING CONTRACTS", STATUS_TITLE);
         for (x, heading) in [
             (2, "Contract"),
             (124, "Location"),
@@ -2959,7 +3645,7 @@ impl Screen {
             (232, "Other Info"),
             (292, "To Pay"),
         ] {
-            self.shadow_text(x, 15, heading, STATUS_TITLE);
+            self.instrument_text(x, 15, heading, STATUS_TITLE);
         }
         for (index, row) in rows.iter().take(5).enumerate() {
             let y = 27 + index as i32 * 24;
@@ -2973,7 +3659,7 @@ impl Screen {
                     format!("{line} {word}")
                 };
                 if self.font.width(&candidate).unwrap_or(0) > wrap && !line.is_empty() {
-                    self.shadow_text(2, line_y, &line, TEXT);
+                    self.instrument_text(2, line_y, &line, TEXT);
                     line_y += 10;
                     line = word.to_owned();
                 } else {
@@ -2981,15 +3667,15 @@ impl Screen {
                 }
             }
             if !line.is_empty() {
-                self.shadow_text(2, line_y, &line, TEXT);
+                self.instrument_text(2, line_y, &line, TEXT);
             }
             if row.wide {
                 continue;
             }
-            self.shadow_text(124, y, &format!("{},", row.system), TEXT);
-            self.shadow_text(124, y + 10, &row.station, TEXT);
-            self.shadow_text(202, y, &row.time, TEXT);
-            self.shadow_text(292, y, &format!("${}", row.reward), TEXT);
+            self.instrument_text(124, y, &format!("{},", row.system), TEXT);
+            self.instrument_text(124, y + 10, &row.station, TEXT);
+            self.instrument_text(202, y, &row.time, TEXT);
+            self.instrument_text(292, y, &format!("${}", row.reward), TEXT);
         }
     }
 
@@ -3001,22 +3687,34 @@ impl Screen {
     /// tonnage at the `0x9c13`/`0x9c14` tab stops 74 and 162.
     fn draw_cargo_inventory(&mut self, items: &[(String, u16)]) {
         const TEXT: u8 = 0x0f;
-        self.shadow_text(30, 5, "CARGO INVENTORY", STATUS_TITLE);
-        self.shadow_text(140, 15, "Refuel", STATUS_TITLE);
-        self.shadow_text(2, 25, "Jettison", STATUS_TITLE);
-        self.shadow_text(88, 25, "Jettison", STATUS_TITLE);
+        self.instrument_text(30, 5, "CARGO INVENTORY", STATUS_TITLE);
+        self.instrument_text(140, 15, "Refuel", STATUS_TITLE);
+        self.instrument_text(2, 25, "Jettison", STATUS_TITLE);
+        self.instrument_text(88, 25, "Jettison", STATUS_TITLE);
         if let Some(marker) = &self.marker {
-            marker.blit_colours(&mut self.frame, &self.palette, 120, 15);
+            marker.blit_over(
+                &mut self.frame,
+                &self.palette,
+                120,
+                15,
+                behind(self.capture, &self.cabins, self.cabin_index),
+            );
         }
         for (index, (name, tonnes)) in items.iter().take(24).enumerate() {
             let (x, tab) = if index < 12 { (18, 74) } else { (106, 162) };
             let y = 35 + (index % 12) as i32 * 10;
             if let Some(marker) = &self.marker {
-                marker.blit_colours(&mut self.frame, &self.palette, x - 12, y - 1);
+                marker.blit_over(
+                    &mut self.frame,
+                    &self.palette,
+                    x - 12,
+                    y - 1,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
-            self.shadow_text(x, y, name, TEXT);
+            self.instrument_text(x, y, name, TEXT);
             let cursor = x as usize + self.font.width(name).unwrap_or(0);
-            self.shadow_text(cursor.max(tab) as i32, y, &format!("{tonnes}t"), TEXT);
+            self.instrument_text(cursor.max(tab) as i32, y, &format!("{tonnes}t"), TEXT);
         }
     }
 
@@ -3048,12 +3746,13 @@ impl Screen {
         if let Ok(frame) =
             scene.render_scene_with(model, rows, origin, scene.light_direction(), &inputs)
         {
-            self.draw_preview(scene, &frame, model, rows, origin);
+            self.draw_preview(scene, &frame, model, rows, origin, false, None);
         }
     }
 
     /// A hull turning in a menu's window: drawn into the page, or with Modern
     /// graphics composited by the GPU over it.
+    #[allow(clippy::too_many_arguments)]
     fn draw_preview(
         &mut self,
         scene: &ModelViewer,
@@ -3061,6 +3760,8 @@ impl Screen {
         model: u32,
         rows: [[f64; 3]; 3],
         origin: [f64; 3],
+        full_screen: bool,
+        skin: Option<crate::ffed3d::ShipSkin>,
     ) {
         if !self.capture {
             self.draw_shapes(scene, &frame.shapes);
@@ -3069,11 +3770,25 @@ impl Screen {
         self.begin_scene();
         let page = self.frame.clone();
         self.draw_frame_model(scene, frame, model, rows, origin);
+        if full_screen && self.batches.is_empty() {
+            self.batches.push(Vec::new());
+            self.batch_models.push(Some(crate::modern3d::Replacement {
+                model,
+                animation_word: frame.animation_word,
+                facility: false,
+                rows: rows.map(|row| row.map(|v| v as f32)),
+                origin: origin.map(|v| v as f32),
+            }));
+        }
+        if let Some(skin) = skin {
+            self.batch_ship_skins
+                .extend((0..self.batch_models.len()).map(|batch| (batch, skin)));
+        }
         // The preview is composited over the page. Classic-only shapes such as
         // wheel outlines must not be painted into that layer.
         self.frame = page;
         self.deferred.clear();
-        self.end_scene(scene, false);
+        self.end_scene(scene, full_screen);
         if let Some(world) = self.world.as_mut() {
             world.ship_preview = true;
         }
@@ -3106,7 +3821,15 @@ impl Screen {
                 scene.light_direction(),
                 &inputs,
             ) {
-                self.draw_preview(scene, &frame, view.page.model, rows, origin);
+                self.draw_preview(
+                    scene,
+                    &frame,
+                    view.page.model,
+                    rows,
+                    origin,
+                    false,
+                    Some(crate::ffed3d::ShipSkin::Player(u32::from(view.skin_seed))),
+                );
             }
         }
         self.line((4, 131), (4, 134), 15);
@@ -3178,25 +3901,25 @@ impl Screen {
         const TEXT: u8 = 0x0f;
         // F1399's 0xfd tab: the pen moves on to the stop, never back.
         let tabbed = |screen: &mut Self, x: i32, y: i32, label: &str, tab: i32, value: &str| {
-            screen.shadow_text(x, y, label, TEXT);
+            screen.instrument_text(x, y, label, TEXT);
             let cursor = x + screen.font.width(label).unwrap_or(0) as i32;
-            screen.shadow_text(cursor.max(tab), y, value, TEXT);
+            screen.instrument_text(cursor.max(tab), y, value, TEXT);
         };
-        self.shadow_text(
+        self.instrument_text(
             30,
             5,
             &format!("PROFILE FOR COMMANDER {}", profile.commander),
             STATUS_TITLE,
         );
-        self.shadow_text(2, 20, "MILITARY STANDING", TEXT);
-        self.shadow_text(114, 20, "LEGAL STATUS", TEXT);
+        self.instrument_text(2, 20, "MILITARY STANDING", TEXT);
+        self.instrument_text(114, 20, "LEGAL STATUS", TEXT);
         tabbed(self, 2, 30, "Federal Rank: ", 52, profile.federal_rank);
         tabbed(self, 114, 30, "Federal:", 150, profile.federal_status);
         tabbed(self, 2, 40, "Imperial Title: ", 52, profile.imperial_title);
         tabbed(self, 114, 40, "Imperial:", 150, profile.imperial_status);
         tabbed(self, 2, 50, "Elite Rating:", 52, profile.elite_rating);
         tabbed(self, 114, 50, "Interpol:", 150, profile.interpol_status);
-        self.shadow_text(
+        self.instrument_text(
             2,
             65,
             &format!("{} CRIMINAL RECORD", profile.heading()),
@@ -3208,18 +3931,18 @@ impl Screen {
             } else {
                 (108, index - 5)
             };
-            self.shadow_text(x, 75 + row as i32 * 9, offence, TEXT);
+            self.instrument_text(x, 75 + row as i32 * 9, offence, TEXT);
         }
-        self.shadow_text(2, 123, "MEDALS AND PERMITS", TEXT);
+        self.instrument_text(2, 123, "MEDALS AND PERMITS", TEXT);
         if self.mission_fixes {
             // enhancement-7 / F312: every set bit, four rows a column.
             for (index, medal) in profile.medals.iter().enumerate() {
                 let (x, y) = ffe_core::status::medal_position(index);
-                self.shadow_text(x, y, medal, TEXT);
+                self.instrument_text(x, y, medal, TEXT);
             }
         } else {
             for (index, medal) in profile.medals.iter().take(3).enumerate() {
-                self.shadow_text(4, 132 + index as i32 * 9, medal, TEXT);
+                self.instrument_text(4, 132 + index as i32 * 9, medal, TEXT);
             }
         }
     }
@@ -3383,27 +4106,7 @@ impl Screen {
         }
         let model = match scene {
             Some(viewer) if intro.model != 0 => {
-                // F959's DATA_007235/DATA_007236: object origin (0, 0, 0x14820)
-                // and the 0x7f000000 row scale (127/128), with the F961 animation
-                // word as global 0, not a raw tic count.
-                let rows = [
-                    [127.0 / 128.0, 0.0, 0.0],
-                    [0.0, 127.0 / 128.0, 0.0],
-                    [0.0, 0.0, 127.0 / 128.0],
-                ];
-                let inputs = AnimationInputs::original(
-                    u32::from(intro.animation) << 10,
-                    0,
-                    &viewer.shades(),
-                );
-                let origin = [0.0, 0.0, 0x14820 as f64];
-                let frame = viewer.render_scene_with(
-                    intro.model,
-                    rows,
-                    origin,
-                    viewer.light_direction(),
-                    &inputs,
-                )?;
+                let (frame, rows, origin) = intro_object(viewer, &intro)?;
                 if let Some(error) = frame.children_error.as_deref() {
                     // Model 176's late animation calls a child frame that copies
                     // a basis F1750 leaves as stale stack (animation.md §1.2).
@@ -3430,44 +4133,19 @@ impl Screen {
             .map(|[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
             .unwrap_or(self.palette[0]);
         self.frame[..LOGICAL_WIDTH * LOGICAL_HEIGHT].fill(clear);
-        if self.capture && intro.model == crate::front_end::MODEL_SECOND {
-            self.sky_view = Some(crate::modern3d::SkyView {
-                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                key: clear,
-                stars: self.stars_visible,
-            });
-        }
+        self.show_still_sky(clear);
         if let (Some(viewer), Some((frame, rows, origin))) = (scene, model) {
-            self.draw_frame_layered(viewer, &frame, intro.model, rows, origin);
-        }
-        if self.sky_view.is_some() {
-            let seconds = f64::from(tics) / (50.0 * f64::from(crate::front_end::TICS_PER_FRAME));
-            self.clouds
-                .extend(self.atmospheres.iter_mut().enumerate().filter_map(
-                    |(index, (batch, shell))| {
-                        let rows = self.batch_models.get(*batch)?.as_ref()?.rows;
-                        if shell.radius <= 0 || shell.outer <= shell.radius {
-                            return None;
-                        }
-                        let air = (shell.outer - shell.radius) as f32 / shell.radius as f32;
-                        shell.outer = shell.radius
-                            + (shell.radius as f32 * (air * 0.15).clamp(0.001, 0.09)) as i64;
-                        crate::modern3d::weather(
-                            shell.model,
-                            None,
-                            crate::front_end::INTRO_SURFACE_SEED,
-                            None,
-                            air,
-                            seconds,
-                            rows,
-                        )
-                        .map(|clouds| (index, clouds))
-                    },
-                ));
+            if self.capture && intro.model == crate::front_end::MODEL_SECOND {
+                let seconds =
+                    f64::from(tics) / (50.0 * f64::from(crate::front_end::TICS_PER_FRAME));
+                self.draw_first_intro(viewer, frame, rows, origin, seconds);
+            } else {
+                self.draw_frame_layered(viewer, &frame, intro.model, rows, origin);
+            }
         }
         // The world phase ends here: the bitmap and the credits lie over the model.
         if let Some(viewer) = scene.filter(|_| self.capture) {
-            self.end_scene(viewer, false);
+            self.end_scene(viewer, intro.model == crate::front_end::MODEL_FIRST);
         }
         if intro.bitmap && self.capture {
             if let Some(world) = self.world.as_mut() {
@@ -3519,6 +4197,7 @@ impl Screen {
         // F272's log and F1099's texts. Prompts and game events reach the log.
         _message: &str,
     ) {
+        self.end_staged_ground();
         self.indexed.fill(0);
         self.panel.blit(&mut self.indexed, 0, 158);
         self.modern_dashboard = None;
@@ -3528,8 +4207,13 @@ impl Screen {
             .is_some_and(|death| death.phase == crate::death::DeathPhase::Exploding);
         let mut views = views;
         views.lock_external = self.lock_external;
+        let free = self.free_camera;
+        if free.is_some() {
+            views.mode = ViewMode::External;
+        }
         self.batches.clear();
         self.batch_models.clear();
+        self.batch_ship_skins.clear();
         self.city_geometry.clear();
         self.footprints.clear();
         self.glass_shells.clear();
@@ -3544,6 +4228,7 @@ impl Screen {
         self.terrain_rivers.clear();
         self.clouds.clear();
         self.lights.clear();
+        self.volumes.clear();
         self.eclipses.clear();
         self.body_batches.clear();
         self.star = None;
@@ -3551,6 +4236,7 @@ impl Screen {
         self.orbital_bodies.clear();
         self.dust.clear();
         self.glowing.clear();
+        self.shared_depth.clear();
         self.burning.clear();
         self.sky_view = None;
         self.bitmaps.clear();
@@ -3582,8 +4268,13 @@ impl Screen {
         let turrets = stats.is_some_and(|stats| stats.gun_mounts > 2);
         // Docked, the status screen (F2) puts the flight console back, as the
         // executed original does.
-        let flight_console =
-            state.mode != Mode::Docked || self.pad_services || self.status_backdrop.is_some();
+        // The galaxy map planned from a berth shows the flight console's map page too.
+        let flight_console = state.mode != Mode::Docked
+            || self.pad_services
+            || self.status_backdrop.is_some()
+            || self.galaxy.is_some()
+            || self.enhanced_galaxy.is_some()
+            || self.system_map.is_some();
         if flight_console {
             // F272's order: primary 43 panel, the scanner globe (secondary
             // 254..261), then F261's buttons, then F270's gauges. F274's
@@ -3647,13 +4338,9 @@ impl Screen {
             }
         }
         if state.mode != Mode::Docked {
-            for (index, value) in [
-                ffe_core::laser::energy_gauge(self.energy, self.drive),
-                u32::from(self.heat),
-                0,
-            ]
-            .into_iter()
-            .enumerate()
+            for (index, value) in [self.fuel_gauge, u32::from(self.heat), 0]
+                .into_iter()
+                .enumerate()
             {
                 if let Some(icon) = &self.gauges[index] {
                     sprites.push(crate::modern_panel::InterfaceSprite {
@@ -3664,8 +4351,59 @@ impl Screen {
                 }
             }
         }
+        // The glass dashboard shows the F5 page's missiles and systems beside the flight page.
+        let mut ship_page = self.console.clone();
+        ship_page.apply_engines_off_page(&self.systems);
+        let (speed_set, speed_act) = self.hud.speed_pair();
+        // F1116's warning lamp (0x47) is up while landed; a station berth has no lamps.
+        let docked = state.mode == Mode::Docked || self.console.is_visible(0x47);
+        let glass = self.glass_data.clone().map(|mut data| {
+            data.flight_comms = self.comms.is_some();
+            data.planner_root = self.system_map.is_none()
+                && self
+                    .enhanced_galaxy
+                    .as_ref()
+                    .is_some_and(|map| map.page.is_none());
+            if self.issue.is_none()
+                && !self.station_view
+                && (state.mode == Mode::Docked || self.pad_services)
+            {
+                data.station = self
+                    .dock
+                    .as_ref()
+                    .map(|dock| dock.screen)
+                    .or_else(|| self.market.as_ref().map(|_| StationScreen::Market));
+            }
+            if let Some(projection) = &data.bulletin {
+                data.station = Some(projection.view.screen);
+            }
+            if self.status_backdrop.is_some()
+                || self.system_map.is_some()
+                || self.galaxy.as_ref().is_some_and(|m| m.page.is_some())
+                || self
+                    .enhanced_galaxy
+                    .as_ref()
+                    .is_some_and(|m| m.page.is_some())
+            {
+                data.latest_messages.clear();
+            } else if self.messages_visible {
+                data.latest_messages = self
+                    .messages
+                    .entries()
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .map(|entry| entry.text.clone())
+                    .collect();
+            }
+            data
+        });
         self.modern_dashboard = (!dying).then(|| crate::modern_panel::Dashboard {
             console: self.console.clone(),
+            ship_page,
+            docked,
+            speed_set,
+            speed_act,
             top: if state.mode == Mode::Docked || self.pad_services {
                 VIEW_HEIGHT
             } else {
@@ -3673,6 +4411,20 @@ impl Screen {
             },
             speeds,
             altitude,
+            gauges: [
+                // Modern shows the weapons reserve on the NRG bar; Classic (which
+                // never draws this dashboard) keeps the fuel value it had.
+                ffe_core::laser::gauge_height(if self.capture {
+                    self.nrg_gauge
+                } else {
+                    self.fuel_gauge
+                }),
+                ffe_core::laser::gauge_height(u32::from(self.heat)),
+                0,
+            ],
+            npc_button: self.npc_button,
+            npc_list_open: self.npc_list_open,
+            glass,
             clock: self.clock.clone(),
             messages: self
                 .messages
@@ -3701,6 +4453,7 @@ impl Screen {
                         .collect()
                 }),
             sprites,
+            menu: None,
         });
         // The lift stages leave the view as the last frame left it (below), so
         // only the console rows come from the indexed layer then.
@@ -3721,7 +4474,7 @@ impl Screen {
         // through F1682 and never run F1052, so nothing clears the view: what
         // the lift does not cover keeps the previous frame (the closed door
         // shows through the interior's open end while the lift travels).
-        if (state.mode != Mode::Docked || self.pad_services) && !lift_alone {
+        if (state.mode != Mode::Docked || self.pad_services || free.is_some()) && !lift_alone {
             // F1052 clears with the background colour the previous frame's scene
             // left in `DATA_008814..8817`; a planet's haze overrides the space
             // colour until the eye is out of it again.
@@ -3748,33 +4501,16 @@ impl Screen {
             self.present();
             return;
         }
-        if state.mode == Mode::Docked {
+        if state.mode == Mode::Docked && free.is_none() {
             self.frame[..320 * 158].copy_from_slice(&self.cabins[self.cabin_index]);
-            if let Some(issue) = self.issue.take() {
-                self.dock = None;
-                self.draw_issue(&issue);
-            } else if let Some(dock) = self.dock.take() {
-                self.draw_dock(&dock);
-                if let Some(view) = self.ship_view.take() {
-                    self.draw_ship_view(&view, scene);
-                }
-            } else if self.market.is_some() {
-                self.draw_market();
-            }
-        } else if self.pad_services {
+            self.draw_station_page(scene, true);
+        } else if self.pad_services && free.is_none() {
             // F343 over the landed view (`0x30`): the station screen covers the
             // 3-D view, while the console/scanner page and the message clock
             // above it stay live. The ship's mode is still `Flight`, so closing
             // the board with F1 (F1003) reveals the same landed view and model.
             self.frame[..320 * 158].copy_from_slice(&self.cabins[self.cabin_index]);
-            if let Some(issue) = self.issue.take() {
-                self.dock = None;
-                self.draw_issue(&issue);
-            } else if let Some(dock) = self.dock.take() {
-                self.draw_dock(&dock);
-            } else if self.market.is_some() {
-                self.draw_market();
-            }
+            self.draw_station_page(scene, false);
         } else if let Some((elapsed, whole)) = self.hyperspace_streaks.take() {
             // enhancement-15: the stars and dust streak past instead of the tunnel.
             self.draw_hyperspace_transit(elapsed, whole);
@@ -3790,6 +4526,7 @@ impl Screen {
                 .map(|[r, g, b]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
                 .unwrap_or(0);
             self.frame[..320 * VIEW_HEIGHT].fill(clear);
+            self.show_still_sky(clear);
             let rows = [
                 [127.0 / 128.0, 0.0, 0.0],
                 [0.0, 127.0 / 128.0, 0.0],
@@ -3810,6 +4547,7 @@ impl Screen {
             if self.capture {
                 let clearings = self.level_ports();
                 self.world = Some(crate::modern3d::World {
+                    port_preview: self.port_preview.clone(),
                     clearings,
                     batches: std::mem::take(&mut self.batches),
                     city_geometry: Vec::new(),
@@ -3818,6 +4556,7 @@ impl Screen {
                     lamps: std::mem::take(&mut self.lamps),
                     settlement_glow: std::mem::take(&mut self.settlement_glow),
                     batch_models: std::mem::take(&mut self.batch_models),
+                    batch_ship_skins: std::mem::take(&mut self.batch_ship_skins),
                     facility_parts: std::mem::take(&mut self.facility_parts),
                     atmospheres: std::mem::take(&mut self.atmospheres),
                     local_atmosphere: self.local_atmosphere.take(),
@@ -3827,12 +4566,14 @@ impl Screen {
                     terrain_rivers: std::mem::take(&mut self.terrain_rivers),
                     clouds: std::mem::take(&mut self.clouds),
                     lights: std::mem::take(&mut self.lights),
+                    volumes: std::mem::take(&mut self.volumes),
                     eclipses: std::mem::take(&mut self.eclipses),
                     bodies: std::mem::take(&mut self.body_batches),
                     star: self.star.take(),
                     stellar_batches: std::mem::take(&mut self.stellar_batches),
                     orbital_bodies: std::mem::take(&mut self.orbital_bodies),
                     glowing: std::mem::take(&mut self.glowing),
+                    shared_depth: std::mem::take(&mut self.shared_depth),
                     burning: std::mem::take(&mut self.burning),
                     sky: self.sky_view.take(),
                     bitmaps: std::mem::take(&mut self.bitmaps),
@@ -3845,15 +4586,20 @@ impl Screen {
                     crisp: Vec::new(),
                     full_screen: false,
                     intro_wordmark: false,
+                    title: Vec::new(),
                     ship_preview: false,
                     panel: false,
+                    reprojection: None,
+                    snow: 0.0,
+                    wet: 0.0,
+                    up: [0.0, 1.0, 0.0],
                 });
                 let deferred = std::mem::take(&mut self.deferred);
                 self.draw_shapes(viewer, &deferred);
             }
         } else {
             let scale = scene.and_then(model_scale).unwrap_or(DEFAULT_MODEL_SCALE);
-            let camera = Camera::new(state, &views, stats.as_ref(), scale);
+            let camera = free.unwrap_or_else(|| Camera::new(state, &views, stats.as_ref(), scale));
             // The generated sky starts with the space colour. Modern applies
             // atmosphere over it according to the current view and altitude.
             let open = self.lift.as_ref().is_none_or(|lift| lift.world);
@@ -3863,8 +4609,16 @@ impl Screen {
                     unit[k] = 1.0;
                     camera.direction(unit).map(|c| c as f32)
                 };
+                let mut rows = [axis(0), axis(1), axis(2)];
+                // A showcase turns its sky: its camera is not a flight camera, so what it
+                // turns by comes from the showcase.
+                if let Some(turn) = self.sky_turn {
+                    rows = std::array::from_fn(|i| {
+                        std::array::from_fn(|k| (0..3).map(|j| turn[i][j] * rows[j][k]).sum())
+                    });
+                }
                 self.sky_view = Some(crate::modern3d::SkyView {
-                    rows: [axis(0), axis(1), axis(2)],
+                    rows,
                     key: self.sky,
                     stars: self.stars_visible,
                 });
@@ -3931,7 +4685,7 @@ impl Screen {
             // F1104's death hold shows the external view alone: it clears the
             // whole screen once (F1577) and nothing redraws the console, the
             // HUD texts or the scanner (the executed probe's frames).
-            if !dying && self.director.is_none() && !self.showcase {
+            if !dying && self.director.is_none() && !self.showcase && free.is_none() {
                 // F1100's range and F1099's target shields/hull, then the
                 // player's own shields, hull, Autopilot and Set/Act/Alt.
                 self.draw_target_hud();
@@ -3940,7 +4694,7 @@ impl Screen {
                 // gunsight (bitmap 97) and its blinking targetter cursor, then
                 // F1112's velocity marker (bitmap 98, front view only).
                 self.draw_target_tunnels();
-                self.draw_gunsight(view);
+                self.draw_gunsight(view, state, &camera);
                 // enhancement-16: the marker in every first-person view, and the
                 // retrograde marker opposite it.
                 let markers = self.velocity_markers && first_person_view(view);
@@ -3952,6 +4706,48 @@ impl Screen {
                 }
                 // enhancement-11: the off-view target arrow.
                 self.draw_edge_indicator();
+                if let Some(hud) = self.dogfight_hud.take() {
+                    let red = crate::targeter::COMBAT_COLOUR;
+                    self.hud_text(
+                        (160usize.saturating_sub(self.text_width(&hud.label) / 2), 22),
+                        &hud.label,
+                        red,
+                    );
+                    self.hud_text(
+                        (
+                            160usize.saturating_sub(self.text_width(&hud.detail) / 2),
+                            33,
+                        ),
+                        &hud.detail,
+                        0x5f,
+                    );
+                    if let Some((x, y, radius)) = hud.mark {
+                        let r = (radius + 3).clamp(6, 30);
+                        let tip = if hud.in_range { 5 } else { 3 };
+                        let corners = [(-1, -1), (-1, 1), (1, -1), (1, 1)].map(|(dx, dy)| {
+                            let (cx, cy) = (x + dx * r, y + dy * r);
+                            [(cx - dx * tip, cy), (cx, cy), (cx, cy - dy * tip)]
+                        });
+                        if let Some(world) = self.world.as_mut() {
+                            world.hud.push(HudShape::lines(
+                                HUD_COMBAT,
+                                corners
+                                    .map(|points| {
+                                        points
+                                            .map(|(x, y)| [x as f32 + 0.5, y as f32 + 0.5])
+                                            .to_vec()
+                                    })
+                                    .to_vec(),
+                            ));
+                        } else {
+                            for [a, b, c] in corners {
+                                self.line(a, b, red);
+                                self.line(b, c, red);
+                            }
+                        }
+                    }
+                    self.dogfight_hud = Some(hud);
+                }
                 // F274/F275's scanner contacts own the console's scanner area
                 // and may reach over its top row into the view.
                 if !self.modern_console {
@@ -4189,6 +4985,12 @@ impl Screen {
     pub fn draw_prefs(&mut self, prefs: &Prefs) {
         // A whole screen of its own: no 3-D view for the modern engine.
         self.world = None;
+        // Modern replaces the 320x158 page with its own full-screen console
+        // (`glass_dash::menu`); Classic keeps the original page below.
+        self.modern_dashboard =
+            (prefs.display.graphics == crate::modern::Graphics::Modern).then(|| {
+                crate::modern_panel::Dashboard::menu(crate::glass_dash::menu::Menu::of(prefs))
+            });
         // The original only clears the upper view; the console below it stays
         // visible (`FUNC_000225` calls `FUNC_001618_ClearUpperBuf`).
         self.indexed.fill(0);
@@ -4344,9 +5146,53 @@ impl Screen {
         }
     }
 
+    /// The debug console and its counters over the finished frame: `corner`
+    /// at the top right, `status` at the top left, and the console's `lines`
+    /// on a dark panel.
+    pub fn draw_debug_overlay(&mut self, corner: &str, status: &str, lines: &[String]) {
+        if !lines.is_empty() {
+            let height = (lines.len() * 10 + 6).min(150);
+            self.rect(0, 12, 320, height, 0);
+        }
+        if !corner.is_empty() {
+            let x = 316 - self.text_width(corner) as i32;
+            self.shadow_text(x.max(0), 2, corner, 15);
+        }
+        if !status.is_empty() {
+            self.shadow_text(4, 2, status, 15);
+        }
+        for (row, line) in lines.iter().enumerate() {
+            let line: String = line.chars().take(64).collect();
+            self.shadow_text(4, 15 + 10 * row as i32, &line, 15);
+        }
+    }
+
     pub fn draw_graphics_notice(&mut self, message: &str) {
         let x = (320 - self.text_width(message) as i32).max(0) / 2;
         self.shadow_text(x, 5, message, 15);
+    }
+
+    fn instrument_text(&mut self, x: i32, y: i32, message: &str, colour: u8) {
+        if !self.modern_console {
+            self.shadow_text(x, y, message, colour);
+            return;
+        }
+        if x < 0 || y < 0 {
+            return;
+        }
+        use crate::glass_dash::{ProjectionText, ProjectionTextSize};
+        self.text_layer.projection.push(ProjectionText {
+            content: message.to_owned(),
+            x: x as usize,
+            baseline: (y * 4 / 5) + 6,
+            rows: 0..VIEW_HEIGHT as i32,
+            size: ProjectionTextSize::Body,
+            colour: match colour {
+                STATUS_TITLE => 0x80d6ff,
+                0x10 => 0xff907c,
+                _ => 0xd4e8ef,
+            },
+        });
     }
 
     fn shadow_text(&mut self, x: i32, y: i32, message: &str, colour: u8) {
@@ -4459,6 +5305,16 @@ impl Screen {
     /// (y 148) cannot cover them.
     pub fn draw_places(&mut self, rows: &[String]) {
         if self.modern_console {
+            // The glass dashboard projects the list itself
+            // (`glass_dash::projection`), in the same style as the services pages.
+            if self
+                .glass_data
+                .as_ref()
+                .is_some_and(|data| data.places.is_some())
+            {
+                self.present();
+                return;
+            }
             // Keep the flight scene and dashboard active. Cover the view only where
             // we draw a label, and use readable colours independent of the flight palette.
             let mut draw_label = |x: usize, y: usize, name: &str, width: usize| {
@@ -4497,7 +5353,13 @@ impl Screen {
                 break;
             };
             if let Some(marker) = &self.marker {
-                marker.blit_colours(&mut self.frame, &self.palette, x, y);
+                marker.blit_over(
+                    &mut self.frame,
+                    &self.palette,
+                    x,
+                    y,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
             self.text((x + 15) as usize, y as usize, name, 0x11);
         }
@@ -4723,7 +5585,13 @@ impl Screen {
         for ((top, lines), (_, button)) in tops.iter().zip(&wrapped).zip(rows) {
             if *button {
                 if let Some(Some(icon)) = self.dock_icons.first() {
-                    icon.blit_rgb(&mut self.frame, &palette, comms::BUTTON_X, *top);
+                    icon.blit_over(
+                        &mut self.frame,
+                        &palette,
+                        comms::BUTTON_X,
+                        *top,
+                        behind(self.capture, &self.cabins, self.cabin_index),
+                    );
                 }
             }
             for (line, text) in lines.iter().enumerate() {
@@ -4750,54 +5618,10 @@ impl Screen {
         let Some(view) = self.market.take() else {
             return;
         };
-        let rows: Vec<DockRow> = view
-            .rows
-            .iter()
-            .map(|row| DockRow {
-                main: row.name.clone(),
-                detail: None,
-                columns: vec![
-                    (
-                        station::MARKET_PRICE_X,
-                        format!("${}", crate::trade::credits(row.price)),
-                        0x7d,
-                    ),
-                    (station::MARKET_STOCK_X, format!("{}t", row.stock), 0x7d),
-                    (
-                        station::MARKET_CARGO_X,
-                        if row.held > 0 {
-                            format!("{}t", row.held)
-                        } else {
-                            "-".to_owned()
-                        },
-                        0x2b,
-                    ),
-                ],
-                fitted: false,
-            })
-            .collect();
         let visible = station::layout(StationScreen::Market).visible();
-        let first = view.scroll.min(rows.len().saturating_sub(visible));
-        let dock = DockView {
-            screen: StationScreen::Market,
-            title: if view.black_market {
-                view.station.clone()
-            } else {
-                format!("{} Stockmarket", view.station)
-            },
-            rows: rows[first..].to_vec(),
-            status: Status {
-                cargo_used: view.used,
-                cargo_capacity: view.capacity,
-                cash: view.cash,
-                ..Status::default()
-            },
-            scroll: first,
-            selected: view.selected,
-            total: view.rows.len(),
-        };
+        let dock = view.dock_view(visible, false);
         self.draw_dock(&dock);
-        self.draw_market_averages(&view, first);
+        self.draw_market_averages(&view, dock.scroll);
         self.market = Some(view);
     }
 
@@ -4834,11 +5658,23 @@ impl Screen {
         let palette = self.palette;
         if let Some(Some(masthead)) = self.mastheads.get(view.masthead as usize) {
             let x = (320 - masthead.width() as i32) / 2;
-            masthead.blit_rgb(&mut self.frame, &palette, x, journal_page::MASTHEAD_Y);
+            masthead.blit_over(
+                &mut self.frame,
+                &palette,
+                x,
+                journal_page::MASTHEAD_Y,
+                behind(self.capture, &self.cabins, self.cabin_index),
+            );
         }
         if view.y < journal_page::TOP {
             if let Some(Some(icon)) = self.dock_icons.get(1) {
-                icon.blit_rgb(&mut self.frame, &palette, UP_ARROW.1, UP_ARROW.2);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    UP_ARROW.1,
+                    UP_ARROW.2,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
             self.text(MORE.1 as usize, MORE.2 as usize, &view.more, COLOUR);
         }
@@ -4855,9 +5691,40 @@ impl Screen {
         }
         if page.more_below {
             if let Some(Some(icon)) = self.dock_icons.get(2) {
-                icon.blit_rgb(&mut self.frame, &palette, DOWN_ARROW.1, DOWN_ARROW.2);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    DOWN_ARROW.1,
+                    DOWN_ARROW.2,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
             self.text(MORE.1 as usize, MORE.2 as usize, &view.more, COLOUR);
+        }
+    }
+
+    fn draw_station_page(&mut self, scene: Option<&ModelViewer>, docked: bool) {
+        if self.modern_console
+            && self
+                .glass_data
+                .as_ref()
+                .is_some_and(|data| data.bulletin.is_some())
+        {
+            self.issue = None;
+            self.dock = None;
+            self.ship_view = None;
+        } else if let Some(issue) = self.issue.take() {
+            self.dock = None;
+            self.draw_issue(&issue);
+        } else if let Some(dock) = self.dock.take() {
+            self.draw_dock(&dock);
+            if docked {
+                if let Some(view) = self.ship_view.take() {
+                    self.draw_ship_view(&view, scene);
+                }
+            }
+        } else if self.market.is_some() {
+            self.draw_market();
         }
     }
 
@@ -4890,7 +5757,13 @@ impl Screen {
                 }
                 let x = 124 + button * 12;
                 if let Some(Some(icon)) = self.dock_icons.first() {
-                    icon.blit_rgb(&mut self.frame, &palette, x, y);
+                    icon.blit_over(
+                        &mut self.frame,
+                        &palette,
+                        x,
+                        y,
+                        behind(self.capture, &self.cabins, self.cabin_index),
+                    );
                 }
             }
             if paragraph {
@@ -4935,19 +5808,37 @@ impl Screen {
         // at (136, 147) once the window is scrolled, and "More..." at (148, 148).
         if view.total > view.scroll + drawn {
             if let Some(Some(icon)) = self.dock_icons.get(2) {
-                icon.blit_rgb(&mut self.frame, &palette, 124, 147);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    124,
+                    147,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
             self.text(148, 148, "More...", 0x7d);
         }
         if view.scroll > 0 {
             if let Some(Some(icon)) = self.dock_icons.get(1) {
-                icon.blit_rgb(&mut self.frame, &palette, 136, 147);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    136,
+                    147,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
         }
         // F566: the "Go Back..." button and text.
         if layout.back {
             if let Some(Some(icon)) = self.dock_icons.first() {
-                icon.blit_rgb(&mut self.frame, &palette, 200, 147);
+                icon.blit_over(
+                    &mut self.frame,
+                    &palette,
+                    200,
+                    147,
+                    behind(self.capture, &self.cabins, self.cabin_index),
+                );
             }
             self.text(210, 147, "Go Back...", 0x7d);
         }
@@ -5000,15 +5891,15 @@ impl Screen {
             ("Cabins", status.cabins_used, status.cabins_total, 148),
         ];
         for (label, used, total, y) in rows {
-            self.shadow_text(190, y, label, LABEL);
+            self.instrument_text(190, y, label, LABEL);
             let used = format!("{used} :");
-            self.shadow_text(234, y, &used, VALUE);
+            self.instrument_text(234, y, &used, VALUE);
             let cursor = 234 + self.font.width(&used).unwrap_or(0) as i32;
-            self.shadow_text(cursor.max(252), y, &total.to_string(), VALUE);
+            self.instrument_text(cursor.max(252), y, &total.to_string(), VALUE);
         }
-        self.shadow_text(272, 138, "Cash", LABEL);
+        self.instrument_text(272, 138, "Cash", LABEL);
         let money = format!("${}", crate::trade::credits(status.cash));
-        self.shadow_text(264, 148, &money, VALUE);
+        self.instrument_text(264, 148, &money, VALUE);
     }
 
     /// The station as the original model 74, executed by the verified port and
@@ -5040,13 +5931,14 @@ impl Screen {
         let origin = camera.point([0.0; 3]).map(|v| v * scale);
         // The original default light (F960), fixed in flight space.
         let light = self.scene_light(scene, camera);
-        if self.capture {
-            let root = Self::facility_pose(STATION_MODEL, 0, rows, origin);
-            self.draw_modern_station(scene, root, tics, light);
-            return true;
-        }
         let mut inputs = AnimationInputs::original(tics, 0, &scene.shades());
         inputs.jitter = self.jitter.cursor;
+        if self.capture {
+            let root = Self::facility_pose(STATION_MODEL, 0, rows, origin);
+            self.draw_modern_station(scene, root, light, &inputs);
+            self.facility_lamps(scene, STATION_MODEL, rows, origin, light, &inputs);
+            return true;
+        }
         match scene.render_scene_with(STATION_MODEL, rows, origin, light, &inputs) {
             Ok(frame) => {
                 self.jitter.cursor = frame.jitter;
@@ -5064,16 +5956,34 @@ impl Screen {
         // The lift is inside the station: the original's fixed default light,
         // not the local star (which leaves the door faces black as it closes).
         let light = camera.direction(scene.light_direction());
+        let alone = objects.len() == 1;
         for object in objects {
-            let position = ffe_core::lift::view_position(&object, eye).map(f64::from);
-            let rows = scene.lift_rows(object.angle);
+            let mut position = ffe_core::lift::view_position(&object, eye).map(f64::from);
+            let mut rows = scene.lift_rows(object.angle);
             if self.capture {
+                let cage = object.model == ffe_core::lift::CAGE;
+                if let Some(align) = self.station_align.filter(|_| cage) {
+                    (rows, position) = align.pose(rows, position);
+                }
                 let word = if object.model == ffe_core::lift::INTERIOR && object.depth == -1 {
                     u16::MAX
                 } else {
                     object.word
                 };
                 let root = Self::facility_pose(object.model, word, rows, position);
+                if self.station_interiors {
+                    // The cockpit's distance along the cage, which may be turned about.
+                    let along = -(0..3).map(|k| rows[2][k] * position[k]).sum::<f64>();
+                    let way_out = cage.then(|| self.way_out(scene, along as f32)).flatten();
+                    let geometry = crate::modern_station::Geometry::Interior {
+                        style: self.station_style(),
+                        alone,
+                        channel: self.station_channel.clone(),
+                        way_out,
+                    };
+                    self.submit_facility(root, Vec::new(), geometry, light);
+                    continue;
+                }
                 let children = crate::modern_station::lift_parts(root, lift.starport, lift.seed);
                 self.submit_facility(root, children, crate::modern_station::Geometry::Lift, light);
                 continue;
@@ -5089,6 +5999,102 @@ impl Screen {
                 self.draw_frame(scene, &frame);
             }
         }
+    }
+
+    /// How the station being drawn looks. It is kept while the screens are not tuned,
+    /// as on the way out of the station.
+    fn station_style(&mut self) -> crate::enhancements::station_interiors::Style {
+        if let Some(channel) = &self.station_channel {
+            self.station_look = channel.style();
+        }
+        self.station_look
+    }
+
+    /// The tunnel out of the station being left, for a cockpit `eye` along it.
+    fn way_out(
+        &self,
+        scene: &ModelViewer,
+        eye: f32,
+    ) -> Option<crate::enhancements::station_interiors::WayOut> {
+        use crate::enhancements::station_interiors::{exit, WayOut};
+        let tunnel = self.station_tunnel?;
+        let station = self.stations.iter().find(|s| s.centre == tunnel.centre)?;
+        let run = Self::way_out_run(scene, station)?;
+        Some(WayOut {
+            length: if tunnel.arriving {
+                exit::ARRIVAL
+            } else {
+                run.length
+            },
+            shut: tunnel.shut,
+            eye,
+        })
+    }
+
+    /// An orbital station's tunnel. Thargoid stations keep their own look.
+    fn way_out_run(
+        scene: &ModelViewer,
+        station: &SystemStation,
+    ) -> Option<crate::enhancements::station_interiors::exit::Run> {
+        if station.surface.is_some() || matches!(station.model, 29 | 0x45 | 0x4f | 81..=96) {
+            return None;
+        }
+        use crate::enhancements::station_interiors::exit;
+        let model = scene.find(station.model)?;
+        Some(exit::run(exit::face(model.front(), model.radius()?)))
+    }
+
+    /// Whether this is the station whose tunnel the cockpit is in, which is then drawn in
+    /// place of the station: by the lift while it has a cage, and on the way out here
+    /// afterwards, standing on the station's docking axis.
+    fn draw_way_out(
+        &mut self,
+        scene: &ModelViewer,
+        station: &SystemStation,
+        camera: &Camera,
+        rows: [[f64; 3]; 3],
+        origin: [f64; 3],
+    ) -> bool {
+        use crate::enhancements::station_interiors::{exit, WayOut};
+        let Some(tunnel) = self.station_tunnel else {
+            return false;
+        };
+        if !self.station_interiors || tunnel.centre != station.centre {
+            return false;
+        }
+        let Some(run) = Self::way_out_run(scene, station) else {
+            return false;
+        };
+        // Docking, the lift draws the whole tunnel round a ship held at the entrance.
+        if tunnel.arriving {
+            return self.lift.is_some();
+        }
+        // The eye, at the view's origin, in the station's own units.
+        let eye: [f32; 3] = std::array::from_fn(|axis| {
+            -(0..3).map(|k| rows[axis][k] * origin[k]).sum::<f64>() as f32
+        });
+        let (along, cockpit) = exit::place(eye, run);
+        if !exit::inside(cockpit, run.length) {
+            return false;
+        }
+        if self.lift.is_none() {
+            let at = std::array::from_fn(|k| origin[k] + rows[2][k] * f64::from(along));
+            let root = Self::facility_pose(ffe_core::lift::CAGE, 0, rows, at);
+            let geometry = crate::modern_station::Geometry::Interior {
+                style: self.station_style(),
+                alone: true,
+                channel: None,
+                way_out: Some(WayOut {
+                    length: run.length,
+                    shut: tunnel.shut,
+                    eye: cockpit[2],
+                }),
+            };
+            // The lift's fixed light: the tunnel is inside the station.
+            let light = camera.direction(scene.light_direction());
+            self.submit_facility(root, Vec::new(), geometry, light);
+        }
+        true
     }
 
     /// The system's stations, the farthest first, with the player's own ship (when
@@ -5108,6 +6114,10 @@ impl Screen {
         }
         self.queue_system_objects(scene, state, camera, own_ship);
         self.flush_object_queue(scene);
+        // An intro's lettering stands in front of all of it.
+        if let Some(tics) = self.emblem {
+            self.draw_emblem(scene, tics);
+        }
     }
 
     /// F1789: draw the queued shapes farthest first. The sort is F1788's: descending unsigned
@@ -5135,20 +6145,215 @@ impl Screen {
         order.sort_by(|a, b| b.0.total_cmp(&a.0));
         let ship_range = distance(camera.position, state.position);
         let mut ship_drawn = !own_ship;
+        self.light_shows = self.gather_light_shows(scene, camera);
         for (range, station) in order {
             if !ship_drawn && range < ship_range {
+                self.place_light_shows(camera, ship_range);
                 self.draw_ship(scene, state, camera);
                 ship_drawn = true;
             }
+            self.place_light_shows(camera, range);
             self.draw_system_station(scene, &station, camera);
         }
         if !ship_drawn {
+            self.place_light_shows(camera, ship_range);
             self.draw_ship(scene, state, camera);
         }
         self.queue_scenery(scene, camera);
         self.draw_director(scene);
         self.draw_system_ships(scene, state, camera);
+        self.place_light_shows(camera, 0.0);
         self.draw_system_effects(scene, state, camera);
+    }
+
+    /// The game's own intro lettering at `tics` of that intro, laid over the view.
+    fn draw_emblem(&mut self, viewer: &ModelViewer, tics: u32) {
+        let intro = crate::front_end::IntroTimeline::at(tics);
+        if let Ok((frame, rows, origin)) = intro_object(viewer, &intro) {
+            // It shows by its own light, not the scene's star.
+            self.emissive = true;
+            self.draw_frame_layered(viewer, &frame, intro.model, rows, origin);
+            self.emissive = false;
+        }
+    }
+
+    /// Modern's hyperspace clouds and ship blasts, farthest last. Those a world hides are
+    /// left out.
+    fn gather_light_shows(&self, scene: &ModelViewer, camera: &Camera) -> Vec<LightShow> {
+        let Some(scale) = model_scale(scene) else {
+            return Vec::new();
+        };
+        if !self.capture {
+            return Vec::new();
+        }
+        let axes = camera.axes.map(|axis| axis.map(|v| v as f32));
+        let sun = self.sun.map_or([0.0, 1.0, 0.0], |sun| {
+            camera.direction(sun).map(|v| v as f32)
+        });
+        let mut shows = Vec::new();
+        for effect in &self.effects {
+            let cloud = effect.model == ffe_core::effects::CLOUD_MODEL;
+            if !cloud && effect.model != ffe_core::effects::EXPLOSION_MODEL {
+                continue;
+            }
+            let at = camera.point(effect.centre).map(|v| v * scale);
+            if at.iter().any(|v| v.abs() >= STATION_DRAW_RANGE)
+                || self.behind_a_world(camera.position, effect.centre)
+            {
+                continue;
+            }
+            let centre = at.map(|v| v as f32);
+            let own = scene.find(effect.model).map(|model| model.scale);
+            let pieces = if cloud {
+                // Flight's clouds stand at the model's scale raised by CLOUD_SHIFT; a
+                // scripted one may be smaller.
+                let flight = own.map(|own| own as i32 + i32::from(ffe_core::effects::CLOUD_SHIFT));
+                let shrink = match (effect.scale, flight) {
+                    (Some(scale), Some(flight)) => 2f64.powi((scale as i32 - flight).min(0)),
+                    _ => 1.0,
+                };
+                crate::modern_blast::Pieces {
+                    solids: Vec::new(),
+                    volumes: crate::modern_rift::volumes(&crate::modern_rift::Rift {
+                        centre,
+                        radius: (crate::modern_rift::RADIUS * shrink * scale) as f32,
+                        axes,
+                        size: effect.size,
+                        exit: effect.exit,
+                        seconds: self.weather_seconds,
+                    }),
+                }
+            } else {
+                let age =
+                    (65_535.0 - f64::from(effect.timer)) * 4.0 / ffe_core::effects::TICS_PER_SECOND;
+                // The explosion's own matrix is drawn at random and never turns: a seed
+                // that holds while the wreck moves.
+                let seed = effect
+                    .axes
+                    .iter()
+                    .flatten()
+                    .fold(0x811c_9dc5_u32, |seed, v| {
+                        (seed ^ (v * 4096.0) as i32 as u32).wrapping_mul(0x0100_0193)
+                    });
+                // F942 draws a light ship's explosion at half size (`+0x7e = -1`).
+                let small = matches!((effect.scale, own), (Some(a), Some(b)) if a < b);
+                let radius = BLAST_RADIUS * if small { SMALL_BLAST } else { 1.0 };
+                crate::modern_blast::pieces(&crate::modern_blast::Blast {
+                    centre,
+                    radius: (radius * scale) as f32,
+                    age,
+                    seed,
+                    axes,
+                    sun,
+                    surroundings: self.blast_surroundings(camera, effect.centre, scale),
+                    metre: (scale * 1000.0 / crate::original_flight::UNITS_PER_FLIGHT_UNIT) as f32,
+                })
+            };
+            if !pieces.volumes.is_empty() || !pieces.solids.is_empty() {
+                shows.push((distance(camera.position, effect.centre), pieces));
+            }
+        }
+        shows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        shows
+    }
+
+    /// Whether a planet or moon stands between the eye and a point (flight space).
+    fn behind_a_world(&self, eye: [f64; 3], point: [f64; 3]) -> bool {
+        let way: [f64; 3] = std::array::from_fn(|k| point[k] - eye[k]);
+        let length = way.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+        self.discs.iter().filter(|disc| !disc.star).any(|disc| {
+            let to: [f64; 3] = std::array::from_fn(|k| disc.centre[k] - eye[k]);
+            let along = (0..3).map(|k| to[k] * way[k]).sum::<f64>() / length;
+            let aside = to.iter().map(|v| v * v).sum::<f64>() - along * along;
+            // A little inside the reference sphere, which valleys lie below.
+            let radius = disc.radius * 0.998;
+            if along <= 0.0 || aside >= radius * radius {
+                return false;
+            }
+            let enter = along - (radius * radius - aside).sqrt();
+            enter > 0.0 && enter < length
+        })
+    }
+
+    /// Whether a blast is in air, over airless ground or in open space.
+    fn blast_surroundings(
+        &self,
+        camera: &Camera,
+        centre: [f64; 3],
+        scale: f64,
+    ) -> crate::modern_blast::Surroundings {
+        use crate::modern_blast::Surroundings;
+        // The nearest world's ground below the blast.
+        let ground = self
+            .discs
+            .iter()
+            .filter(|disc| !disc.star)
+            .map(|disc| {
+                let out: [f64; 3] = std::array::from_fn(|k| centre[k] - disc.centre[k]);
+                let length = out.iter().map(|v| v * v).sum::<f64>().sqrt();
+                (length - disc.radius, out.map(|v| v / length.max(1.0)))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let height = ground.map_or(f64::MAX, |(height, _)| height.max(0.0));
+        let up = ground.map(|(_, up)| camera.direction(up).map(|v| v as f32));
+        // Air is known where the eye is inside it, which is where a fight is seen from. Airless
+        // worlds have a shell too, but no weather.
+        let air = self.local_atmosphere.and_then(|(index, k)| {
+            self.clouds.iter().find(|(over, _)| *over == index)?;
+            let (_, shell) = self.atmospheres.get(index)?;
+            let at = camera.point(centre).map(|v| v * scale / f64::from(k));
+            let from: [f64; 3] = std::array::from_fn(|i| at[i] - f64::from(shell.centre[i]));
+            let length = from.iter().map(|v| v * v).sum::<f64>().sqrt();
+            (length < shell.outer as f64).then(|| from.map(|v| (v / length.max(1.0)) as f32))
+        });
+        match (air, up) {
+            (Some(shell_up), _) => Surroundings::Air {
+                up: up.unwrap_or(shell_up),
+                height: (height * scale).min(f64::from(f32::MAX)) as f32,
+            },
+            (None, Some(up)) if height < GROUND_REACH => Surroundings::Ground {
+                up,
+                height: (height * scale) as f32,
+            },
+            _ => Surroundings::Space,
+        }
+    }
+
+    /// Draw the waiting clouds and blasts farther than `nearer` flight units, each as a layer
+    /// of its own over what is behind it.
+    fn place_light_shows(&mut self, camera: &Camera, nearer: f64) {
+        while self
+            .light_shows
+            .last()
+            .is_some_and(|(range, _)| *range >= nearer)
+        {
+            let Some((_, pieces)) = self.light_shows.pop() else {
+                break;
+            };
+            let light = self
+                .sun
+                .map(|sun| camera.direction(sun).map(|axis| (-axis * 32768.0) as i32));
+            self.place_light_show(pieces, light);
+        }
+    }
+
+    /// One cloud or blast as a glowing layer of its own, lit from `light` if it has solid parts.
+    fn place_light_show(&mut self, pieces: crate::modern_blast::Pieces, light: Option<[i32; 3]>) {
+        let batch = self.batches.len();
+        if pieces
+            .volumes
+            .iter()
+            .any(|v| v.kind == ffe_render::VolumeKind::Rift)
+        {
+            self.shared_depth.push(batch);
+        }
+        self.batches.push(pieces.solids);
+        self.batch_models.resize(self.batches.len(), None);
+        self.volumes.push((batch, pieces.volumes));
+        self.glowing.push(batch);
+        if let Some(light) = light {
+            self.lights.push((batch, light));
+        }
     }
 
     /// F1680's far, cull and dot decisions for one object of the flight view, before its
@@ -5204,20 +6409,33 @@ impl Screen {
         let Some(scale) = model_scale(scene) else {
             return;
         };
-        let mut order = self.ships.clone();
-        order.extend(self.missiles.iter().map(|missile| SystemShip {
-            model: missile.model,
-            centre: missile.centre,
-            axes: missile.axes,
-            flash: false,
-            dead: false,
+        let rigs = self.ship_rigs.iter().copied().map(Some);
+        let mut order: Vec<_> = self
+            .ships
+            .iter()
+            .cloned()
+            .zip(rigs.chain(std::iter::repeat(None)))
+            .enumerate()
+            .map(|(index, (ship, rig))| (ship, rig, self.npc_ship_skins.get(index).copied()))
+            .collect();
+        order.extend(self.missiles.iter().map(|missile| {
+            let ship = SystemShip {
+                model: missile.model,
+                centre: missile.centre,
+                axes: missile.axes,
+                flash: false,
+                dead: false,
+            };
+            (ship, None, None)
         }));
         order.sort_by(|a, b| {
-            distance(camera.position, b.centre).total_cmp(&distance(camera.position, a.centre))
+            distance(camera.position, b.0.centre).total_cmp(&distance(camera.position, a.0.centre))
         });
         let light = self.scene_light(scene, camera);
-        for ship in order {
-            let origin = camera.point(ship.centre).map(|v| v * scale);
+        let first = self.batches.len();
+        for (ship, rig, skin) in order {
+            self.place_light_shows(camera, distance(camera.position, ship.centre));
+            let mut origin = camera.point(ship.centre).map(|v| v * scale);
             if origin.iter().any(|value| value.abs() > STATION_DRAW_RANGE) {
                 continue;
             }
@@ -5244,13 +6462,31 @@ impl Screen {
                 continue;
             }
             let rows = ship.axes.map(|axis| camera.direction(axis));
+            let gear = rig.map_or(0, |rig| rig.gear);
+            if let Some(anchor) = self.ship_art_anchor(scene, ship.model, gear) {
+                for (axis, up) in origin.iter_mut().zip(rows[1]) {
+                    *axis += up * anchor;
+                }
+            }
             if !ship.dead {
-                let mut inputs = AnimationInputs::original(flight_tics(state), 0, &scene.shades());
+                let gear = rig.map_or(0, |rig| rig.gear);
+                let mut inputs =
+                    AnimationInputs::original(flight_tics(state), gear, &scene.shades());
+                if let Some(rig) = rig {
+                    inputs.globals[THRUST_GLOBAL] = thrust_word(scene, ship.model, rig.thrust);
+                }
                 inputs.jitter = self.jitter.cursor;
-                if let Ok(frame) = scene.render_scene_with(ship.model, rows, origin, light, &inputs)
+                if let Ok(frame) = self.ship_frame(scene, ship.model, rows, origin, light, &inputs)
                 {
                     self.jitter.cursor = frame.jitter;
+                    let first = self.batches.len();
                     self.draw_frame_model(scene, &frame, ship.model, rows, origin);
+                    if let Some(skin) = skin {
+                        self.batch_ship_skins
+                            .extend((first..self.batches.len()).map(|batch| (batch, skin)));
+                    }
+                    let throttle = rig.map_or(0.0, |rig| rig.thrust);
+                    self.freighter_flames(ship.model, rows, origin, throttle, 0.0);
                 }
             }
             if ship.flash {
@@ -5287,6 +6523,8 @@ impl Screen {
             }
             self.draw_beam(scene, state, &beam, camera);
         }
+        // A hull hides what is behind it, another ship's fire included.
+        self.shared_depth.extend(first..self.batches.len());
     }
 
     /// The system's short-lived effects, farthest first: F939's hit particle,
@@ -5308,6 +6546,17 @@ impl Screen {
         });
         let light = self.scene_light(scene, camera);
         for effect in order {
+            // Modern has drawn the clouds and blasts already (`gather_light_shows`), and the
+            // blast has sparks of its own in place of the ones its object throws.
+            let thrown_by_blast = effect.model == ffe_core::effects::HIT_MODEL
+                && effect.size == ffe_core::effects::EXPLOSION_SIZE;
+            if self.capture
+                && (thrown_by_blast
+                    || effect.model == ffe_core::effects::EXPLOSION_MODEL
+                    || effect.model == ffe_core::effects::CLOUD_MODEL)
+            {
+                continue;
+            }
             // The modern engine draws its own speed dust instead of the original's clouds,
             // which all start on the line of flight and spread from one point.
             if self.capture && effect.model == ffe_core::dust::MODEL {
@@ -5419,6 +6668,13 @@ impl Screen {
         // One frame-wide light from the local star (F1535), not a per-station
         // direction; the sign convention is `scene_light`'s.
         let light = self.scene_light(scene, camera);
+        if self.capture && self.draw_way_out(scene, station, camera, rows, origin) {
+            return true;
+        }
+        let mut inputs = AnimationInputs::original(station.tics, station.door, &scene.shades());
+        inputs.globals[2] = station.seed as u16;
+        inputs.globals[3] = (station.seed >> 16) as u16;
+        inputs.jitter = self.jitter.cursor;
         if self.capture {
             use crate::modern_station::{self, Geometry};
             let root = Self::facility_pose(station.model, station.door, rows, origin);
@@ -5459,38 +6715,321 @@ impl Screen {
                         .collect(),
                     None => Vec::new(),
                 };
-                let (children, ground) = modern_station::surface_parts(
-                    root,
-                    scene,
-                    station.seed,
-                    pads.is_empty(),
-                    self.port_town.is_some(),
-                    station.surface.is_some() && self.eiffel_port == Some(station.seed),
-                );
+                let authored_skyline = self
+                    .port_names
+                    .get(&(station.model, station.seed))
+                    .is_some_and(|name| modern_station::keeps_authored_skyline(name));
+                let site = station.surface.and(self.port_site);
+                let landmark = self
+                    .port_names
+                    .get(&(station.model, station.seed))
+                    .and_then(|name| modern_station::earth_landmark(&self.port_system_name, name));
+                let planned = site.filter(|_| !pads.is_empty()).map(|site| {
+                    let local = Self::port_local_pads(root, &pads);
+                    let mut excluded =
+                        modern_station::dome_holds(scene, station.model, station.seed);
+                    excluded.extend(landmark.map(|(_, lot)| modern_station::landmark_hold(lot)));
+                    ffe_core::port_plan::plan_around(
+                        &ffe_core::port_plan::Profile {
+                            seed: station.seed,
+                            band: site.band,
+                            character: &site.character,
+                            tier: site.tier,
+                            airless: site.climate == ffe_core::settlement::Climate::Airless,
+                            pads: &local,
+                        },
+                        &excluded,
+                    )
+                });
+                let mut pavement = station.surface.filter(|_| !pads.is_empty()).map(|surface| {
+                    let hub = planned
+                        .as_ref()
+                        .and_then(|plan| {
+                            plan.lots
+                                .iter()
+                                .find(|lot| lot.role == ffe_core::port_plan::Role::Hall)
+                        })
+                        .map(|lot| {
+                            [
+                                lot.at[0] as f32 * 1000.0,
+                                modern_station::GENERATED_APRON_HEIGHT_MM,
+                                lot.at[1] as f32 * 1000.0,
+                            ]
+                        });
+                    modern_station::PortPavement {
+                        bays: surface
+                            .pads
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(bay, pad)| pad.is_some().then_some(bay + 1))
+                            .collect(),
+                        hexagonal: site.is_some_and(|site| {
+                            site.tier == ffe_core::planet::Tier::Settled
+                                || (site.tier == ffe_core::planet::Tier::Advanced
+                                    && crate::modern_world::pcg(station.seed) & 1 == 0)
+                        }),
+                        grime: site.map_or(0.3, |site| site.character.grime),
+                        security: site.map_or(0.4, |site| site.character.security),
+                        climate: site.map_or(ffe_core::settlement::Climate::Temperate, |site| {
+                            site.climate
+                        }),
+                        tier: site.map_or(ffe_core::planet::Tier::Settled, |site| site.tier),
+                        hub,
+                        terminal: planned.as_ref().and_then(|plan| {
+                            plan.lots
+                                .iter()
+                                .copied()
+                                .find(|lot| lot.role == ffe_core::port_plan::Role::Hall)
+                        }),
+                        buildings: Vec::new(),
+                        crater: site
+                            .filter(|site| site.climate == ffe_core::settlement::Climate::Airless)
+                            .and(planned.as_ref())
+                            .map(|plan| ffe_core::port_plan::site_radius(&plan.holds)),
+                        freight: planned.as_ref().and_then(|plan| {
+                            plan.lots
+                                .iter()
+                                .copied()
+                                .find(|lot| lot.role == ffe_core::port_plan::Role::Freight)
+                        }),
+                    }
+                });
+                let enclosed_crater = pads.is_empty() && site.is_some();
+                if enclosed_crater {
+                    let (radius, services) = modern_station::crater_services(station.seed);
+                    pavement = Some(modern_station::PortPavement {
+                        bays: Vec::new(),
+                        hexagonal: false,
+                        grime: 0.0,
+                        security: 1.0,
+                        climate: site.map_or(ffe_core::settlement::Climate::Temperate, |site| {
+                            site.climate
+                        }),
+                        tier: site.map_or(ffe_core::planet::Tier::Settled, |site| site.tier),
+                        hub: None,
+                        terminal: None,
+                        buildings: services.into(),
+                        crater: Some(radius),
+                        freight: None,
+                    });
+                }
+                use ffe_core::port_plan::Role;
+                use modern_station::PortModel;
+                let landmark = landmark.and_then(|(model, lot)| {
+                    modern_station::retained_port_model(root, &lot, model).map(|mesh| (lot, mesh))
+                });
+                let mut fitted = Vec::new();
+                if let Some((site, plan)) = site.zip(planned.as_ref()) {
+                    for &lot in &plan.lots {
+                        let model = match lot.role {
+                            Role::Hall => modern_station::terminal_model(site, station.seed),
+                            Role::Hangar => PortModel::Prop("hangar"),
+                            Role::Warehouse => PortModel::Prop("industrial"),
+                            Role::Wing => PortModel::Prop("relay"),
+                            Role::Tower
+                                if site.tier == ffe_core::planet::Tier::Advanced
+                                    && site.climate != ffe_core::settlement::Climate::Airless =>
+                            {
+                                PortModel::AdvancedTower
+                            }
+                            _ => continue,
+                        };
+                        let mesh =
+                            modern_station::retained_port_model(root, &lot, model).or_else(|| {
+                                (lot.role == Role::Hall)
+                                    .then(|| {
+                                        modern_station::retained_port_model(
+                                            root,
+                                            &lot,
+                                            PortModel::Terminal,
+                                        )
+                                    })
+                                    .flatten()
+                            });
+                        if let Some(mesh) = mesh {
+                            fitted.push((lot, mesh));
+                        }
+                    }
+                }
+                let fitted_roles: Vec<_> = fitted.iter().map(|(lot, _)| lot.role).collect();
+                let original_eiffel = station.surface.is_some()
+                    && self.eiffel_port == Some(station.seed)
+                    && landmark.is_none();
+                let (mut children, mut ground, buildings, generated_lots) = match &planned {
+                    Some(plan) => modern_station::planned_parts(
+                        root,
+                        scene,
+                        station.seed,
+                        plan,
+                        original_eiffel,
+                        &fitted_roles,
+                    ),
+                    None => {
+                        let (children, ground) = modern_station::surface_parts(
+                            root,
+                            scene,
+                            station.seed,
+                            pads.is_empty(),
+                            self.port_site.is_some() || authored_skyline,
+                            original_eiffel,
+                            authored_skyline,
+                        );
+                        (children, ground, Vec::new(), 0)
+                    }
+                };
+                if let Some(pavement) = &mut pavement {
+                    pavement.buildings.extend(buildings);
+                }
+                if pavement.is_some() {
+                    if authored_skyline && planned.is_some() {
+                        children.extend(modern_station::hope_skyline_parts(
+                            root,
+                            scene,
+                            station.seed,
+                        ));
+                    }
+                    if planned.is_none() && !pads.is_empty() {
+                        children.retain(|part| {
+                            !matches!(part.model, 29 | 83 | 271 | modern_station::WELCOME_BOARD)
+                        });
+                    }
+                }
+                let mut dome_clearings = Vec::new();
+                if enclosed_crater {
+                    ground.clear();
+                    children.retain(|part| modern_station::enclosed_crater_part(part.model));
+                    if let Some((radius, dome)) = pavement
+                        .as_ref()
+                        .and_then(|pavement| pavement.crater)
+                        .zip(scene.glass_dome.as_deref())
+                    {
+                        for (index, child) in children
+                            .iter_mut()
+                            .filter(|child| child.model == modern_station::GLASS_DOME)
+                            .enumerate()
+                        {
+                            dome_clearings.push(modern_station::clear_crater_dome(
+                                root, child, dome, radius, index,
+                            ));
+                        }
+                    }
+                }
                 let structures = modern_station::surface_structures(root, &children, scene);
+                let mut shapes =
+                    modern_station::surface_shapes(root, &children, scene, pads.is_empty());
+                if pavement.is_some() {
+                    shapes.retain(|(owner, _)| *owner != 0);
+                }
                 let plinths = modern_station::surface_plinths(root, &children, scene);
-                self.queue_port_floors(root, station.seed, &ground);
+                // After the layout's own shapes: these stand on open apron.
+                if station.surface.is_some() {
+                    let mut obstacles = modern_station::board_obstacles(scene, root, &children);
+                    if let Some(pavement) = &pavement {
+                        obstacles.extend(modern_station::lot_obstacles(
+                            pavement.buildings.iter().copied().chain(pavement.freight),
+                        ));
+                    }
+                    obstacles.extend(modern_station::lot_obstacles(
+                        fitted.iter().map(|(lot, _)| *lot),
+                    ));
+                    children.extend(modern_station::welcome_boards(root, &pads, &obstacles, 1.0));
+                    // The original Hope commander starts facing the other way.
+                    if authored_skyline {
+                        children.extend(modern_station::welcome_boards(
+                            root, &pads, &obstacles, -1.0,
+                        ));
+                    }
+                }
+                let landmark_lot = landmark.as_ref().map(|(lot, _)| *lot);
+                let interiors = scene.glass_dome.iter().flat_map(|dome| {
+                    children
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, child)| child.model == modern_station::GLASS_DOME)
+                        .flat_map(move |(index, child)| {
+                            modern_station::biodome_buildings(
+                                dome,
+                                child,
+                                station.seed ^ index as u32,
+                            )
+                        })
+                });
+                let service_vehicles = pavement
+                    .as_ref()
+                    .and_then(|p| p.freight)
+                    .into_iter()
+                    .flat_map(|yard| modern_station::freight_vehicles(root, yard, station.seed));
+                if let Some(terminal) = pavement.as_ref().and_then(|p| p.terminal) {
+                    let apron = modern_station::lot_yard(&terminal);
+                    ground.retain(|part| *part != apron);
+                }
+                self.queue_port_floors(
+                    root,
+                    station.seed,
+                    &ground,
+                    fitted
+                        .into_iter()
+                        .map(|(_, mesh)| mesh)
+                        .chain(interiors)
+                        .chain(service_vehicles),
+                );
+                let mut holds = match &planned {
+                    Some(plan) => plan.holds.clone(),
+                    None if enclosed_crater => Vec::new(),
+                    None => modern_station::surface_holds(
+                        scene,
+                        station.model,
+                        station.seed,
+                        true,
+                        authored_skyline,
+                    ),
+                };
+                if let Some(lot) = landmark_lot.filter(|_| planned.is_none()) {
+                    holds.push(modern_station::landmark_hold(lot));
+                }
+                holds.extend(dome_clearings);
+                if let Some(radius) = pavement.as_ref().and_then(|pavement| pavement.crater) {
+                    let limit = radius * 1.93;
+                    holds.push([[-limit; 2], [limit; 2]]);
+                }
                 self.submit_facility(
                     root,
                     children,
                     Geometry::Surface {
                         pads,
+                        pavement,
                         seed: station.seed,
+                        generated_lots,
                         structures,
+                        shapes,
                         dome: scene.glass_dome.clone(),
                         plinths,
+                        holds,
                     },
                     light,
                 );
+                if let Some((_, mesh)) = landmark {
+                    // A city landmark can be visible with the port itself behind
+                    // the camera. Give it a city batch with its own shared depth.
+                    let batch = self.batches.len();
+                    self.record_eclipse(batch, mesh.origin.map(f64::from));
+                    self.batches.push(Vec::new());
+                    self.batch_models.resize(self.batches.len(), None);
+                    self.shared_depth.push(batch);
+                    self.city_geometry.push((batch, vec![mesh]));
+                    let length = light.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0e-9);
+                    self.lights
+                        .push((batch, light.map(|v| (v / length * 32_768.0) as i32)));
+                }
             } else {
-                self.draw_modern_station(scene, root, station.tics, light);
+                self.draw_modern_station(scene, root, light, &inputs);
+            }
+            if station.surface.is_none() {
+                self.facility_lamps(scene, station.model, rows, origin, light, &inputs);
             }
             return true;
         }
-        let mut inputs = AnimationInputs::original(station.tics, station.door, &scene.shades());
-        inputs.globals[2] = station.seed as u16;
-        inputs.globals[3] = (station.seed >> 16) as u16;
-        inputs.jitter = self.jitter.cursor;
         match scene.render_scene_with(station.model, rows, origin, light, &inputs) {
             Ok(frame) => {
                 self.jitter.cursor = frame.jitter;
@@ -5505,13 +7044,24 @@ impl Screen {
         &mut self,
         viewer: &ModelViewer,
         root: crate::modern3d::Replacement,
-        tics: u32,
         light: [f64; 3],
+        inputs: &AnimationInputs,
     ) {
         // The arm commands turn their mesh by four times F1534's time word.
-        let angle = ffe_core::model_animation::time_word(tics).wrapping_mul(4);
+        let angle = inputs.globals[0].wrapping_mul(4);
         let turn = viewer.matrix_yzt(0, i32::from(angle));
-        let [cos, sin] = [turn[0], turn[6]].map(|v| v as f32 / 2_147_483_648.0);
+        let turn = [turn[0], turn[6]].map(|v| v as f32 / 2_147_483_648.0);
+        self.draw_modern_station_turned(viewer, root, turn, light);
+    }
+
+    /// [`Self::draw_modern_station`] with the arms' turn given as its cosine and sine.
+    fn draw_modern_station_turned(
+        &mut self,
+        viewer: &ModelViewer,
+        root: crate::modern3d::Replacement,
+        [cos, sin]: [f32; 2],
+        light: [f64; 3],
+    ) {
         let model = viewer.find(root.model);
         let radius = model.and_then(|model| model.radius()).unwrap_or(380_000.0) as f32;
         let front = model
@@ -5525,6 +7075,31 @@ impl Screen {
             crate::modern_station::Geometry::Orbital { radius, front },
             light,
         );
+    }
+
+    /// The modern engine builds a station or port from its art parts: run the original
+    /// model too, only for its lamps, and add them to the batch just submitted.
+    fn facility_lamps(
+        &mut self,
+        viewer: &ModelViewer,
+        model: u32,
+        rows: [[f64; 3]; 3],
+        origin: [f64; 3],
+        light: [f64; 3],
+        inputs: &AnimationInputs,
+    ) {
+        let Ok(frame) = viewer.render_scene_with(model, rows, origin, light, inputs) else {
+            return;
+        };
+        if let Some(batch) = self.batches.last_mut() {
+            batch.extend(
+                frame
+                    .solids
+                    .into_iter()
+                    .flatten()
+                    .filter(|solid| solid.sprite.is_some()),
+            );
+        }
     }
 
     fn facility_pose(
@@ -5542,6 +7117,20 @@ impl Screen {
         }
     }
 
+    /// Pad centres in the port's own frame, metres, from their view positions.
+    fn port_local_pads(root: crate::modern3d::Replacement, pads: &[[f32; 3]]) -> Vec<[f64; 2]> {
+        pads.iter()
+            .map(|&pad| {
+                let offset: [f64; 3] = std::array::from_fn(|k| f64::from(pad[k] - root.origin[k]));
+                [0, 2].map(|axis| {
+                    let row = root.rows[axis].map(f64::from);
+                    let length = row.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0e-12);
+                    (0..3).map(|k| row[k] * offset[k]).sum::<f64>() / length / 1000.0
+                })
+            })
+            .collect()
+    }
+
     fn submit_facility(
         &mut self,
         root: crate::modern3d::Replacement,
@@ -5553,12 +7142,25 @@ impl Screen {
         self.batches.push(Vec::new());
         self.batch_models.resize(self.batches.len(), None);
         self.batch_models[batch] = Some(root);
+        let banner = match &geometry {
+            crate::modern_station::Geometry::Surface { seed, pads, .. } if !pads.is_empty() => {
+                self.port_names.get(&(root.model, *seed)).map(|name| {
+                    crate::enhancements::station_interiors::signs::welcome_board(
+                        name,
+                        &self.port_system_name,
+                    )
+                })
+            }
+            _ => None,
+        };
         self.facility_parts.insert(
             batch,
             crate::modern3d::FacilityParts {
                 owners: Vec::new(),
                 children,
                 geometry: Some(geometry),
+                cover: self.port_cover,
+                banner,
             },
         );
         let length = light.iter().map(|c| c * c).sum::<f64>().sqrt().max(1.0e-9);
@@ -5574,26 +7176,31 @@ impl Screen {
         root: crate::modern3d::Replacement,
         seed: u32,
         ground: &[ffe_core::settlement::Part],
+        models: impl Iterator<Item = ffe_render::MeshInstance>,
     ) {
-        let Some((climate, tier)) = self.port_town.filter(|_| !ground.is_empty()) else {
-            return;
-        };
-        let chunks = self
-            .port_floors
-            .entry((seed, root.model, climate as u8 * 4 + tier as u8))
-            .or_insert_with(|| {
-                std::sync::Arc::new(crate::modern_floor::build(
-                    ground.iter(),
-                    climate,
-                    tier,
-                    |_| Some(0.35),
+        let chunks = self.port_site.filter(|_| !ground.is_empty()).map(|site| {
+            self.port_floors
+                .entry((
+                    seed,
+                    root.model,
+                    self.port_cover * 16 + site.climate as u8 * 4 + site.tier as u8,
                 ))
-            })
-            .clone();
+                .or_insert_with(|| {
+                    let floors = crate::modern_floor::port_yards(
+                        ground.iter(),
+                        site.climate,
+                        site.tier,
+                        f64::from(crate::modern_station::GENERATED_APRON_HEIGHT_MM) * 0.001,
+                    );
+                    std::sync::Arc::new(crate::modern_floor::drifted(floors, self.port_cover))
+                })
+                .clone()
+        });
         // The port's rows are for its own units, millimetres.
         let rows = root.rows.map(|row| row.map(|v| v * 1000.0));
-        let meshes = chunks
+        let meshes: Vec<_> = chunks
             .iter()
+            .flat_map(|chunks| chunks.iter())
             .map(|chunk| ffe_render::MeshInstance {
                 mesh: chunk.mesh.clone(),
                 rows,
@@ -5612,9 +7219,65 @@ impl Screen {
                 windows: 0,
                 indices: None,
             })
+            .chain(models)
             .collect();
         // `submit_facility` takes the next batch.
-        self.city_geometry.push((self.batches.len(), meshes));
+        if !meshes.is_empty() {
+            self.city_geometry.push((self.batches.len(), meshes));
+        }
+    }
+
+    /// Where Modern's ship art is read from (the owner's `assets` over the
+    /// FFED3D install): its meshes decide how a ship sits over its pad and
+    /// over the ground.
+    pub fn set_ship_art(&mut self, source: Option<crate::art_source::ArtSource>) {
+        self.ship_art_source = source;
+        self.model_viewer_skin = None;
+        self.ship_art.borrow_mut().take();
+        self.ship_anchors.borrow_mut().clear();
+    }
+
+    /// How far a ship's art moves along its up row so its lowest point rests on the
+    /// collision sphere: Modern only, and not in a scripted showcase scene. The
+    /// FFED3D mesh is read the first time its model is drawn; a model without one
+    /// keeps the original drawing.
+    ///
+    /// At full undercarriage extension (`gear` 0xffff) the art is put exactly on
+    /// the sphere: on a pad it then sits on the pad. With the gear up, only art
+    /// that would reach below the sphere is lifted, so a ship can never draw
+    /// inside the ground the collision stops it at.
+    fn ship_art_anchor(&self, scene: &ModelViewer, model: u32, gear: u16) -> Option<f64> {
+        if !self.capture
+            || self.showcase
+            || !(crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&model)
+        {
+            return None;
+        }
+        let known = self.ship_anchors.borrow().get(&model).copied();
+        let anchor = match known {
+            Some(anchor) => anchor,
+            None => {
+                let anchor = self.ship_art_source.as_ref().and_then(|source| {
+                    let mut art = self.ship_art.borrow_mut();
+                    let art = art
+                        .get_or_insert_with(|| crate::ffed3d::Models::from_source(source.clone()));
+                    let tris = art.tris(model);
+                    let bounds = art.bounds(model)?;
+                    let sphere = scene.sphere_bottom(model)?;
+                    // FFED3D's own units are 10,000 of the original's (scaled) model units.
+                    let bottom = f64::from(
+                        (bounds[usize::from(tris.scale[1] < 0.0)][1] * tris.scale[1]
+                            + tris.offset[1])
+                            * 10_000.0,
+                    );
+                    Some(sphere - bottom)
+                });
+                self.ship_anchors.borrow_mut().insert(model, anchor);
+                anchor
+            }
+        }?;
+        let clamped = anchor.max(0.0);
+        Some(clamped + (anchor - clamped) * f64::from(gear) / f64::from(u16::MAX))
     }
 
     /// The player's ship (its own model, at the station's scale) seen by `camera`.
@@ -5623,23 +7286,50 @@ impl Screen {
             return false;
         };
         let rows = ship_axes(state).map(|axis| camera.direction(axis));
-        let origin = camera.point(state.position).map(|v| v * scale);
+        let mut origin = camera.point(state.position).map(|v| v * scale);
+        if let Some(anchor) = self.ship_art_anchor(scene, state.ship, state.gear) {
+            for (axis, up) in origin.iter_mut().zip(rows[1]) {
+                *axis += up * anchor;
+            }
+        }
         let light = self.scene_light(scene, camera);
         // The original inputs over flight time, global 1 the undercarriage, global 15 the
         // object's z thrust word the engine glows read: the throttle scaled to the
         // ship's own limits (F600). Without statistics (a cache before v12), full
         // thrust maps to 4095, where ship models stop lengthening the plume.
         let mut inputs = AnimationInputs::original(flight_tics(state), state.gear, &scene.shades());
-        inputs.globals[THRUST_GLOBAL] = match scene.ship_stats(state.ship) {
-            Some(stats) => stats.thrust_word(state.thrust),
-            None => (state.thrust.max(0.0) * 4095.0) as u16,
+        let visual_throttle = if self.capture {
+            state
+                .thrust
+                .max(f64::from(self.boost.clamp(0.0, 1.0).sqrt()) * 0.8)
+        } else {
+            state.thrust
         };
+        inputs.globals[THRUST_GLOBAL] = thrust_word(scene, state.ship, visual_throttle);
         // The plume's far end is a jittered vertex: it flickers as the stream runs.
         inputs.jitter = self.jitter.cursor;
-        match scene.render_scene_with(state.ship, rows, origin, light, &inputs) {
-            Ok(frame) => {
+        match self.ship_frame(scene, state.ship, rows, origin, light, &inputs) {
+            Ok(mut frame) => {
+                self.boost_flames(&mut frame);
+                let damaged = state
+                    .damage
+                    .damaged_thrusters()
+                    .iter()
+                    .filter(|damaged| **damaged)
+                    .count() as f32
+                    / 6.0;
+                self.damage_flames(&mut frame, damaged);
                 self.jitter.cursor = frame.jitter;
+                let first = self.batches.len();
                 self.draw_frame_model(scene, &frame, state.ship, rows, origin);
+                if self.batches.len() > first {
+                    self.batch_ship_skins
+                        .insert(first, crate::ffed3d::ShipSkin::PlayerSlot(0));
+                }
+                self.freighter_flames(state.ship, rows, origin, visual_throttle, self.boost);
+                if self.capture {
+                    self.shared_depth.extend(first..self.batches.len());
+                }
                 true
             }
             Err(_) => false,
@@ -5748,8 +7438,7 @@ impl Screen {
     fn draw_system_map(&mut self, page: &SystemMapScene, viewer: Option<&ModelViewer>) {
         self.clear_modern_readouts();
         let frame = &page.frame;
-        self.frame[..320 * VIEW_HEIGHT]
-            .copy_from_slice(&self.cabins[self.cabin_index][..320 * VIEW_HEIGHT]);
+        self.draw_instrument_backdrop();
         let height = crate::system_map::VIEW_HEIGHT;
         let inside = |x: i32, y: i32| (0..320).contains(&x) && (0..height).contains(&y);
         for orbit in &frame.orbits {
@@ -5762,10 +7451,18 @@ impl Screen {
                 {
                     continue;
                 }
-                self.clipped_line(a, b, crate::system_map::GREEN, height);
+                let colour = if self.modern_console {
+                    0x31566c
+                } else {
+                    self.palette[usize::from(crate::system_map::GREEN)]
+                };
+                self.clipped_map_line(a, b, colour, height);
             }
         }
         for dot in &frame.dots {
+            if self.modern_console && self.draw_system_sprite(dot, height) {
+                continue;
+            }
             // F1680's far object: the original's sprite for the model's class.
             if let (Some(sprite), Some(viewer)) = (dot.sprite, viewer) {
                 if let Some(classes) = viewer.object_model(sprite.model) {
@@ -5773,7 +7470,11 @@ impl Screen {
                         viewer.object_dot_frame(classes, sprite.screen, sprite.radius, sprite.depth)
                     {
                         if let Some(drawn) = drawn {
-                            self.draw_frame(viewer, &drawn);
+                            if self.modern_console {
+                                self.draw_shapes_in(viewer, &drawn.shapes, height as usize);
+                            } else {
+                                self.draw_frame(viewer, &drawn);
+                            }
                         }
                         continue;
                     }
@@ -5792,7 +7493,11 @@ impl Screen {
         }
         // F978's marker on the picked body: a yellow box about its dot.
         for dot in frame.dots.iter().filter(|dot| dot.marked) {
-            let r = dot.radius + 3;
+            let r = if self.modern_console {
+                dot.radius.max(3)
+            } else {
+                dot.radius
+            } + 3;
             let (x0, y0, x1, y1) = (dot.x - r, dot.y - r, dot.x + r, dot.y + r);
             for (a, b) in [
                 ((x0, y0), (x1, y0)),
@@ -5804,22 +7509,115 @@ impl Screen {
             }
         }
         for label in &frame.labels {
+            if self.modern_console && label.y < 15 {
+                continue;
+            }
             let colour = if label.marked {
                 crate::system_map::YELLOW
             } else {
                 crate::system_map::WHITE
             };
-            self.shadow_text(label.x, label.y, &label.text, colour);
+            if self.modern_console {
+                self.text_layer
+                    .projection
+                    .push(crate::glass_dash::ProjectionText {
+                        x: label.x.max(0) as usize,
+                        baseline: label.y + 3,
+                        content: label.text.clone(),
+                        colour: if label.marked { 0xffbd69 } else { 0xd4e8ef },
+                        size: crate::glass_dash::ProjectionTextSize::Body,
+                        rows: 13..height,
+                    });
+            } else {
+                self.shadow_text(label.x, label.y, &label.text, colour);
+            }
+        }
+        if self.modern_console {
+            self.rect_value(0, 0, 320, 13, 0x0c1c29);
+            self.instrument_text(6, 2, "SYSTEM MAP", STATUS_TITLE);
         }
         for (row, line) in frame.details.iter().rev().enumerate() {
-            self.shadow_text(10, 138 - 10 * row as i32, line, crate::system_map::YELLOW);
+            self.instrument_text(10, 138 - 10 * row as i32, line, crate::system_map::YELLOW);
         }
-        self.text(10, 148, &frame.time_point, 15);
+        if self.modern_console {
+            self.instrument_text(10, 148, &frame.time_point, 15);
+        } else {
+            self.text(10, 148, &frame.time_point, 15);
+        }
         self.text(195, 164, &page.date, 17);
+    }
+
+    /// Paint FFED3D's light/distant-object sprites and textured planet discs.
+    fn draw_system_sprite(&mut self, dot: &crate::system_map::Dot, view_height: i32) -> bool {
+        use crate::navigation::Kind;
+        let planet = matches!(dot.kind, Kind::Planet | Kind::Moon);
+        let image = match dot.kind {
+            Kind::Star => Some(602),
+            Kind::Station | Kind::Starport => Some(356),
+            Kind::Planet | Kind::Moon => dot
+                .sprite
+                .and_then(|sprite| self.system_map_art.skin(sprite.model))
+                .and_then(|skin| {
+                    (skin.texture != 0)
+                        .then_some(skin.texture)
+                        .or_else(|| skin.terrain.get("textureHillSide").copied())
+                })
+                .or(Some(719)),
+        };
+        let Some(map) = image.and_then(|image| self.system_map_art.texture(image)) else {
+            return false;
+        };
+        let r = dot.radius.clamp(3, 24);
+        let rgb = self.palette[usize::from(dot.colour)];
+        for y in (dot.y - r).max(0)..=(dot.y + r).min(view_height - 1) {
+            for x in (dot.x - r).max(0)..=(dot.x + r).min(319) {
+                let px = (x - dot.x) as f32 / r as f32;
+                let py = (y - dot.y) as f32 / r as f32;
+                let z2 = 1.0 - px * px - py * py;
+                let (u, v, light) = if planet {
+                    if z2 < 0.0 {
+                        continue;
+                    }
+                    let z = z2.sqrt();
+                    (
+                        0.5 + px.atan2(z) / std::f32::consts::TAU,
+                        0.5 + py.asin() / std::f32::consts::PI,
+                        (0.62 - 0.21 * px - 0.19 * py + 0.35 * z).clamp(0.3, 1.0),
+                    )
+                } else {
+                    ((px + 1.0) * 0.5, (py + 1.0) * 0.5, 1.0)
+                };
+                let tx = (u * (map.width - 1) as f32) as usize;
+                let ty = (v * (map.height - 1) as f32) as usize;
+                let index = (ty * map.width as usize + tx) * 4;
+                let sample = &map.rgba[index..index + 4];
+                let mut colour = 0;
+                for (channel, shift) in [16, 8, 0].into_iter().enumerate() {
+                    let tint = if planet {
+                        1.0
+                    } else {
+                        0.55 + 0.45 * ((rgb >> shift) & 0xff) as f32 / 255.0
+                    };
+                    colour |= ((f32::from(sample[channel]) * light * tint) as u32) << shift;
+                }
+                let at = y as usize * 320 + x as usize;
+                self.frame[at] = crate::display::layer_mix(
+                    self.frame[at],
+                    colour,
+                    u32::from(sample[3]) * 257,
+                    false,
+                );
+            }
+        }
+        true
     }
 
     /// A line cut to the first `height` rows of the view.
     fn clipped_line(&mut self, start: (i32, i32), end: (i32, i32), colour: u8, height: i32) {
+        self.clipped_map_line(start, end, self.palette[usize::from(colour)], height);
+    }
+
+    fn clipped_map_line(&mut self, start: (i32, i32), end: (i32, i32), colour: u32, height: i32) {
         // Liang-Barsky against the view's rectangle.
         let (x0, y0) = (f64::from(start.0), f64::from(start.1));
         let (dx, dy) = (f64::from(end.0 - start.0), f64::from(end.1 - start.1));
@@ -5847,7 +7645,7 @@ impl Screen {
             return;
         }
         let at = |t: f64| ((x0 + t * dx).round() as i32, (y0 + t * dy).round() as i32);
-        self.line(at(t0), at(t1), colour);
+        self.line_value(at(t0), at(t1), colour);
     }
 
     /// F842's page over the cabin: F851's body sprites (each `BlitIndex`ed at the
@@ -5862,6 +7660,14 @@ impl Screen {
         }
         for placed in &page.sprites {
             if let Some(Some(image)) = self.diagram.get(usize::from(placed.bitmap)) {
+                if self.modern_console && (11..=42).contains(&placed.bitmap) {
+                    if let Some(art) = self.diagram_art.texture(u32::from(placed.bitmap)) {
+                        self.text_layer
+                            .diagram
+                            .push((image.bounds(placed.x, placed.y), art));
+                        continue;
+                    }
+                }
                 image.blit_rgb(&mut self.frame, &palette, placed.x, placed.y);
             }
         }
@@ -5879,7 +7685,13 @@ impl Screen {
         let mut run = String::new();
         let mut index = 0;
         let bytes = &text.bytes;
-        let width = |screen: &Self, value: &str| screen.font.width(value).unwrap_or(0) as i32;
+        let width = |screen: &Self, value: &str| {
+            if screen.modern_console {
+                crate::glass_dash::ProjectionTextSize::Body.logical_width(value) as i32
+            } else {
+                screen.font.width(value).unwrap_or(0) as i32
+            }
+        };
         let flush = |screen: &mut Self, run: &mut String, x: &mut i32, y: &mut i32| {
             for (n, word) in run.split_inclusive(' ').enumerate() {
                 let word_width = width(screen, word);
@@ -5890,7 +7702,7 @@ impl Screen {
                     *y += 10;
                 }
                 let _ = n;
-                screen.shadow_text(*x, *y, word, text.colour);
+                screen.instrument_text(*x, *y, word, text.colour);
                 *x += word_width;
             }
             run.clear();
@@ -5953,6 +7765,7 @@ impl Screen {
         // With `capture` the tombstone's faces go to the modern engine's full-screen view.
         self.begin_scene();
         self.frame[..320 * LOGICAL_HEIGHT].fill(0x00_00_00_00);
+        self.show_still_sky(0);
         // F917 draws on the full 320x200 logical screen, not the 320x158 flight
         // view: the tombstone's lower text would otherwise be clipped.
         let _full_screen = ffe_core::model_execute::ViewHeightGuard::full_screen();
@@ -6029,6 +7842,18 @@ impl Screen {
         Ok(())
     }
 
+    pub fn cycle_model_viewer_skin(&mut self, model: u32) {
+        let Some(source) = self.ship_art_source.as_ref() else {
+            return;
+        };
+        let current = self
+            .model_viewer_skin
+            .filter(|&(selected, _)| selected == model)
+            .map_or(0, |(_, slot)| slot);
+        let next = crate::ffed3d::next_preview_skin(source, model, current);
+        self.model_viewer_skin = Some((model, next));
+    }
+
     pub fn draw_model_viewer(&mut self, viewer: &ModelViewer) {
         self.modern_dashboard = None;
         // A whole screen of its own: no 3-D view for the modern engine.
@@ -6036,34 +7861,61 @@ impl Screen {
         // Dark blue backdrop so black (unlit) faces stay visible as silhouettes.
         self.frame[..320 * VIEW_HEIGHT].fill(0x00_00_10_28);
         let model = viewer.model();
-        let frame = viewer.render();
-        let status = match &frame {
-            Ok(frame) => {
-                self.draw_shapes(viewer, &frame.shapes);
-                if let Some(error) = &frame.children_error {
-                    self.text(3, 23, "PARTS NOT SHOWN YET:", 12);
+        self.model_viewer_skin = self
+            .model_viewer_skin
+            .filter(|&(selected, _)| selected == model.index);
+        let skin_number = self.model_viewer_skin.map_or(0, |(_, slot)| slot);
+        // The art's replacement mesh is what Modern draws for this model: show
+        // it here too, rather than the original hull underneath it.
+        let replaced = self.ship_art_source.clone().is_some_and(|source| {
+            let mut art = self.ship_art.borrow_mut();
+            let models = art.get_or_insert_with(|| crate::ffed3d::Models::from_source(source));
+            let (yaw, pitch, zoom) = viewer.view_angles();
+            Self::draw_replacement_model(
+                models,
+                model.index,
+                skin_number,
+                (
+                    f64::from(yaw).to_radians(),
+                    f64::from(pitch).to_radians(),
+                    2f64.powf(f64::from(zoom) / 4.0),
+                ),
+                (0, 0, 320, VIEW_HEIGHT),
+                &mut self.frame,
+            )
+        });
+        let status = if replaced {
+            "FFED3D REPLACEMENT MESH".to_owned()
+        } else {
+            let frame = viewer.render();
+            match &frame {
+                Ok(frame) => {
+                    self.draw_shapes(viewer, &frame.shapes);
+                    if let Some(error) = &frame.children_error {
+                        self.text(3, 23, "PARTS NOT SHOWN YET:", 12);
+                        let words: String = error.to_ascii_uppercase().chars().take(60).collect();
+                        self.text(3, 34, &words, 12);
+                    }
+                    let mut status = format!("{} SHAPES", frame.shapes.len());
+                    if frame.skipped > 0 {
+                        status = format!(
+                            "{} SHAPES, {} NOT DRAWN YET",
+                            frame.shapes.len(),
+                            frame.skipped
+                        );
+                    }
+                    if frame.texts > 0 {
+                        status.push_str(&format!(", {} TEXT", frame.texts));
+                    }
+                    status
+                }
+                Err(error) => {
+                    // Shown on screen, not logged: this runs every frame.
+                    self.text(3, 23, "CANNOT SHOW THIS MODEL YET:", 12);
                     let words: String = error.to_ascii_uppercase().chars().take(60).collect();
                     self.text(3, 34, &words, 12);
+                    "NOT DRAWN".to_owned()
                 }
-                let mut status = format!("{} SHAPES", frame.shapes.len());
-                if frame.skipped > 0 {
-                    status = format!(
-                        "{} SHAPES, {} NOT DRAWN YET",
-                        frame.shapes.len(),
-                        frame.skipped
-                    );
-                }
-                if frame.texts > 0 {
-                    status.push_str(&format!(", {} TEXT", frame.texts));
-                }
-                status
-            }
-            Err(error) => {
-                // Shown on screen, not logged: this runs every frame.
-                self.text(3, 23, "CANNOT SHOW THIS MODEL YET:", 12);
-                let words: String = error.to_ascii_uppercase().chars().take(60).collect();
-                self.text(3, 34, &words, 12);
-                "NOT DRAWN".to_owned()
             }
         };
         self.text(
@@ -6078,6 +7930,21 @@ impl Screen {
             18,
         );
         self.text(3, 12, &status, 15);
+        // The replacement mesh and skin this model would load, and from which
+        // layer of the art (owner's assets first, then the FFED3D install).
+        if let Some(source) = &self.ship_art_source {
+            let (mesh, skin) =
+                crate::ffed3d::model_files_with_skin(source, model.index, skin_number);
+            let mut line = format!(
+                "MESH {}  SKIN {}",
+                mesh.as_deref().unwrap_or("original"),
+                skin.as_deref().unwrap_or("none")
+            );
+            while self.text_width(&line) > 310 {
+                line.pop();
+            }
+            self.text(3, 45, &line, 15);
+        }
         // The animation inputs: the test constant, or the original inputs over
         // the viewer's clock (global 0 = tics >> 10, global 1 = gear/door word).
         let (tics, door, rate) = viewer.clock();
@@ -6093,7 +7960,13 @@ impl Screen {
             ),
         };
         self.text(3, 126, &inputs, 15);
-        self.text(3, 137, "PGUP/PGDN MODEL  ARROWS TURN  +/- ZOOM", 15);
+        let is_ship = (crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&model.index);
+        let controls = if replaced && is_ship {
+            "PGUP/PGDN MODEL  ARROWS TURN  +/- ZOOM  V SKIN"
+        } else {
+            "PGUP/PGDN MODEL  ARROWS TURN  +/- ZOOM"
+        };
+        self.text(3, 137, controls, 15);
         self.text(3, 148, "0/5/9 TEST C CLOCK G GEAR T RATE E ENGINES", 18);
         self.present();
     }
@@ -6202,6 +8075,443 @@ impl Screen {
         self.present();
         Ok(())
     }
+
+    /// The `shipview` debug box: a framed panel at the middle of the screen with
+    /// the selected hull drawn as the game draws it, turned by `view.yaw` about
+    /// its up axis and `view.pitch` about its right.
+    pub fn draw_shipview(
+        &mut self,
+        view: &mut crate::debug_console::ShipView,
+        scene: Option<&ModelViewer>,
+        modern: bool,
+        gpu_preview: bool,
+    ) {
+        // The box is a screen of its own: no 3-D view or glass dashboard over it.
+        self.world = None;
+        self.modern_dashboard = None;
+        self.text_layer = Default::default();
+        if modern {
+            self.frame.fill(0x111820);
+        }
+        let (left, top, width, height) = if modern {
+            (20, 8, 280, 180)
+        } else {
+            (20, 8, 280, 146)
+        };
+        self.rect(left, top, width, height, 1);
+        for (x, y, w, h) in [
+            (left, top, width, 1),
+            (left, top + height - 1, width, 1),
+            (left, top, 1, height),
+            (left + width - 1, top, 1, height),
+        ] {
+            self.rect(x, y, w, h, 15);
+        }
+        let mut title = view.title();
+        while self.text_width(&title) > width - 12 {
+            title.pop();
+        }
+        self.text(left + 6, top + 4, &title, 18);
+        // The model and skin the art loads for this hull, and from which layer.
+        let mut art_line = view.art_line();
+        while self.text_width(&art_line) > width - 12 {
+            art_line.pop();
+        }
+        self.text(left + 6, top + 15, &art_line, 15);
+        if let Some(scene) = scene {
+            view.ensure_models(scene);
+        }
+        let (yaw, pitch, zoom) = (view.yaw, view.pitch, view.zoom());
+        let skin_slot = view.skin_slot();
+        let area = (left, top, width, height);
+        match (scene, view.model()) {
+            (Some(scene), Some(model)) => {
+                // A hull's child parts (a lifter's platform, a ship's gear) can
+                // reach past its own bounds: keep the drawing in the box.
+                let under = self.frame.clone();
+                let replaced = !gpu_preview
+                    && view.models().is_some_and(|models| {
+                        Self::draw_replacement_model(
+                            models,
+                            model,
+                            skin_slot,
+                            (yaw, pitch, zoom),
+                            area,
+                            &mut self.frame,
+                        )
+                    });
+                if !replaced {
+                    let art_bounds = if gpu_preview {
+                        view.models().and_then(|models| {
+                            let tris = models.tris(model);
+                            if tris.skip {
+                                return None;
+                            }
+                            models.bounds(model).map(|bounds| {
+                                bounds.map(|corner| {
+                                    std::array::from_fn(|axis| {
+                                        (corner[axis] * tris.scale[axis] + tris.offset[axis])
+                                            * 10_000.
+                                    })
+                                })
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    let capture = std::mem::replace(&mut self.capture, gpu_preview);
+                    self.draw_ship_model(
+                        scene,
+                        model,
+                        (yaw, pitch, zoom),
+                        area,
+                        art_bounds,
+                        skin_slot,
+                    );
+                    self.capture = capture;
+                }
+                for y in 0..200 {
+                    for x in 0..320 {
+                        if x < left || x >= left + width || y < top || y >= top + height {
+                            self.frame[y * 320 + x] = under[y * 320 + x];
+                        }
+                    }
+                }
+            }
+            _ => self.text(left + 6, top + 40, "NO MODEL TO SHOW", 12),
+        }
+        self.text(
+            left + 6,
+            top + height - 11,
+            "PGUP/PGDN  V SKIN  M MODE  WHEEL ZOOM  DRAG TURN  R RELOAD  ESC",
+            12,
+        );
+        self.present();
+    }
+
+    /// One hull at the middle of the box, drawn with its textures: the model's
+    /// own frame, its bounds fitted to the panel by the original's
+    /// `160 + 256x/z` projection.
+    fn draw_ship_model(
+        &mut self,
+        scene: &ModelViewer,
+        model: u32,
+        (yaw, pitch, zoom): (f64, f64, f64),
+        box_area: (usize, usize, usize, usize),
+        art_bounds: Option<[[f32; 3]; 2]>,
+        skin_slot: u32,
+    ) {
+        let Some([low, high]) = art_bounds.or_else(|| {
+            scene
+                .find(model)?
+                .bounds()
+                .map(|bounds| bounds.map(|p| p.map(|v| v as f32)))
+        }) else {
+            return;
+        };
+        let rows = Self::turn_rows(yaw, pitch);
+        // The model's eight bounds corners, turned into the view.
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|corner| {
+                let point: [f64; 3] = std::array::from_fn(|k| {
+                    f64::from(if corner >> k & 1 == 0 {
+                        low[k]
+                    } else {
+                        high[k]
+                    })
+                });
+                Self::turn(rows, point)
+            })
+            .collect();
+        let (middle, allowed) = Self::box_target(box_area, zoom);
+        let origin = Self::fitted_origin(&corners, middle, allowed);
+        let inputs = AnimationInputs::original(0, 0, &scene.shades());
+        let frame = scene.render_scene_with(model, rows, origin, scene.light_direction(), &inputs);
+        let skin = (crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP)
+            .contains(&model)
+            .then_some(crate::ffed3d::ShipSkin::PreviewSlot(skin_slot));
+        if let Ok(frame) = frame {
+            self.draw_preview(scene, &frame, model, rows, origin, true, skin);
+        } else if self.capture && art_bounds.is_some() {
+            self.draw_preview(scene, &Frame::default(), model, rows, origin, true, skin);
+        }
+    }
+
+    /// The FFED3D replacement mesh of `model` with its skin, when the art has
+    /// one, drawn into `frame`: the models are read through the ship view's
+    /// cache (which `R` refreshes) or the screen's own. Returns whether it drew.
+    fn draw_replacement_model(
+        models: &mut crate::ffed3d::Models,
+        model: u32,
+        skin_number: u32,
+        (yaw, pitch, zoom): (f64, f64, f64),
+        box_area: (usize, usize, usize, usize),
+        frame: &mut [u32],
+    ) -> bool {
+        let tris = models.tris(model);
+        if tris.skip {
+            return false;
+        }
+        let skin = models.skin(model, skin_number);
+        let Some(mesh) = models.mesh(model).filter(|mesh| !mesh.triangles.is_empty()) else {
+            return false;
+        };
+        // FFED3D's own placement of the mesh: `tris.ini`'s scale and offset.
+        let place = |p: [f32; 3]| -> [f64; 3] {
+            std::array::from_fn(|k| f64::from(p[k] * tris.scale[k] + tris.offset[k]))
+        };
+        let rows = Self::turn_rows(yaw, pitch);
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for point in mesh
+            .triangles
+            .iter()
+            .flat_map(|triangle| triangle.positions)
+            .map(place)
+        {
+            for k in 0..3 {
+                low[k] = low[k].min(point[k]);
+                high[k] = high[k].max(point[k]);
+            }
+        }
+        if !low[0].is_finite() {
+            return false;
+        }
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|corner| {
+                let point: [f64; 3] = std::array::from_fn(|k| {
+                    if corner >> k & 1 == 0 {
+                        low[k]
+                    } else {
+                        high[k]
+                    }
+                });
+                Self::turn(rows, point)
+            })
+            .collect();
+        let (middle, allowed) = Self::box_target(box_area, zoom);
+        let origin = Self::fitted_origin(&corners, middle, allowed);
+        let mut depth = vec![f64::NEG_INFINITY; box_area.2 * box_area.3];
+        // The light comes from the eye's upper left.
+        let light = [-0.35f64, 0.45, -0.82];
+        let light_length = (light[0] * light[0] + light[1] * light[1] + light[2] * light[2]).sqrt();
+        for triangle in &mesh.triangles {
+            let view_points: [[f64; 3]; 3] = triangle.positions.map(place).map(|point| {
+                let turned = Self::turn(rows, point);
+                [
+                    turned[0] + origin[0],
+                    turned[1] + origin[1],
+                    turned[2] + origin[2],
+                ]
+            });
+            // Behind or at the eye: left out whole (a ship at the box fit is
+            // never there; only a deep zoom can bring a part close).
+            if view_points.iter().any(|point| point[2] <= 1.0) {
+                continue;
+            }
+            let screen: [[f64; 2]; 3] =
+                view_points.map(|p| [160.0 + 256.0 * p[0] / p[2], 79.0 - 256.0 * p[1] / p[2]]);
+            let colour = triangle
+                .material
+                .and_then(|index| mesh.materials.get(index))
+                .map_or([0.8, 0.8, 0.8, 1.0], |material| material.colour);
+            // The face's light from its turned normal, both sides lit.
+            let [a, b, c] = view_points;
+            let e1: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            let e2: [f64; 3] = std::array::from_fn(|k| c[k] - a[k]);
+            let normal = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let length =
+                (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+            let lit = if length > 0.0 {
+                let facing = (normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2])
+                    .abs()
+                    / (length * light_length);
+                0.42 + 0.58 * facing
+            } else {
+                1.0
+            };
+            Self::draw_mesh_triangle(
+                frame,
+                screen,
+                view_points.map(|point| point[2]),
+                triangle.uvs.unwrap_or([[0.0, 0.0]; 3]),
+                colour,
+                lit,
+                skin.as_ref(),
+                &mut depth,
+                box_area,
+            );
+        }
+        true
+    }
+
+    /// One triangle of a replacement mesh, textured by `map` and tinted by its
+    /// material, the nearest face winning each pixel.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mesh_triangle(
+        frame: &mut [u32],
+        points: [[f64; 2]; 3],
+        depths: [f64; 3],
+        uvs: [[f32; 2]; 3],
+        colour: [f32; 4],
+        lit: f64,
+        map: Option<&ffe_render::ColourMap>,
+        depth: &mut [f64],
+        box_area: (usize, usize, usize, usize),
+    ) {
+        if colour[3] < 0.05 {
+            return;
+        }
+        let (left, top, width, height) = box_area;
+        let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+            (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+        };
+        let area = cross(points[0], points[1], points[2]);
+        if area.abs() < 1e-9 {
+            return;
+        }
+        let bounds = |axis: usize| {
+            let (low, high) = points
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
+                    (low.min(point[axis]), high.max(point[axis]))
+                });
+            (low, high)
+        };
+        let (low_x, high_x) = bounds(0);
+        let (low_y, high_y) = bounds(1);
+        let min_x = low_x.floor().max(left as f64) as usize;
+        let max_x = high_x.ceil().min((left + width - 1) as f64) as usize;
+        let min_y = low_y.floor().max(top as f64) as usize;
+        let max_y = high_y.ceil().min((top + height - 1) as f64) as usize;
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        let inverse = depths.map(|z| 1.0 / z.max(1e-9));
+        let uv: [[f64; 2]; 3] = uvs.map(|uv| [f64::from(uv[0]), f64::from(uv[1])]);
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let p = [x as f64 + 0.5, y as f64 + 0.5];
+                let w0 = cross(points[1], points[2], p) / area;
+                let w1 = cross(points[2], points[0], p) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 {
+                    continue;
+                }
+                let cell = (y - top) * width + (x - left);
+                let near = w0 * inverse[0] + w1 * inverse[1] + w2 * inverse[2];
+                if near <= depth[cell] {
+                    continue;
+                }
+                let across = |k: usize| {
+                    (w0 * uv[0][k] * inverse[0]
+                        + w1 * uv[1][k] * inverse[1]
+                        + w2 * uv[2][k] * inverse[2])
+                        / near
+                };
+                let texel = match map {
+                    Some(map) => {
+                        let tx = ((across(0) * f64::from(map.width)) as i64)
+                            .rem_euclid(i64::from(map.width))
+                            as usize;
+                        let ty = ((across(1) * f64::from(map.height)) as i64)
+                            .rem_euclid(i64::from(map.height))
+                            as usize;
+                        let at = (ty * map.width as usize + tx) * 4;
+                        let Some(texel) = map.rgba.get(at..at + 4) else {
+                            continue;
+                        };
+                        if f64::from(texel[3]) / 255.0 * f64::from(colour[3]) < 0.4 {
+                            continue;
+                        }
+                        [texel[0], texel[1], texel[2]]
+                    }
+                    None => [255, 255, 255],
+                };
+                depth[cell] = near;
+                let channel = |c: u8, tint: f32| {
+                    ((f64::from(c) / 255.0 * f64::from(tint) * lit).clamp(0.0, 1.0) * 255.0) as u32
+                };
+                frame[y * 320 + x] = channel(texel[0], colour[0]) << 16
+                    | channel(texel[1], colour[1]) << 8
+                    | channel(texel[2], colour[2]);
+            }
+        }
+    }
+
+    /// The rows of the turn from a model's axes to the view's: yaw about its up
+    /// axis, then pitch about its right.
+    fn turn_rows(yaw: f64, pitch: f64) -> [[f64; 3]; 3] {
+        let (sin_yaw, cos_yaw) = yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = pitch.sin_cos();
+        [
+            [cos_yaw, 0.0, sin_yaw],
+            [sin_pitch * sin_yaw, cos_pitch, -sin_pitch * cos_yaw],
+            [-cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw],
+        ]
+    }
+
+    fn turn(rows: [[f64; 3]; 3], p: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|k| (0..3).map(|i| rows[k][i] * p[i]).sum())
+    }
+
+    /// Where the model goes and how big: the box's middle, and its half size
+    /// under the title and over the footer, scaled by `zoom`.
+    fn box_target(box_area: (usize, usize, usize, usize), zoom: f64) -> ((f64, f64), (f64, f64)) {
+        let (left, top, width, height) = box_area;
+        let area_top = (top + 26) as f64;
+        let area_bottom = (top + height - 16) as f64;
+        (
+            (
+                left as f64 + width as f64 / 2.0,
+                (area_top + area_bottom) / 2.0,
+            ),
+            (
+                (width as f64 / 2.0 - 8.0) * zoom,
+                ((area_bottom - area_top) / 2.0 - 3.0) * zoom,
+            ),
+        )
+    }
+
+    /// The view-space origin that puts a turned model's corners in the box:
+    /// their middle at `middle`, filling it up to `allowed`, and never behind
+    /// the eye.
+    fn fitted_origin(corners: &[[f64; 3]], middle: (f64, f64), allowed: (f64, f64)) -> [f64; 3] {
+        let reach = corners
+            .iter()
+            .map(|q| (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt())
+            .fold(1.0, f64::max);
+        let mut origin = [0.0, 0.0, reach * 2.0];
+        for _ in 0..4 {
+            let mut bounds = [
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for q in corners {
+                let z = q[2] + origin[2];
+                let x = 160.0 + 256.0 * (q[0] + origin[0]) / z;
+                let y = 79.0 - 256.0 * (q[1] + origin[1]) / z;
+                bounds[0] = bounds[0].min(x);
+                bounds[1] = bounds[1].max(x);
+                bounds[2] = bounds[2].min(y);
+                bounds[3] = bounds[3].max(y);
+            }
+            let centre = ((bounds[0] + bounds[1]) / 2.0, (bounds[2] + bounds[3]) / 2.0);
+            origin[0] += (middle.0 - centre.0) * origin[2] / 256.0;
+            origin[1] -= (middle.1 - centre.1) * origin[2] / 256.0;
+            let fit = (((bounds[1] - bounds[0]) / 2.0) / allowed.0)
+                .max(((bounds[3] - bounds[2]) / 2.0) / allowed.1)
+                .max(0.05);
+            origin[2] = (origin[2] * fit).max(reach * 1.05);
+        }
+        origin
+    }
 }
 
 /// The labels the original's F989/F1108 would draw: each object's name at its
@@ -6273,6 +8583,37 @@ fn first_person_view(view: ViewMode) -> bool {
         view,
         ViewMode::Front | ViewMode::Rear | ViewMode::TopTurret | ViewMode::BottomTurret
     )
+}
+
+/// A model's frame with the rows and origin it was drawn with.
+type Posed = (Frame, [[f64; 3]; 3], [f64; 3]);
+
+/// The model F961 draws at this moment of the intro, with the rows and origin it stands at.
+fn intro_object(
+    viewer: &ModelViewer,
+    intro: &crate::front_end::IntroFrame,
+) -> Result<Posed, String> {
+    // F959's DATA_007235/DATA_007236: object origin (0, 0, 0x14820)
+    // and the 0x7f000000 row scale (127/128), with the F961 animation
+    // word as global 0, not a raw tic count.
+    let rows = [
+        [127.0 / 128.0, 0.0, 0.0],
+        [0.0, 127.0 / 128.0, 0.0],
+        [0.0, 0.0, 127.0 / 128.0],
+    ];
+    let inputs = AnimationInputs::original(u32::from(intro.animation) << 10, 0, &viewer.shades());
+    let origin = [0.0, 0.0, 0x14820 as f64];
+    let frame =
+        viewer.render_scene_with(intro.model, rows, origin, viewer.light_direction(), &inputs)?;
+    Ok((frame, rows, origin))
+}
+
+/// The word a ship model's engine plume reads for a throttle of -1 to 1.
+fn thrust_word(scene: &ModelViewer, model: u32, throttle: f64) -> u16 {
+    match scene.ship_stats(model) {
+        Some(stats) => stats.thrust_word(throttle),
+        None => (throttle.max(0.0) * 4095.0) as u16,
+    }
 }
 
 /// Model units per flight unit: station 74's extent fills the old 40-unit
@@ -6379,6 +8720,76 @@ mod modern_screen_isolation_tests {
     }
 
     #[test]
+    fn accented_letters_draw_the_game_glyph_not_a_question_mark() {
+        let mut screen = blank_screen();
+        screen.text_screen(0, 0, "é", 1);
+        let layer = screen.take_text();
+        assert_eq!(layer.glyphs.len(), 1);
+        assert_eq!(layer.glyphs[0].code, 131);
+        assert_eq!(layer.glyphs[0].advance, 5);
+        // The Latin-1 form a save may hold is the same glyph.
+        let mut saved = blank_screen();
+        saved.text_screen(0, 0, "\u{83}", 1);
+        assert_eq!(saved.take_text().glyphs[0].code, 131);
+    }
+
+    #[test]
+    fn hyperspace_countdown_uses_the_glass_monitor_when_available() {
+        let mut screen = blank_screen();
+        let flight = Flight {
+            mode: Mode::Flight,
+            ..Flight::default()
+        };
+        let draw = |screen: &mut Screen, flight: &Flight| {
+            screen.draw(flight, ViewState::default(), None, false, "");
+            screen
+                .modern_dashboard()
+                .and_then(|dashboard| dashboard.glass.as_ref())
+                .and_then(|glass| glass.hyperspace.clone())
+                .map(|readout| (readout.label, readout.countdown))
+        };
+
+        screen.glass_data = Some(crate::glass_dash::Data::default());
+        screen.hyperspace_target = Some("HOPE".into());
+        screen.hyperspace_aligning = true;
+        screen.hyperspace_charge = Some(4.5);
+        assert_eq!(
+            draw(&mut screen, &flight),
+            Some(("ALIGNING TO HOPE".into(), Some("004.500".into())))
+        );
+        assert!(!screen.frame[..320 * VIEW_HEIGHT]
+            .contains(&crate::enhancements::hyperspace::streaks::INK_RED));
+
+        screen.hyperspace_aligning = false;
+        screen.hyperspace_charge = Some(2.0);
+        assert_eq!(
+            draw(&mut screen, &flight),
+            Some(("CHARGING".into(), Some("002.000".into())))
+        );
+
+        let accelerate = crate::enhancements::hyperspace::streaks::Profile::new(8.0).accelerate;
+        screen.hyperspace_streaks = Some((accelerate - 0.01, 8.0));
+        assert_eq!(
+            draw(&mut screen, &flight),
+            Some(("JUMP INITIATED".into(), None))
+        );
+
+        screen.hyperspace_streaks = Some((accelerate, 8.0));
+        assert_eq!(
+            draw(&mut screen, &flight),
+            Some(("ARRIVAL IN".into(), Some("005.800".into())))
+        );
+
+        assert_eq!(draw(&mut screen, &flight), None);
+
+        screen.glass_data = None;
+        screen.hyperspace_charge = Some(2.0);
+        assert_eq!(draw(&mut screen, &flight), None);
+        assert!(screen.frame[..320 * VIEW_HEIGHT]
+            .contains(&crate::enhancements::hyperspace::streaks::INK_RED));
+    }
+
+    #[test]
     fn modern_places_keep_the_scene_and_dashboard_visible() {
         let mut screen = blank_screen();
         screen.modern_console = true;
@@ -6415,6 +8826,41 @@ mod modern_screen_isolation_tests {
         screen.begin_scene();
         assert!(screen.world().is_none());
         assert!(screen.batches.is_empty());
+    }
+
+    #[test]
+    fn weather_settles_soaks_and_dries_slowly() {
+        let mut weather = WeatherState::default();
+        let mut now = 0.0_f64;
+        let mut step = |snowing: f32, raining: f32, ground: bool, weather: &mut WeatherState| {
+            now += 0.1;
+            weather.advance(now, snowing, raining, ground);
+        };
+        // Snow settles while it falls.
+        for _ in 0..40 {
+            step(1.0, 0.0, false, &mut weather);
+        }
+        assert!(weather.snow > 0.9, "{}", weather.snow);
+        // A country under snow keeps a layer even without a flurry.
+        for _ in 0..40 {
+            step(0.0, 0.0, true, &mut weather);
+        }
+        assert!(weather.snow > 0.75, "{}", weather.snow);
+        // Rain soaks the ground quickly...
+        for _ in 0..20 {
+            step(0.0, 1.0, true, &mut weather);
+        }
+        assert_eq!(weather.wet, 1.0);
+        // ...and it dries far more slowly than it soaked.
+        for _ in 0..20 {
+            step(0.0, 0.0, true, &mut weather);
+        }
+        assert!(weather.wet > 0.95, "{}", weather.wet);
+        // A few minutes of dry weather clear it.
+        for _ in 0..2_000 {
+            step(0.0, 0.0, true, &mut weather);
+        }
+        assert_eq!(weather.wet, 0.0);
     }
 }
 
@@ -6697,5 +9143,157 @@ mod pref_list_tests {
         assert_eq!(Screen::pref_list_row(10, 30, 5), None);
         assert_eq!(Screen::pref_list_row(310, 30, 5), None);
         assert_eq!(Screen::pref_list_row(50, 30, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod speed_dust_tests {
+    use super::*;
+
+    #[test]
+    fn the_shown_pace_never_falls_and_stays_calm() {
+        let mut last = f64::MIN;
+        for step in -20..400 {
+            let shown = dust_pace(f64::from(step) * 0.1);
+            assert!(shown >= last && shown <= 5.0, "{step}: {shown}");
+            last = shown;
+        }
+    }
+
+    #[test]
+    fn no_streak_looks_longer_than_the_limit() {
+        let looks =
+            |a: [f64; 3], b: [f64; 3]| (a[0] / a[2] - b[0] / b[2]).hypot(a[1] / a[2] - b[1] / b[2]);
+        let heads = [
+            [0.0, 0.0, 1.0],
+            [3.0, -2.0, 4.0],
+            [0.4, 0.3, 0.05],
+            [-20.0, 1.0, 2.0],
+        ];
+        let tails = [
+            [0.0, 0.0, 1.0],
+            [900.0, 0.0, 5.0],
+            [1.0, 1.0, -50.0],
+            [0.01, 0.0, 1.0],
+        ];
+        for head in heads {
+            for tail in tails {
+                let end = dust_tail(head, tail);
+                assert!(end[2] > 0.0, "{head:?} {tail:?} {end:?}");
+                assert!(
+                    looks(head, end) <= DUST_LONGEST * 1.05,
+                    "{head:?} {tail:?} {end:?}"
+                );
+            }
+        }
+        // A short streak is left as it is.
+        assert_eq!(
+            dust_tail([0.0, 0.0, 1.0], [0.01, 0.0, 1.0]),
+            [0.01, 0.0, 1.0]
+        );
+    }
+}
+
+#[cfg(test)]
+mod ship_anchor_tests {
+    use super::*;
+
+    fn cache() -> ffe_content::VerifiedCache {
+        ffe_content::read(&std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap())
+            .unwrap()
+    }
+
+    /// FFED3D's `tris.ini` places its mesh in the original's model units; the
+    /// .X mesh itself is 10,000 of those a unit.
+    fn art_bottom(art: &mut crate::ffed3d::Models, model: u32) -> Option<f64> {
+        let [low, high] = art.bounds(model)?;
+        let tris = art.tris(model);
+        Some(
+            f64::from(
+                (if tris.scale[1] < 0.0 { high[1] } else { low[1] }) * tris.scale[1]
+                    + tris.offset[1],
+            ) * 10_000.0,
+        )
+    }
+
+    #[test]
+    #[ignore = "Local-only: needs FFE_WORLD_CACHE and FFED3D_DIR"]
+    fn every_ship_with_ffed3d_art_rests_on_its_collision_sphere() {
+        let cache = cache();
+        let viewer = ModelViewer::new(&cache).unwrap();
+        let mut screen = Screen::new(&cache).unwrap();
+        screen.capture = true;
+        let dir: std::path::PathBuf = std::env::var_os("FFED3D_DIR").unwrap().into();
+        screen.set_ship_art(Some(crate::art_source::ArtSource::Folder(dir.clone())));
+        let mut art = crate::ffed3d::Models::new(&dir);
+        let mut checked = 0;
+        let mut without_art = Vec::new();
+        for model in crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP {
+            let Some(bottom) = art_bottom(&mut art, model) else {
+                without_art.push(model);
+                continue;
+            };
+            let sphere = viewer.sphere_bottom(model).unwrap();
+            let parked = screen
+                .ship_art_anchor(&viewer, model, u16::MAX)
+                .unwrap_or_else(|| panic!("model {model:#x}: no anchor"));
+            assert!(
+                (bottom + parked - sphere).abs() < 1.0,
+                "model {model:#x}: art bottom {bottom} + anchor {parked} is not the sphere bottom {sphere}"
+            );
+            // In flight (gear up) the art may float above the sphere, never below it.
+            let flying = screen.ship_art_anchor(&viewer, model, 0).unwrap();
+            assert!(
+                bottom + flying >= sphere - 1.0,
+                "model {model:#x}: art bottom {bottom} + lift {flying} is inside the sphere bottom {sphere}"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 30, "only {checked} ships with art");
+        for model in without_art {
+            assert_eq!(
+                screen.ship_art_anchor(&viewer, model, u16::MAX),
+                None,
+                "model {model:#x} has no FFED3D art and must not move"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "Local-only: needs FFE_WORLD_CACHE and FFED3D_DIR"]
+    fn the_starting_saker_sits_on_hope_pad() {
+        let cache = cache();
+        let viewer = ModelViewer::new(&cache).unwrap();
+        let mut screen = Screen::new(&cache).unwrap();
+        screen.capture = true;
+        let dir: std::path::PathBuf = std::env::var_os("FFED3D_DIR").unwrap().into();
+        screen.set_ship_art(Some(crate::art_source::ArtSource::Folder(dir.clone())));
+        let mut art = crate::ffed3d::Models::new(&dir);
+        let nav = crate::navigation::Navigator::new_game(&cache, 0).unwrap();
+        let start = nav.new_game.unwrap();
+        let (flight, _) = crate::boot::new_commander(&cache, &nav).unwrap();
+        assert_eq!(
+            flight.gear,
+            u16::MAX,
+            "the new game rests on its undercarriage"
+        );
+        let index = nav.docked.unwrap();
+        let pad = nav.precise_pad_point(index, start.bay).unwrap();
+        let up = nav.bodies[index].orientation[1];
+        let along = |p: [i64; 3]| (0..3).map(|k| (p[k] - pad[k]) as f64 * up[k]).sum::<f64>();
+        let radius = along(start.seat);
+        let bottom = art_bottom(&mut art, start.ship).expect("the Saker's art");
+        let anchor = screen
+            .ship_art_anchor(&viewer, start.ship, u16::MAX)
+            .unwrap();
+        let gap = radius + anchor + bottom;
+        eprintln!(
+            "Saker {:#x}: pad radius {radius}, art bottom {bottom}, anchor {anchor}, gap {gap} mm",
+            start.ship
+        );
+        assert!(
+            gap.abs() < 5.0,
+            "the Saker's art is {gap} mm off Hope's pad"
+        );
     }
 }

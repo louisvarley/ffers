@@ -14,7 +14,11 @@
   -Deep also removes the whole target\ folder (a full `cargo clean`: the next build compiles
   everything again) and .cache\ (the local content cache; rebuild it with `ffe-tools build-data`).
 
-  Never touched: game\, saves\, recordings\, FMVs\, extracted\, music.bin, the sources and git.
+  Also by default: old experiment builds (target\debug, target\hyperspace-depth, target\city,
+  target\reports, target\city-import) and the scratch output in .cache\ (everything except
+  .cache\ui11, the content cache the tests read). target\release is kept.
+
+  Never touched: game\, saves\, recordings\, FMVs\, extracted\, music.bin, .cache\ui11, the sources and git.
 
   -Preview only lists what would go and how much space it would free.
 #>
@@ -32,10 +36,28 @@ Set-Location $root
 function Get-FolderBytes([string]$path) {
     $empty = Join-Path $env:TEMP 'ffe-tidy-empty'
     New-Item -ItemType Directory -Force $empty | Out-Null
-    $summary = robocopy $path $empty /L /E /NFL /NDL /NJH /NP /BYTES /R:0 /W:0 2>$null |
+    # /XJ skips junctions: .cache\perf-audit-*\ holds junctions into the real assets\ folder.
+    $summary = robocopy $path $empty /L /E /XJ /NFL /NDL /NJH /NP /BYTES /R:0 /W:0 2>$null |
         Where-Object { $_ -match '^\s*Bytes\s*:' } | Select-Object -First 1
     if ($summary -and $summary -match ':\s*(\d+)') { return [int64]$Matches[1] }
     return $null
+}
+
+# Removes the junctions and symbolic links inside a folder, but never descends into them, so
+# the recursive delete that follows cannot reach the folders they point to (the game's assets).
+function Remove-LinksInside([string]$path) {
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($path)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                # rmdir without /S removes the link only.
+                cmd /c rmdir ('"' + $_.FullName + '"') 2>$null
+            }
+            else { $pending.Push($_.FullName) }
+        }
+    }
 }
 
 function Format-Size($bytes) {
@@ -72,6 +94,17 @@ else {
         }
     }
     if (Test-Path dist) { $folders.Add('dist') }
+    # Old experiment builds under target\: a debug build and profiling or benchmark output.
+    foreach ($name in 'debug', 'hyperspace-depth', 'city', 'reports', 'city-import') {
+        if (Test-Path "target\$name") { $folders.Add("target\$name") }
+    }
+    # .cache\ holds scratch output (screenshots, logs, old check copies and backups). Its
+    # content cache ui11\ is read by the tests, so it stays.
+    if (Test-Path .cache) {
+        Get-ChildItem .cache -Directory -Force | Where-Object { $_.Name -ne 'ui11' } | ForEach-Object {
+            $folders.Add(".cache\$($_.Name)")
+        }
+    }
 }
 # Python bytecode caches anywhere in the sources (never inside target or game folders).
 Get-ChildItem -Path crates, tools, ci, dashboard -Recurse -Directory -Force -Filter '__pycache__' `
@@ -83,6 +116,10 @@ Get-ChildItem -Force -Directory -Filter '.music-render-*' -ErrorAction SilentlyC
     ForEach-Object { $folders.Add($_.Name) }
 $files = @(Get-ChildItem -Force -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like '*.tmp' -or $_.Name -like '.music-bin-*.tmp' })
+# Loose scratch files in .cache\ (not the default run's concern under -Deep, which removes it all).
+if (-not $Deep -and (Test-Path .cache)) {
+    $files += @(Get-ChildItem .cache -File -Force -ErrorAction SilentlyContinue)
+}
 
 $freed = [int64]0
 $count = 0
@@ -95,6 +132,7 @@ foreach ($folder in ($folders | Select-Object -Unique)) {
     }
     else {
         Write-Host "removing      $label"
+        Remove-LinksInside (Join-Path $root $folder)
         # rd copes with long paths and read-only files where Remove-Item can stumble.
         cmd /c rd /s /q ('"\\?\' + (Join-Path $root $folder) + '"') 2>$null
         if (Test-Path $folder) {

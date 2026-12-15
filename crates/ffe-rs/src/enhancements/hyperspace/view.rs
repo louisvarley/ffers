@@ -22,7 +22,9 @@ impl Screen {
         // Up to speed, the seconds to the arrival count down in red.
         let profile = streaks::Profile::new(whole);
         if elapsed >= profile.accelerate {
-            self.draw_jump_countdown("ARRIVAL IN", whole - elapsed);
+            self.draw_jump_readout("ARRIVAL IN", Some(whole - elapsed));
+        } else {
+            self.draw_jump_readout("JUMP INITIATED", None);
         }
     }
 
@@ -62,17 +64,28 @@ impl Screen {
                 (true, None) => "ALIGNING".to_owned(),
                 (false, _) => "CHARGING".to_owned(),
             };
-            self.draw_jump_countdown(&label, left);
+            self.draw_jump_readout(&label, Some(left));
         }
     }
 
-    /// `enhancement-15`'s jump countdown: `label` over `seconds` as `XXX.XXX`, both in the
-    /// game's font in solid red, centred low in the view below the gunsight.
-    pub(super) fn draw_jump_countdown(&mut self, label: &str, seconds: f64) {
+    /// Show the jump status on the glass monitor, or a timed readout below the gunsight.
+    fn draw_jump_readout(&mut self, label: &str, seconds: Option<f64>) {
+        let countdown = seconds.map(streaks::countdown_text);
+        if let Some(glass) = self
+            .modern_dashboard
+            .as_mut()
+            .and_then(|dashboard| dashboard.glass.as_mut())
+        {
+            glass.hyperspace = Some(crate::glass_dash::HyperspaceReadout {
+                label: label.to_owned(),
+                countdown,
+            });
+            return;
+        }
+        let Some(text) = countdown else { return };
         /// The label's top row; the digits' is a line below.
         const TOP: i32 = 126;
         const LINE: i32 = 10;
-        let text = streaks::countdown_text(seconds);
         if self.capture {
             // As text, so the modern engine redraws it crisp over its shapes.
             for (line, y) in [(label, TOP), (text.as_str(), TOP + LINE)] {

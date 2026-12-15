@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Cursor;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,16 +21,29 @@ const MUSIC_BIN_HEADER_BYTES: usize = 20;
 const MUSIC_BIN_ENTRY_BYTES: usize = 20;
 
 /// PCM for all songs found in the original data/cache.
+/// Whether `path` is a pack of ours in an older format: its header has our magic but a
+/// version, rate or track count this build does not read. Any other file is left alone.
+fn is_outdated(path: &Path) -> bool {
+    let mut header = [0u8; MUSIC_BIN_HEADER_BYTES];
+    let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut header));
+    read.is_ok()
+        && header.starts_with(MUSIC_BIN_MAGIC)
+        && (read_u32(&header, 8) != Ok(MUSIC_BIN_VERSION)
+            || read_u32(&header, 12) != Ok(MUSIC_SAMPLE_RATE)
+            || read_u32(&header, 16) != Ok(SONG_COUNT as u32))
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct RenderedMusic {
     songs: BTreeMap<usize, Arc<Vec<i16>>>,
 }
 
 impl RenderedMusic {
-    /// Generate one packed `music.bin` if it does not already exist. Temporary
-    /// per-track WAV cache files are removed after the bundle is installed.
+    /// Generate one packed `music.bin` if there is none, or the one there was written in a
+    /// format this build no longer reads. Temporary per-track WAV cache files are removed
+    /// after the bundle is installed.
     pub fn ensure_music_bin(library: &MusicLibrary, path: &Path) -> Result<bool, String> {
-        if path.exists() {
+        if path.exists() && !is_outdated(path) {
             return Ok(false);
         }
         let parent = path
@@ -122,7 +135,7 @@ impl RenderedMusic {
     }
 
     fn write_music_bin_if_missing(&self, path: &Path) -> Result<bool, String> {
-        if path.exists() {
+        if path.exists() && !is_outdated(path) {
             return Ok(false);
         }
         let mut data_bytes = 0usize;
@@ -176,6 +189,9 @@ impl RenderedMusic {
             .and_then(|()| file.sync_all())
             .map_err(|error| format!("write temporary music.bin: {error}"))?;
         drop(file);
+        if is_outdated(path) {
+            let _ = fs::remove_file(path);
+        }
         if path.exists() {
             let _ = fs::remove_file(&temporary);
             return Ok(false);
@@ -617,6 +633,24 @@ mod tests {
             .write_music_bin_if_missing(&path)
             .expect("do not replace existing file"));
         assert_eq!(fs::read(path).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn only_a_pack_in_an_older_format_is_replaced() {
+        let songs = (0..SONG_COUNT)
+            .map(|index| (index, Arc::new(vec![1i16])))
+            .collect();
+        let rendered = RenderedMusic { songs };
+        let temp = tempfile::tempdir().expect("music bundle directory");
+        let path = temp.path().join("music.bin");
+        assert!(rendered.write_music_bin_if_missing(&path).unwrap());
+        assert!(!is_outdated(&path));
+        let mut old = fs::read(&path).unwrap();
+        old[8..12].copy_from_slice(&(MUSIC_BIN_VERSION + 1).to_le_bytes());
+        fs::write(&path, old).unwrap();
+        assert!(is_outdated(&path));
+        assert!(rendered.write_music_bin_if_missing(&path).unwrap());
+        assert!(RenderedMusic::load_music_bin(&path).is_ok());
     }
 
     #[test]

@@ -16,7 +16,7 @@ port task. See [CLAUDE.MD](../CLAUDE.MD).
 
 ## 1. Historical FFED3D behaviour vs DOS 1.02 (not the selected baseline)
 
-These are explicit changes in `ffe.asm`/the C++ modules. They are **not** bugs in the port; they are differences from the original DOS release. `docs/archive/PHASE0_INVENTORY.md` §9 has the full context.
+These are explicit changes in `ffe.asm`/the C++ modules. They are **not** bugs in the port; they are differences from the original DOS release.
 
 | Area | Reference change | Source marker | Notes |
 |---|---|---|---|
@@ -84,10 +84,10 @@ These are logged as-is. They are not fixed by default.
 a synthetic prototype. Most of it is out of date: the game now runs the source
 flight model, the imported models, the station, trade and journal screens, music
 (rendered by the launcher) and native JSON saves. What is genuinely still open is
-tracked in [BURNDOWN.md](BURNDOWN.md) and [STATUS.md](STATUS.md); the items that
-remain true today are no legacy commander import (`persist-1`), no direct BIN/CUE
-ingestion, and a station velocity that is not ported (below). Read the list as
-history, not as the current state.
+recorded below and in the subsystem notes; the items that remain true today are
+no legacy commander import (`persist-1`), no direct BIN/CUE ingestion, and a
+station velocity that is not ported (below). Read the list as history, not as
+the current state.
 
 - An experimental native window now runs launch/fly/dock/trade/save/reload.
   It is **not faithful First Encounters**: synthetic wireframe station, stars,
@@ -172,6 +172,15 @@ history, not as the current state.
 - Under a port's own large dome on the frozen start the ground is dark green
   art that does not suit snow.
 - On a murky-atmosphere world a town is very dim from the air.
+- Reported 2026-12-08, not reproduced: bulletin board entries cannot be pressed
+  after loading a save.
+- Modern undercarriage (EXP-103) was checked on the Falcon only; some ships may
+  still show an old flat shape or no visible wheels.
+- Dome glass (EXP-101) reflects computed sky and ground tones only: no ships,
+  buildings or terrain. Far-side struts are not drawn, and a dome is not drawn
+  from inside.
+- The raised-deck clearance applies to domed colonies in Modern only; an ordinary
+  town may still have buildings under a wide port deck.
 - At night the Hope pad ground near the ship is almost black.
 
 ## Modern spaceport ground and stand-ins (2026-12-04)
@@ -204,6 +213,17 @@ below its own sea line. Modern now raises the drawn land round a starport
   nearly black.
 - The original's title and credit lettering overlay is not shown.
 - Only the one DOS release the loader knows by hash is accepted.
+- Modern, 2026-12-07: the surface scenes stand on a generated ground (`modern_terrain/staged.rs`), not Earth's measured relief, so the land far from the port is gentle rolling country; the intro's hills are height in that ground, drawn by the game's terrain, and look smooth from a distance. The laser's beam is drawn only where the intro draws one: the scene where a shot strikes the ground shows its scorch, not the beam. Pirate Eagle exhausts are long, as the game draws an Eagle at full thrust. The carrier in the closing battle (First Encounters model 71) is blown out white from some angles.
+- Built-in Frontier intro (`screen/flyby.rs`), 2026-12-09: checked in test renders
+  only, not watched in the game window. In Modern the closing turn shows the ship
+  as a dark shape from its unlit side; the freighter's FFED3D model is a plain
+  block; Earth keeps a thin atmosphere rim. In the test renderer ground shots draw
+  at about 15 to 40 ms a frame, with single stalls of up to about 0.35 s when
+  something is first loaded.
+- Modern, fixed 2026-12-14 (EXP-130): a ship's FFED3D art is now anchored to its
+  collision sphere, so the Courier no longer sinks into its pad and the Saker no
+  longer floats off Hope's. The intro still poses its ships by hand.
+- Modern, 2026-12-07 (EXP-099): hyperspace clouds and explosions were checked in stills only. A cloud bends only the sky and its stars, not planets, ships or stations behind it. A blast over another world's air, seen from outside it, is drawn as in space. Ground and buildings hide a blast or cloud only near the world whose air or ground the view is in; it is tested by depth at the front of the fireball, so it does not cut softly through a hill. With glass in view, thin lines and lamps behind a blast are drawn over it.
 - Checked in rendered frames from a local test, not watched in the game window.
   The launcher's Intro row has not been looked at on screen.
 
@@ -304,8 +324,7 @@ rather than parked at the seat (PAR-10).
 ## Frames of reference: one gap left (2026-11-28, updated 2026-12-01)
 
 Since 2026-11-28 every ship, missile, chaff and effect object rides the frame
-F606 chooses for it (`+0x56`), and the bodies are placed on every frame
-(PORT_LOG, "Every object rides its F606 frame of reference"). Of the three
+F606 chooses for it (`+0x56`), and the bodies are placed on every frame. Of the three
 differences from the source that were open then:
 
 - **Velocity conversion on a frame change: fixed (2026-12-01).** A ship or
@@ -502,8 +521,26 @@ stdout trace and its hashes are unchanged).
 - **Ground on worlds without a starport** is estimated until measured.
 - **Some places fall short.** One Earth mining village got no mine yard; some outlying sites fall in the sea and lose parts; building pads are uniform squares.
 - **Not explained.** The Moon around Apollonius City looked dark at every date tried; older port-town blocks look pale from about 14 km.
-- **Machines.** Vehicles follow fixed circuits and do not avoid one another; van, freight, police and utility vehicles and farm and courier drones are simple shapes. Headlight pools are warm even under cool lamps.
+- **Machines.** Vehicles fly fixed sky lanes and do not avoid one another; van, freight, police and utility vehicles and farm and courier drones are simple shapes.
 - **Untested.** Whether a settlement's layout changes with the surface detail setting.
+
+## Modern cities after stage 1 (2026-12-07)
+
+- The local test `purchased_buildings_reach_the_modern_surface_frame`
+  (`planet_life_view`, `--ignored`) fails its 400,000-vertex budget. It failed
+  at the last commit too (707,487); with the town now built on the port's
+  formerly bare ground it is about 1.13 million, 923,000 of it bought houses
+  and props. The budget has not been raised; instancing is stage 2.
+- Stage 2 (2026-12-07): the first frame of a city still takes about 0.1 s, and
+  in the window its buildings fill in over the next few frames.
+- At 1920 x 1080 on an RTX 3090 the benchmark's median frame is about 30 ms with
+  or without the city, so 60 FPS is not reached in the test renderer; the time
+  is mostly the port's own parts (about 27,000 triangles rebuilt each frame), the
+  ground and the sky. The window has not been timed.
+- City meshes are lit flat at night, and the port's main hall is very dark
+  beside a bright pad (stage 3).
+- The bought car is boxy, and flying cars are small and sparse in wide views.
+- Seen in a test harness at the Hope port only. Not played.
 
 ## Modern graphics (open, 2026-12-04)
 
@@ -511,8 +548,7 @@ stdout trace and its hashes are unchanged).
   renderer's automatic exposure brightens it by up to 1.7 times).
 - Over that tunnel the red countdown is hard to read, and the speed and
   destination readouts stay on screen where Classic hides them.
-- Low passes over a procedural city run at about 41 FPS on an RTX 3090 (see
-  `WORK_HANDOFF.md`).
+- Low passes over a procedural city run at about 41 FPS on an RTX 3090.
 
 ## Accurate Earth (2026-12-06)
 
@@ -546,3 +582,61 @@ stdout trace and its hashes are unchanged).
 - In the test harness Modern's mid-range Earth (1 to 1.6 radii) shows blocky coasts
   because the streamed tiles are coarse at the harness's view width; the game uses
   the window's width, so it should be finer. Not checked in the game.
+
+## Launcher and Elite II loading (2026-12-08)
+
+- Fixed 2026-12-08 (audit AUD-16): `ffe_content::fe2_intro::material` overflowed
+  (`record.wrapping_sub(1) * 16`) when a colour record was 0, so a debug build
+  panicked while loading an Elite II folder. Record 0 now takes the default grey
+  explicitly, as a release build already did; a unit test covers it.
+- The launcher's art download, its cancel and resume, and the update install
+  have not been run against the network.
+
+## Modern landing zones and solar farms (2026-12-08)
+
+- Seen in a test renderer only, which draws no terrain under the world with air.
+  Not played.
+- A landing zone is 56 m long and takes its height from the ground at its middle,
+  so on a slight slope an end may float or sink.
+- The zones are scenery: no collision, and nothing lands on them.
+- Panels do not turn to follow the sun.
+- An executable built before this change refuses the new `props.bin` (more than
+  64 pictures), so the game and `asset.bin` have to be updated together.
+
+## Modern city blocks and lots (2026-12-08)
+
+- From the air residential gardens still read as open grass: nothing fences them,
+  and their trees and sheds are small.
+- Where side streets stop short of each other there is no block, and the ground
+  behind the street fronts stays empty.
+- The vertex budget test (`purchased_buildings_reach_the_modern_surface_frame`)
+  is further over: about 1.31 million against 400,000.
+- The frame-time cost of the extra buildings is not measured.
+- Seen at the Hope port in a test renderer only. Not played.
+
+## Port audit fixes (2026-12-08)
+
+- The hyperspace charge's sound keeps playing while the game is paused; the
+  countdown itself stands still.
+- Modern on DirectX 12 (used when Vulkan is missing) takes much longer to start,
+  because its shaders are compiled with the older compiler.
+- Recovery from a lost GPU device has a test for the report of the loss only; it
+  has not been tried on a real driver reset.
+
+## Modern station and model art (2026-12-08)
+
+- A station hull reflects a generated sky and the nearest planet only, not
+  ships, the star's disc or other parts of the station.
+- Station models 72, 73 and 80 have no FFED3D hull in the local art and show the
+  port's own plain ring.
+- FFED3D `MODELS/65/model.x` and `66/model.x` cannot be read ("MSZIP inflate
+  failed"). Found while checking the undercarriage; not changed.
+
+## First Encounters intro in Modern (2026-12-08)
+
+- Checked in a test renderer only, not watched in the game window.
+- The red planet is darker and smoother than the original's, and has no surface relief.
+- The blue planet is Sol's Earth, so its coasts and clouds differ from the original's world.
+- The 2 to 4 frames a second once noted for the earlier built-in Frontier intro
+  was of the flight that the shot-for-shot staging replaced.
+

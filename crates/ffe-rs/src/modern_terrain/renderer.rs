@@ -8,6 +8,7 @@ use super::{
     grading::{self, Grade},
     length,
     settling::Field,
+    staged::StagedGround,
     Face, Point, SelectedTile, TileId, TileMesh, TileStream, TileView,
 };
 use crate::navigation::{Body, Kind};
@@ -35,6 +36,27 @@ impl TerrainPose {
     }
 }
 
+/// The kind of ground this body has.
+pub(crate) fn world_of(body: &Body) -> crate::modern_zones::World {
+    let mut world = crate::modern_zones::World::of(
+        &body.name,
+        body.model,
+        body.system_type,
+        body.seed,
+        body.temperature.max(0) as u16,
+    );
+    if body.radius as f64 <= body.inner_radius as f64 * 1.002 {
+        world.climate = None;
+    }
+    if body.polluted {
+        // A habitable world of an industrial and mining system: its air and
+        // ground are the polluted ones, with no green climate left.
+        world.kind = crate::modern_world::Kind::Polluted;
+        world.climate = None;
+    }
+    world
+}
+
 pub(crate) struct TerrainStreamer {
     cache: Arc<ffe_content::VerifiedCache>,
     system: Option<(u32, i32)>,
@@ -45,6 +67,9 @@ pub(crate) struct TerrainStreamer {
     active: HashMap<usize, ActiveBody>,
     /// Every body's measured settlements.
     fields: HashMap<usize, Vec<Arc<Field>>>,
+    /// A generated ground standing in for one body's measured one.
+    staged: Option<StagedGround>,
+    pub(crate) view_pending: bool,
     #[cfg(test)]
     pub delay_tiles: bool,
 }
@@ -62,6 +87,10 @@ struct ActiveBody {
     grades: Vec<Grade>,
     /// How often those have changed.
     revision: u64,
+    /// Where each river point meets the ground, with the tile that said so: the
+    /// ground under a point does not move, so it is found again only when that tile
+    /// leaves the cover or is stitched differently.
+    draped: HashMap<[u64; 3], (Option<f64>, usize, u8)>,
 }
 
 impl TerrainStreamer {
@@ -74,6 +103,8 @@ impl TerrainStreamer {
             ports: Vec::new(),
             active: HashMap::new(),
             fields: HashMap::new(),
+            staged: None,
+            view_pending: false,
             #[cfg(test)]
             delay_tiles: false,
         }
@@ -98,6 +129,15 @@ impl TerrainStreamer {
             .collect();
         self.active.clear();
         self.fields.clear();
+    }
+
+    /// Stands a generated ground in for the measured one under one body, or ends it.
+    pub fn set_staged(&mut self, staged: Option<StagedGround>) {
+        if self.staged == staged {
+            return;
+        }
+        self.staged = staged;
+        self.active.clear();
     }
 
     fn index_of(&self, field: &Field) -> Option<usize> {
@@ -142,21 +182,55 @@ impl TerrainStreamer {
     /// The height, above a settlement's level plane, of something that stands
     /// `y` high at (`x`, `z`) once the ground under a port there is levelled.
     pub fn port_height(&self, field: &Field, x: f64, y: f64, z: f64) -> f64 {
-        let Some(active) = self
+        self.port_lifter(field)(x, y, z)
+    }
+
+    /// [`Self::port_height`] over one field, for many points and many threads.
+    pub fn port_lifter<'a>(
+        &'a self,
+        field: &'a Field,
+    ) -> impl Fn(f64, f64, f64) -> f64 + Sync + 'a {
+        let grades = self
             .index_of(field)
             .and_then(|index| self.active.get(&index))
-        else {
-            return y;
-        };
-        let point = field.point(x, y, z);
+            .map_or(&[][..], |active| &active.grades[..]);
         let up = field.anchor().up;
-        active
-            .grades
-            .iter()
-            .find_map(|grade| grade.lift(point))
-            .map_or(y, |(lift, _)| {
-                y + (0..3).map(|k| lift[k] * up[k]).sum::<f64>()
-            })
+        move |x, y, z| {
+            if grades.is_empty() {
+                return y;
+            }
+            let point = field.point(x, y, z);
+            grades
+                .iter()
+                .find_map(|grade| grade.lift(point))
+                .map_or(y, |(lift, _)| {
+                    y + (0..3).map(|k| lift[k] * up[k]).sum::<f64>()
+                })
+        }
+    }
+
+    /// [`Self::port_lifter`] that owns what it reads, to be sent to a worker thread.
+    pub fn port_lifter_owned(
+        &self,
+        field: std::sync::Arc<Field>,
+    ) -> impl Fn(f64, f64, f64) -> f64 + Send + Sync + 'static {
+        let grades: Vec<Grade> = self
+            .index_of(&field)
+            .and_then(|index| self.active.get(&index))
+            .map_or_else(Vec::new, |active| active.grades.clone());
+        let up = field.anchor().up;
+        move |x, y, z| {
+            if grades.is_empty() {
+                return y;
+            }
+            let point = field.point(x, y, z);
+            grades
+                .iter()
+                .find_map(|grade| grade.lift(point))
+                .map_or(y, |(lift, _)| {
+                    y + (0..3).map(|k| lift[k] * up[k]).sum::<f64>()
+                })
+        }
     }
 
     /// A spaceport drawn this frame: its origin and axes in view millimetres, and
@@ -167,6 +241,7 @@ impl TerrainStreamer {
         origin: Point,
         axes: [Point; 3],
         parts: impl Iterator<Item = Point>,
+        pads: &[[f32; 3]],
     ) -> Vec<Point> {
         let parts: Vec<Point> = parts.collect();
         for (&index, active) in &mut self.active {
@@ -195,7 +270,10 @@ impl TerrainStreamer {
                 parts
                     .iter()
                     .map(|&part| view.direction(difference(part, origin).map(|v| v / 1000.0))),
-            );
+            )
+            .with_pads(pads.iter().map(|pad| {
+                view.direction(difference(pad.map(f64::from), origin).map(|v| v / 1000.0))
+            }));
             if grading::merge(&mut active.grades, grade) {
                 active.meshes.clear();
                 active.revision += 1;
@@ -247,8 +325,14 @@ impl TerrainStreamer {
             return None;
         }
         let body = &self.bodies[index];
+        let staged = self
+            .staged
+            .filter(|staged| staged.model == body.model && staged.seed == body.seed);
         let active = self.active.entry(index).or_insert_with(|| ActiveBody {
-            stream: TileStream::new(self.cache.clone(), body.clone(), detail).ok(),
+            stream: match staged {
+                Some(_) => None,
+                None => TileStream::new(self.cache.clone(), body.clone(), detail).ok(),
+            },
             meshes: HashMap::new(),
             bootstrap: Bootstrap::default(),
             drawing: false,
@@ -257,17 +341,20 @@ impl TerrainStreamer {
             pose: None,
             grades: Vec::new(),
             revision: 0,
+            draped: HashMap::new(),
         });
         active.pose = Some(*pose);
         let stream = active.stream.as_mut();
         #[cfg(test)]
         let stream = stream.filter(|_| !self.delay_tiles);
+        let view_pending = &mut self.view_pending;
         let dense = stream.and_then(|stream| {
             let cover = stream.select(TileView {
                 eye: pose.eye,
                 focal_pixels,
                 error_pixels: 3.5,
             });
+            *view_pending |= stream.view_pending();
             if let Some(eye) = approach {
                 stream.prefetch(eye);
             }
@@ -284,10 +371,13 @@ impl TerrainStreamer {
         } else {
             active
                 .bootstrap
-                .select(&self.cache, body, detail, pose.eye)?
+                .select(&self.cache, body, detail, pose.eye, staged.as_ref())?
         };
         let target_relief = if ready && geology_relief::enabled(body.model, body.system_type) {
-            clearance.map_or(0.0, |(height, error)| geology_relief::weight(height, error))
+            let airless = matches!(body.model, 118..=122);
+            clearance.map_or(0.0, |(height, error)| {
+                geology_relief::weight(height, error, airless)
+            })
         } else {
             0.0
         };
@@ -312,7 +402,49 @@ impl TerrainStreamer {
         }
         active.drawing = ready;
         let mut rivers = Vec::new();
-        if matches!(body.system_type, 9..=11)
+        let accurate_earth = ffe_core::earth::applies(body.seed);
+        if staged.is_none() && accurate_earth {
+            let altitude = clearance.or_else(|| surface_clearance(cover, pose.eye));
+            if altitude.is_none_or(|(height, _)| height > 26_000.0) {
+                return Some((instances, rivers));
+            }
+            let mut draped = HashMap::new();
+            rivers.extend(
+                super::thames::visible(pose.eye, body.inner_radius as f64 / 1000.0).filter_map(
+                    |river| {
+                        let mut on_ground = |point: Point| {
+                            *draped.entry(point.map(f64::to_bits)).or_insert_with(|| {
+                                let radius = length(point);
+                                let (offset, _) =
+                                    graded_clearance(cover, point, (&active.grades, fields))?;
+                                Some(
+                                    pose.point(point.map(|v| v * (1.0 - offset / radius)))
+                                        .map(|v| v as f32),
+                                )
+                            })
+                        };
+                        let points = [on_ground(river.points[0])?, on_ground(river.points[1])?];
+                        let [a, b] = points;
+                        let [x, y, z] = std::array::from_fn(|k| f64::from(a[k] + b[k]) * 0.5);
+                        let margin = 500.0 * pose.units_per_metre;
+                        if z < -margin
+                            || x.abs() * 1.6 > z + margin
+                            || y.abs() * y_scale > z + margin
+                        {
+                            return None;
+                        }
+                        Some(ViewRiver {
+                            mapped: true,
+                            points,
+                            width: river.width,
+                            along: river.along,
+                            speed: river.speed,
+                        })
+                    },
+                ),
+            );
+        } else if matches!(body.system_type, 9..=11)
+            && staged.is_none()
             && body.model != 127
             && clearance
                 .or_else(|| surface_clearance(cover, pose.eye))
@@ -323,7 +455,14 @@ impl TerrainStreamer {
                     DrainageStream::new(self.cache.clone(), body.clone(), detail).ok();
             }
             if let Some(drainage) = &mut active.drainage {
-                let mut draped = HashMap::new();
+                let ground = &mut active.draped;
+                let tiles: HashMap<usize, u8> = cover
+                    .iter()
+                    .map(|tile| (Arc::as_ptr(&tile.mesh) as usize, tile.stitch_edges))
+                    .collect();
+                if ground.len() > 16_384 {
+                    ground.clear();
+                }
                 rivers.extend(drainage.visible(pose.eye).filter_map(|river| {
                     if length(difference(river.points[0], pose.eye)) >= 8_000.0 {
                         return None;
@@ -335,16 +474,33 @@ impl TerrainStreamer {
                         return None;
                     }
                     let points = river.points.map(|point| {
-                        *draped.entry(point.map(f64::to_bits)).or_insert_with(|| {
-                            let radius = length(point);
-                            let (offset, _) = surface_clearance(cover, point).unwrap_or_default();
-                            pose.point(point.map(|v| v * (1.0 - offset / radius)))
-                                .map(|v| v as f32)
-                        })
+                        let key = point.map(f64::to_bits);
+                        let offset = match ground.get(&key) {
+                            Some(&(offset, tile, stitch)) if tiles.get(&tile) == Some(&stitch) => {
+                                offset
+                            }
+                            _ => {
+                                let found = surface_clearance(cover, point);
+                                let tile = found
+                                    .and_then(|_| ground_tile(cover, point))
+                                    .map_or((0, 0), |tile| {
+                                        (Arc::as_ptr(&tile.mesh) as usize, tile.stitch_edges)
+                                    });
+                                let offset = found.map(|(offset, _)| offset);
+                                ground.insert(key, (offset, tile.0, tile.1));
+                                offset
+                            }
+                        };
+                        let radius = length(point);
+                        pose.point(point.map(|v| v * (1.0 - offset.unwrap_or_default() / radius)))
+                            .map(|v| v as f32)
                     });
                     Some(ViewRiver {
+                        mapped: false,
                         points,
                         width: river.width,
+                        along: river.along,
+                        speed: river.speed,
                     })
                 }));
             }
@@ -428,8 +584,8 @@ impl ActiveBody {
         let rows = pose
             .rows
             .map(|row| row.map(|v| (v * pose.units_per_metre) as f32));
-        let climate_seed = (matches!(body.system_type, 9..=11) && body.model != 127)
-            .then(|| (body.seed.wrapping_mul(0x9e37_79b9) >> 16) as f32 / 1024.0);
+        let world = world_of(body);
+        let climate_seed = world.climate;
         let mut instances = Vec::new();
         for tile in cover {
             let centre = pose.point(tile.mesh.anchor);
@@ -443,15 +599,7 @@ impl ActiveBody {
             }
             let mesh = meshes
                 .entry((tile.id, tile.mesh.cells))
-                .or_insert_with(|| {
-                    Arc::new(retained(
-                        tile,
-                        body,
-                        climate_seed,
-                        (sites, ports),
-                        (grades, fields),
-                    ))
-                })
+                .or_insert_with(|| Arc::new(retained(tile, body, (sites, ports), (grades, fields))))
                 .clone();
             let body_origin = tile.mesh.anchor.map(|v| (v - v.rem_euclid(32768.0)) as f32);
             instances.push(MeshInstance {
@@ -552,6 +700,14 @@ fn can_draw(height: f64, error: f64, drawing: bool) -> bool {
     height > (error_margin * error).max(0.75)
 }
 
+/// The tile of the cover that holds a point of the body's surface.
+fn ground_tile(cover: &[SelectedTile], point: Point) -> Option<&SelectedTile> {
+    let focus = Face::project(point);
+    cover
+        .iter()
+        .find(|tile| tile.id.grid_position(focus).is_some())
+}
+
 pub(super) fn surface_clearance(cover: &[SelectedTile], eye: Point) -> Option<(f64, f64)> {
     graded_clearance(cover, eye, (&[], &[]))
 }
@@ -635,20 +791,16 @@ pub(crate) fn ray_triangle(origin: Point, direction: Point, [a, b, c]: [Point; 3
 fn retained(
     selected: &SelectedTile,
     body: &Body,
-    climate_seed: Option<f32>,
     (sites, ports): (&[Point], &[Point]),
     (grades, fields): Levels,
 ) -> StaticMesh {
     let tile = &selected.mesh;
     let near = reaching(tile, fields);
     let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
-    let colour = match crate::modern_world::Kind::from_model(body.model) {
-        crate::modern_world::Kind::Ice => [0.72, 0.78, 0.82, 1.0],
-        kind if kind.temperate() => [0.36, 0.47, 0.30, 1.0],
-        _ => [0.63, 0.59, 0.54, 1.0],
-    };
+    let world = world_of(body);
     let phase = tile.anchor.map(|v| v.rem_euclid(32768.0));
     let has_sea = matches!(body.model, 125..=129 | 131);
+    let accurate_earth = ffe_core::earth::applies(body.seed);
     let geology = crate::modern_world::geology(body.model, body.seed, None)
         .filter(|_| geology_relief::enabled(body.model, body.system_type));
     let mut vertices: Vec<_> = tile
@@ -699,10 +851,24 @@ fn retained(
             .clamp(0.0, 1.0);
             let wrapped: [f32; 3] =
                 std::array::from_fn(|k| (phase[k] + f64::from(position[k])) as f32);
+            let exposure = geology.map_or(1.0, |g| {
+                let terrain = geology_relief::exposed(radial, sites, g.kind);
+                if g.kind == ffe_render::GeologyKind::Airless {
+                    // A port grade may span from the landing court to outlying
+                    // domes. Keep impacts on the ground between those buildings.
+                    terrain
+                        * grades.iter().fold(1.0_f32, |open, grade| {
+                            open.min(grade.impact_exposure(radial))
+                        })
+                } else {
+                    terrain * (1.0 - levelled)
+                }
+            });
             let relief = geology.map_or([0.0; 3], |g| {
                 let sample = radial.map(|v| v.rem_euclid(32768.0) as f32);
-                let metres = geology_relief::offset(radial, sample, slope, g.kind, g.seed, sites);
-                direction.map(|v| v * metres * (1.0 - levelled))
+                let metres =
+                    geology_relief::offset(radial, sample, slope, g.kind, g.seed, exposure);
+                direction.map(|v| v * metres)
             });
             for k in 0..3 {
                 let raised = position[k] + relief[k];
@@ -710,26 +876,31 @@ fn retained(
                 bounds[1][k] = bounds[1][k].max(raised);
             }
             let rock = crate::modern_weather::smooth(0.025, 0.29, slope);
-            let mut colour = colour;
-            let mut canopy = 0.0;
-            if let Some(seed) = climate_seed {
-                let (tint, wet) = crate::modern3d::land_cover(direction, seed);
-                for k in 0..3 {
-                    colour[k] = 0.35 * colour[k] + 0.65 * tint[k];
-                }
-                canopy = wet * (1.0 - rock);
-            }
-            let stone = match crate::modern_world::Kind::from_model(body.model) {
-                crate::modern_world::Kind::Ice => [0.43, 0.51, 0.58],
-                kind if kind.temperate() => [0.37, 0.34, 0.29],
-                _ => [0.41, 0.36, 0.32],
-            };
+            let ground = world.ground(direction);
+            let [r, g, b] = ground.colour;
+            let mut colour = [r, g, b, 1.0];
+            let canopy = ground.canopy * (1.0 - rock);
             for k in 0..3 {
-                colour[k] += (stone[k] - colour[k]) * rock;
+                colour[k] += (ground.stone[k] - colour[k]) * rock;
+            }
+            // Dry cliffs show the layers they were laid down in.
+            if world.kind == crate::modern_world::Kind::Dust {
+                let layer = (radius / 11.0).sin() + 0.6 * (radius / 3.7).sin();
+                let shade = 1.0 + 0.12 * rock * layer as f32;
+                for channel in &mut colour[..3] {
+                    *channel *= shade;
+                }
             }
             colour[3] = if has_sea {
                 let shore = shoreline.unwrap_or(32.0).clamp(-32.0, 32.0);
-                super::coast::reclaimed(shore, radial, ports)
+                if accurate_earth {
+                    shore
+                } else {
+                    super::coast::reclaimed(shore, radial, ports)
+                }
+            } else if geology.is_some_and(|g| g.kind == ffe_render::GeologyKind::Airless) {
+                // Keep full land coverage while packing crater exposure in the dry shore field.
+                16.0 + 16.0 * exposure
             } else {
                 32.0
             };
@@ -746,6 +917,9 @@ fn retained(
         })
         .collect();
     let cells = tile.cells as u16;
+    if geology.is_some_and(|g| g.kind == ffe_render::GeologyKind::Airless) {
+        impact_normals(&mut vertices, tile.cells as usize + 1);
+    }
     let skirt = skirt_depth(tile.bound);
     for edge in 0..4 {
         for n in 0..=cells {
@@ -765,9 +939,110 @@ fn retained(
     StaticMesh { vertices, bounds }
 }
 
+/// Tilt a grid of terrain vertices' normals onto the ground the impacts leave,
+/// `side` samples each way, so the star shades the bowls as bowls instead of
+/// as a painted flat.
+fn impact_normals(vertices: &mut [MeshVertex], side: usize) {
+    let drawn = |column: usize, row: usize| -> [f32; 3] {
+        let vertex = &vertices[row * side + column];
+        std::array::from_fn(|k| vertex.position[k] + vertex.relief[k])
+    };
+    let tilted: Vec<[f32; 3]> = (0..side * side)
+        .map(|at| {
+            let (column, row) = (at % side, at / side);
+            let (west, east) = (column.saturating_sub(1), (column + 1).min(side - 1));
+            let (south, north) = (row.saturating_sub(1), (row + 1).min(side - 1));
+            let [a, b] = [drawn(west, row), drawn(east, row)];
+            let [c, d] = [drawn(column, south), drawn(column, north)];
+            let across: [f32; 3] = std::array::from_fn(|k| b[k] - a[k]);
+            let along: [f32; 3] = std::array::from_fn(|k| d[k] - c[k]);
+            let mut normal = [
+                across[1] * along[2] - across[2] * along[1],
+                across[2] * along[0] - across[0] * along[2],
+                across[0] * along[1] - across[1] * along[0],
+            ];
+            let base = vertices[at].normal;
+            if (0..3).map(|k| normal[k] * base[k]).sum::<f32>() < 0.0 {
+                normal = normal.map(|v| -v);
+            }
+            let length = normal.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0e-9);
+            normal.map(|v| v / length)
+        })
+        .collect();
+    for (vertex, tilted) in vertices.iter_mut().zip(tilted) {
+        // Where the impacts leave the ground flat, the sampler's own normal is
+        // the better one; where they steepen it, theirs wins.
+        let flat = (0..3)
+            .map(|k| tilted[k] * vertex.normal[k])
+            .sum::<f32>()
+            .clamp(-1.0, 1.0);
+        let weight = crate::modern_weather::smooth(0.0005, 0.02, 1.0 - flat);
+        vertex.normal =
+            std::array::from_fn(|k| vertex.normal[k] + (tilted[k] - vertex.normal[k]) * weight);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Local-only: needs FFE_WORLD_CACHE"]
+    fn london_gets_its_mapped_river_and_the_north_sea_gets_wet_tiles() {
+        use ffe_core::earth::{self, EarthMap};
+        let bytes = std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap();
+        let cache = Arc::new(ffe_content::read(&bytes).unwrap());
+        let previous = earth::enabled();
+        earth::set_enabled(true);
+        struct RestoreEarth(bool);
+        impl Drop for RestoreEarth {
+            fn drop(&mut self) {
+                earth::set_enabled(self.0);
+            }
+        }
+        let _restore = RestoreEarth(previous);
+        let entries = crate::navigation::galaxy(&cache).unwrap();
+        let sol = entries.iter().find(|entry| entry.name == "Sol").unwrap();
+        let bodies = crate::navigation::bodies(&cache, sol, [0x1000, 0]).unwrap();
+        let earth = bodies.iter().find(|body| body.name == "Earth").unwrap();
+        let mut stream = TerrainStreamer::new(cache);
+        stream.set_system(sol.params.code, &bodies, ffe_core::surface::DEFAULT_DETAIL);
+        stream.delay_tiles = true;
+        let pose = |lat, lon, above| {
+            let up = EarthMap::direction(lat, lon);
+            let angle = f64::to_radians(lon);
+            let east = [-angle.sin(), 0.0, -angle.cos()];
+            let north = [
+                up[1] * east[2] - up[2] * east[1],
+                up[2] * east[0] - up[0] * east[2],
+                up[0] * east[1] - up[1] * east[0],
+            ];
+            let down = up.map(|v| -v);
+            TerrainPose {
+                model: earth.model,
+                seed: earth.seed,
+                eye: up.map(|v| v * (earth.inner_radius as f64 / 1000.0 + above)),
+                rows: std::array::from_fn(|k| [east[k], north[k], down[k]]),
+                units_per_metre: 1.0,
+            }
+        };
+        let (_, rivers) = stream
+            .select(&pose(51.5074, -0.1278, 6_000.0), 800.0, 1.2, None)
+            .unwrap();
+        assert!(rivers.iter().filter(|river| river.mapped).count() >= 8);
+
+        let (tiles, _) = stream
+            .select(&pose(51.65, 2.3, 6_000.0), 800.0, 1.2, None)
+            .unwrap();
+        assert!(tiles.iter().any(|tile| {
+            tile.mesh
+                .vertices
+                .iter()
+                .filter(|vertex| vertex.colour[3] < 0.0)
+                .count()
+                >= 3
+        }));
+    }
 
     #[test]
     fn terrain_bound_keeps_graded_vertices_on_the_visible_side() {
@@ -834,5 +1109,37 @@ mod tests {
         assert!(can_draw(9.0, 5.0, true));
         assert!(!can_draw(6.0, 5.0, true));
         assert!(!can_draw(85.0, 70.0, true));
+    }
+
+    #[test]
+    fn impact_normals_tilt_onto_the_carved_ground() {
+        let side = 3;
+        let vertex = |column: usize, row: usize, relief: f32| MeshVertex {
+            position: [column as f32, 0.0, row as f32],
+            normal: [0.0, 1.0, 0.0],
+            colour: [1.0; 4],
+            landscape: -2.0,
+            uv: [0.0; 2],
+            canopy: 0.0,
+            terrain_y: 0.0,
+            // A bank falling a metre a cell towards the east.
+            relief: [0.0, relief, 0.0],
+        };
+        let mut vertices: Vec<MeshVertex> = (0..side * side)
+            .map(|at| {
+                let (column, row) = (at % side, at / side);
+                vertex(column, row, 1.0 - column as f32)
+            })
+            .collect();
+        impact_normals(&mut vertices, side);
+        let middle = vertices[4].normal;
+        assert!(middle[0] > 0.4 && middle[1] > 0.4, "{middle:?}");
+
+        // With no relief the sampler's own normal is kept.
+        let mut flat: Vec<MeshVertex> = (0..side * side)
+            .map(|at| vertex(at % side, at / side, 0.0))
+            .collect();
+        impact_normals(&mut flat, side);
+        assert!(flat.iter().all(|v| v.normal == [0.0, 1.0, 0.0]));
     }
 }

@@ -10,6 +10,15 @@ impl Screen {
     /// (red hostile, blue police, green otherwise); the ship the player picked
     /// has a red square for its marker.
     pub(super) fn draw_npc_list(&mut self) {
+        // The glass dashboard projects the list itself
+        // (`glass_dash::projection`), in the same style as the services pages.
+        if self
+            .glass_data
+            .as_ref()
+            .is_some_and(|data| data.ships.is_some())
+        {
+            return;
+        }
         use crate::enhancements::targeting_computer::{list_cell, row_label, LIST_ROWS};
         let rows = self.combat_labels.clone();
         if rows.is_empty() {

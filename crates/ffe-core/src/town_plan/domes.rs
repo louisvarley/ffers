@@ -14,6 +14,8 @@ const APART: f64 = 8.0;
 const NEAR_ENOUGH: f64 = 45.0;
 /// The width of a passage between domes, metres.
 const PASSAGE: f64 = 9.0;
+/// The most solar panels in the fields round a sealed colony.
+const MOST_PANELS: usize = 240;
 
 struct Colony {
     /// Each dome's middle and width.
@@ -450,10 +452,22 @@ impl Planner<'_> {
             self.plots.take(rect);
             self.tank_rows(Rect { half, ..rect }, kind);
         }
-        for _ in 0..size + 1 {
-            let (wanted, yaw) = around(self);
-            let columns = 3 + self.stream.below(3);
-            self.solar_farm(wanted, yaw, columns, 2);
+        // With no air to dim it the sun is the cheapest power there is: great
+        // fields of panels, of both designs turn about.
+        let mut panels = 0;
+        for k in 0..size + 4 {
+            if panels >= MOST_PANELS {
+                break;
+            }
+            let (wanted, _) = around(self);
+            let columns = 5 + self.stream.below(4);
+            let rows = 3 + self.stream.below(3);
+            let kind = if k % 2 == 0 {
+                Kind::Solar
+            } else {
+                Kind::SolarLong
+            };
+            panels += self.solar_farm(wanted, columns, rows, kind);
         }
         // A port has pads of its own.
         if self.settlement.port {
@@ -464,20 +478,14 @@ impl Planner<'_> {
             Class::Village => 44.0,
             _ => 60.0,
         };
-        for _ in 0..size {
+        for k in 0..size {
             let bearing = self.stream.unit() * TAU;
             let wanted = towards(centre, bearing, reach + side);
             let Some(apron) = self.find_room(wanted, [side * 0.85; 2], bearing, side * 5.0) else {
                 continue;
             };
             self.patch(Material::Tarmac, apron);
-            self.patch(
-                Material::Pad,
-                Rect {
-                    half: [side * 0.5; 2],
-                    ..apron
-                },
-            );
+            self.landing_zones(apron, k * 2);
             self.plots.take(apron);
         }
     }

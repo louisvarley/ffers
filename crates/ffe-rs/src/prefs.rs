@@ -193,6 +193,9 @@ pub enum Action {
     Fullscreen,
     /// CRT scanline effect toggle.
     Scanlines,
+    /// Port addition: the mouse steers in flight without holding the right
+    /// button.
+    MouseSteer,
     /// Scanline intensity adjustment.
     Save,
     Load,
@@ -313,6 +316,9 @@ pub struct Prefs {
     pub songs: [bool; 16],
     /// The Modern keys are read (Modern and Custom both).
     pub modern: bool,
+    /// Port addition: the mouse steers in flight without holding the right
+    /// button (Modern only). Persisted in `saves/config.cfg`.
+    pub mouse_steer: bool,
     /// The Custom control scheme is selected (`modern` is then true too): the launcher's
     /// Settings > Controls sets its bindings.
     pub custom: bool,
@@ -349,6 +355,7 @@ impl Default for Prefs {
             sound: [true; 10],
             songs: [true; 16],
             modern: false,
+            mouse_steer: false,
             custom: false,
             station_approach: 0,
             starport_approach: 0,
@@ -605,6 +612,17 @@ impl Prefs {
                         15,
                     ));
                 }
+                // Port addition: steer with the mouse without holding the
+                // right button, for dogfighting.
+                rows.push(row(
+                    32,
+                    68,
+                    "Mouse always steers",
+                    Action::MouseSteer,
+                    Mark::Toggle(self.mouse_steer),
+                    true,
+                    15,
+                ));
                 // Port addition: the presentation page. The original has no
                 // resolution option; this row and page are port extensions.
                 rows.push(row(
@@ -1000,6 +1018,10 @@ impl Prefs {
                 self.display.scanlines = !self.display.scanlines;
                 Activate::None
             }
+            Action::MouseSteer => {
+                self.mouse_steer = !self.mouse_steer;
+                Activate::None
+            }
             Action::Close => {
                 self.open = false;
                 Activate::Close
@@ -1259,6 +1281,21 @@ mod tests {
         assert_eq!(space_colour_rgb(3), 0x08_0838);
         assert_eq!(space_colour_rgb(4), 0x0c_0c4c);
         assert_eq!(space_colour_rgb(99), 0x0c_0c4c);
+    }
+
+    #[test]
+    fn the_mouse_steer_row_toggles_modern_mouse_steering() {
+        let mut prefs = Prefs::default();
+        assert!(!prefs.mouse_steer);
+        prefs.page = PORT;
+        let row = prefs
+            .rows()
+            .into_iter()
+            .find(|row| row.label == "Mouse always steers")
+            .expect("the Advanced Options page has the mouse row");
+        assert_eq!(row.mark, Mark::Toggle(false));
+        prefs.apply(row.action);
+        assert!(prefs.mouse_steer);
     }
 
     #[test]

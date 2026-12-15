@@ -1,4 +1,5 @@
-use crate::{find_child, inspect_game, read_bounded, FileRecord, MAX_ASSET_BYTES};
+use crate::source::Place;
+use crate::{inspect_game, FileRecord, MAX_ASSET_BYTES};
 use ffe_convert::{decode_indexed_bmp, pcm16_mono_22050_wav, recommended_scale};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -39,13 +40,14 @@ pub struct ExternalManifest {
     pub files: Vec<FileRecord>,
 }
 
-pub(crate) fn recorded_bytes(root: &Path, record: &FileRecord) -> Result<Vec<u8>, String> {
-    let mut path = root.to_path_buf();
+pub(crate) fn recorded_bytes(root: &Place, record: &FileRecord) -> Result<Vec<u8>, String> {
+    let mut place = root.clone();
     for component in record.path.split('/') {
-        path = find_child(&path, component)?
+        place = place
+            .child(component)?
             .ok_or_else(|| format!("{}: source disappeared after inspection", record.path))?;
     }
-    let bytes = read_bounded(&path, MAX_ASSET_BYTES)?;
+    let bytes = place.read_file(MAX_ASSET_BYTES)?;
     if bytes.len() as u64 != record.size || format!("{:x}", Sha256::digest(&bytes)) != record.sha256
     {
         return Err(format!(
@@ -146,7 +148,7 @@ pub fn export_external(root: &Path, output: &Path) -> Result<ExternalManifest, S
     let mut files = Vec::new();
     for record in &inspection.files {
         if record.path.starts_with("CABIN") && record.path.ends_with(".BMP") {
-            let bytes = recorded_bytes(&root, record)?;
+            let bytes = recorded_bytes(&Place::Folder(root.clone()), record)?;
             let image =
                 decode_indexed_bmp(&bytes).map_err(|error| format!("{}: {error}", record.path))?;
             if [image.width, image.height] != [320, 158] {
@@ -184,7 +186,7 @@ pub fn export_external(root: &Path, output: &Path) -> Result<ExternalManifest, S
                 sizing_basis: "Conservative integer source-aspect scale for 2880x2160 corrected 4:3 canvas on a 3840x2160 display; cockpit covers logical 320x158 of 320x200. No resizing performed.",
             });
         } else if record.path.starts_with("FX/") && record.path.ends_with(".RAW") {
-            let bytes = recorded_bytes(&root, record)?;
+            let bytes = recorded_bytes(&Place::Folder(root.clone()), record)?;
             let wav = pcm16_mono_22050_wav(&bytes)
                 .map_err(|error| format!("{}: {error}", record.path))?;
             let name = record

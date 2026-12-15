@@ -68,12 +68,9 @@ impl ModelInfo {
         class
     }
 
-    /// The record for `model` from the cache's 20-byte model records and its
-    /// 48-byte statistics records (`base:model/records`, `base:ship/stats`).
-    pub fn read(records: &[u8], stats: &[u8], model: u32) -> Option<ModelInfo> {
-        let slot = model as usize;
-        let r = records.get(20 * slot..20 * slot + 20)?;
-        let stats: [u8; 48] = stats.get(48 * slot..48 * slot + 48)?.try_into().unwrap();
+    /// One 20-byte model record's fields, without the statistics block.
+    pub fn from_record(r: &[u8]) -> Option<ModelInfo> {
+        let r = r.get(..20)?;
         Some(ModelInfo {
             radius_dword: u32::from(u16::from_le_bytes([r[10], r[11]]))
                 | u32::from(u16::from_le_bytes([r[16], r[17]])) << 16,
@@ -83,7 +80,19 @@ impl ModelInfo {
             complex: r[9] != 0,
             radius: i16::from_le_bytes([r[10], r[11]]),
             collision_radius: i16::from_le_bytes([r[12], r[13]]),
+            stats: None,
+        })
+    }
+
+    /// The record for `model` from the cache's 20-byte model records and its
+    /// 48-byte statistics records (`base:model/records`, `base:ship/stats`).
+    pub fn read(records: &[u8], stats: &[u8], model: u32) -> Option<ModelInfo> {
+        let slot = model as usize;
+        let r = records.get(20 * slot..20 * slot + 20)?;
+        let stats: [u8; 48] = stats.get(48 * slot..48 * slot + 48)?.try_into().unwrap();
+        Some(ModelInfo {
             stats: (r[14] != 0).then_some(stats),
+            ..Self::from_record(r)?
         })
     }
 }

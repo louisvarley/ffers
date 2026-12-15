@@ -1,5 +1,6 @@
 use crate::external::{output_destination, recorded_bytes};
-use crate::{inspect_game, read_bounded, Severity};
+use crate::source::Place;
+use crate::{inspect, read_bounded, GameSource, Severity};
 use ffe_content::{Asset, AssetKind, Manifest, SourceFile};
 use ffe_convert::embedded::{
     decode_bitmaps, decode_character_widths, decode_colour_map, decode_default_lighting,
@@ -342,7 +343,13 @@ pub fn build_bytes(root: &Path) -> Result<Vec<u8>, String> {
     let root = root
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
-    let inspection = inspect_game(&root)?;
+    build_bytes_from(&GameSource::open(&root)?)
+}
+
+/// [`build_bytes`] for a game folder or a `game.bin`.
+pub fn build_bytes_from(source: &GameSource) -> Result<Vec<u8>, String> {
+    let place: Place = source.place();
+    let inspection = inspect(source)?;
     if !inspection.inspection_passed {
         let errors: Vec<_> = inspection
             .diagnostics
@@ -370,7 +377,7 @@ pub fn build_bytes(root: &Path) -> Result<Vec<u8>, String> {
     let mut stats_table = vec![0u8; ffe_convert::model_extents::MODEL_COUNT * stats_bytes];
     for record in &inspection.files {
         if crate::is_executable(&record.path) {
-            let bytes = recorded_bytes(&root, record)?;
+            let bytes = recorded_bytes(&place, record)?;
             let table = decode_sine_table(&bytes, sine_table_rva)?;
             assets.push(Asset {
                 id: "base:math/sine".to_owned(),
@@ -773,7 +780,7 @@ pub fn build_bytes(root: &Path) -> Result<Vec<u8>, String> {
                     .iter()
                     .find(|file| file.path == "MISSION.DAT")
                     .ok_or("MISSION.DAT is missing; no cache written")?;
-                let mission = recorded_bytes(&root, mission)?;
+                let mission = recorded_bytes(&place, mission)?;
                 let table = ffe_convert::embedded::decode_journal(&bytes, &mission, rva, count)?;
                 assets.push(Asset {
                     id: "base:text/journal".to_owned(),
@@ -877,7 +884,7 @@ pub fn build_bytes(root: &Path) -> Result<Vec<u8>, String> {
                 });
             }
         } else if record.path.starts_with("CABIN") && record.path.ends_with(".BMP") {
-            let image = decode_indexed_bmp(&recorded_bytes(&root, record)?)?;
+            let image = decode_indexed_bmp(&recorded_bytes(&place, record)?)?;
             let name = record.path.trim_end_matches(".BMP").to_ascii_lowercase();
             assets.push(Asset {
                 id: format!("base:cockpit/{name}"),
@@ -904,7 +911,7 @@ pub fn build_bytes(root: &Path) -> Result<Vec<u8>, String> {
                 kind: AssetKind::MusicHmp {
                     index: index as u32,
                 },
-                bytes: recorded_bytes(&root, record)?,
+                bytes: recorded_bytes(&place, record)?,
             });
         } else if record.path.starts_with("FX/") && record.path.ends_with(".RAW") {
             let name = record
@@ -916,7 +923,7 @@ pub fn build_bytes(root: &Path) -> Result<Vec<u8>, String> {
                 id: format!("base:effect/{name}"),
                 path: format!("audio/fx/{name}.wav"),
                 kind: AssetKind::EffectWav,
-                bytes: pcm16_mono_22050_wav(&recorded_bytes(&root, record)?)?,
+                bytes: pcm16_mono_22050_wav(&recorded_bytes(&place, record)?)?,
             });
         }
     }

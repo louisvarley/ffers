@@ -327,6 +327,7 @@ fn the_gateway_places_frame_over_a_landing_view() {
     state.position = [centre[0], centre[1] + 1.01 * radius, centre[2]];
     screen.discs = vec![Disc {
         system_type: None,
+        polluted: false,
         centre,
         radius,
         light: [1.0, 0.0, 0.0],

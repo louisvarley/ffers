@@ -68,16 +68,26 @@ const COUNTERPARTS: [(u16, u16, i32); 36] = [
     (112, 228, 0),
 ];
 
+/// Where Modern graphics draw another First Encounters model than Classic does, because FFED3D
+/// has art for it: the ring station (slot 96), which FFED3D draws as model 78 rather than 73.
+const MODERN_COUNTERPARTS: [(u16, u16, i32); 1] = [(96, 78, 1)];
+
+/// The counterpart of an intro model slot in the graphics in use.
+fn counterpart(slot: u16, modern: bool) -> Option<(u16, u16, i32)> {
+    let own = |table: &[(u16, u16, i32)]| table.iter().find(|c| c.0 == slot).copied();
+    modern
+        .then(|| own(&MODERN_COUNTERPARTS))
+        .flatten()
+        .or_else(|| own(&COUNTERPARTS))
+}
+
 /// The number the viewer draws for an intro model slot.
-fn number(slot: u16) -> u16 {
-    COUNTERPARTS
-        .iter()
-        .find(|counterpart| counterpart.0 == slot)
-        .map_or(ELITE_II_BANK as u16 + slot, |counterpart| counterpart.1)
+fn number(slot: u16, modern: bool) -> u16 {
+    counterpart(slot, modern).map_or(ELITE_II_BANK as u16 + slot, |counterpart| counterpart.1)
 }
 
 /// An intro command stream with its calls and strings renumbered.
-fn renumbered(commands: &[u8], vertex_count: u32) -> Result<Vec<u8>, String> {
+fn renumbered(commands: &[u8], vertex_count: u32, modern: bool) -> Result<Vec<u8>, String> {
     let program = ffe_core::model_commands::decode(commands, vertex_count)?;
     let mut out = commands.to_vec();
     let mut set = |at: usize, value: u16| {
@@ -87,7 +97,7 @@ fn renumbered(commands: &[u8], vertex_count: u32) -> Result<Vec<u8>, String> {
     };
     for call in &program.submodels {
         let code = u16::from_le_bytes([commands[call.offset], commands[call.offset + 1]]);
-        set(call.offset, code & 31 | number(call.model) << 5);
+        set(call.offset, code & 31 | number(call.model, modern) << 5);
     }
     for text in &program.texts {
         if (0x4000..0x8000 - STRINGS_AT).contains(&text.string) {
@@ -99,7 +109,8 @@ fn renumbered(commands: &[u8], vertex_count: u32) -> Result<Vec<u8>, String> {
 
 impl ModelViewer {
     /// A viewer over First Encounters' models and the Elite II intro's.
-    pub fn elite_ii(cache: &VerifiedCache, intro: &Intro) -> Result<Self, String> {
+    /// With `modern`, the models FFED3D has art for are the ones it has.
+    pub fn elite_ii(cache: &VerifiedCache, intro: &Intro, modern: bool) -> Result<Self, String> {
         let mut viewer = Self::new(cache)?;
         if viewer.descriptors.is_empty() || viewer.models.iter().any(|m| m.index >= ELITE_II_BANK) {
             return Err("The content cache cannot take the Elite II intro.".to_owned());
@@ -109,7 +120,7 @@ impl ModelViewer {
             .resize((ELITE_II_BANK + SLOTS) as usize, [0, 0]);
         for model in &intro.models {
             let at = ELITE_II_BANK + u32::from(model.slot);
-            let commands = renumbered(&model.commands, model.vertex_count)
+            let commands = renumbered(&model.commands, model.vertex_count, modern)
                 .map_err(|error| format!("Elite II model {}: {error}", model.slot))?;
             viewer.models.push(ViewerModel::new(
                 at,
@@ -122,9 +133,12 @@ impl ModelViewer {
             ));
             viewer.descriptors[at as usize] = [model.scale_offset, model.radius];
         }
-        for (_, first_encounters, raised) in COUNTERPARTS {
-            if let Some(descriptor) = viewer.descriptors.get_mut(usize::from(first_encounters)) {
-                descriptor[0] += raised;
+        for (slot, ..) in COUNTERPARTS {
+            if let Some((_, first_encounters, raised)) = counterpart(slot, modern) {
+                if let Some(descriptor) = viewer.descriptors.get_mut(usize::from(first_encounters))
+                {
+                    descriptor[0] += raised;
+                }
             }
         }
         viewer
@@ -218,6 +232,35 @@ pub fn remove_models(frame: &mut Frame, models: &[u16]) {
     retain(frame, &kept);
 }
 
+/// Take out the generated planet surfaces and their atmospheres, which the caller draws.
+pub fn remove_surfaces(frame: &mut Frame) {
+    let kept: Vec<usize> = (0..frame.shapes.len())
+        .filter(|&shape| frame.surface_faces.get(shape).copied().flatten().is_none())
+        .collect();
+    retain(frame, &kept);
+    frame.surface_poses.clear();
+    frame.atmospheres.clear();
+}
+
+/// Take out the curved faces of the child models in `models` that have no face in three dimensions.
+/// The original's rounded engine mouths are such curves: left in, Modern paints them at 320 x 200
+/// behind the model that replaces the ship, where their edges show round it.
+pub fn remove_flat_curves(frame: &mut Frame, models: &[u16]) {
+    let kept: Vec<usize> = (0..frame.shapes.len())
+        .filter(|&shape| {
+            !matches!(frame.shapes[shape], Shape::Polygon(..))
+                || frame.solids.get(shape).is_some_and(Option::is_some)
+                || frame
+                    .shape_owners
+                    .get(shape)
+                    .and_then(|owner| owner.checked_sub(1))
+                    .and_then(|child| frame.render_children.get(child))
+                    .is_none_or(|child| !models.contains(&child.model))
+        })
+        .collect();
+    retain(frame, &kept);
+}
+
 /// Take out the shapes Modern cannot hand to the GPU, other than those drawn
 /// over the faces, and return them to be painted behind the scene.
 ///
@@ -234,6 +277,39 @@ pub fn take_backdrop(frame: &mut Frame) -> Vec<Shape> {
     let backdrop = taken.iter().map(|&at| frame.shapes[at].clone()).collect();
     retain(frame, &kept);
     backdrop
+}
+
+/// Take the shapes at `removed` out of `frame` and put `added` faces (shape and solid) where the
+/// first of them stood, at the same depth key.
+pub fn swap_shapes(frame: &mut Frame, removed: &[usize], added: Vec<(Shape, Solid)>) {
+    let Some(&first) = removed.iter().min() else {
+        return;
+    };
+    let count = frame.shapes.len();
+    frame.solids.resize(count, None);
+    frame.shape_owners.resize(count, 0);
+    frame.surface_faces.resize(count, None);
+    frame.keys.resize(count, 0);
+    let key = frame.keys[first];
+    let kept: Vec<usize> = (0..count).filter(|at| !removed.contains(at)).collect();
+    let insert = kept.partition_point(|&at| at < first);
+    retain(frame, &kept);
+    let number = added.len();
+    let (shapes, solids): (Vec<_>, Vec<_>) = added
+        .into_iter()
+        .map(|(shape, solid)| (shape, Some(solid)))
+        .unzip();
+    frame.shapes.splice(insert..insert, shapes);
+    frame.solids.splice(insert..insert, solids);
+    frame
+        .shape_owners
+        .splice(insert..insert, std::iter::repeat_n(0, number));
+    frame
+        .surface_faces
+        .splice(insert..insert, std::iter::repeat_n(None, number));
+    frame
+        .keys
+        .splice(insert..insert, std::iter::repeat_n(key, number));
 }
 
 /// Keep only the shapes at `kept`, with what is recorded about each.
@@ -264,10 +340,20 @@ mod tests {
             assert!(u32::from(slot) < SLOTS);
             assert!(u32::from(first_encounters) < ELITE_II_BANK);
             assert!(COUNTERPARTS[..index].iter().all(|other| other.0 != slot));
-            assert_eq!(number(slot), first_encounters);
+            assert_eq!(number(slot, false), first_encounters);
         }
         // The ground has no counterpart: it is the one left out of the draw.
-        assert_eq!(number(40), ELITE_II_GROUND);
+        assert_eq!(number(40, false), ELITE_II_GROUND);
+        assert_eq!(number(40, true), ELITE_II_GROUND);
+        // Modern draws the ring station as the model FFED3D has art for, and nothing else
+        // differs from Classic.
+        assert_eq!(number(96, false), 73);
+        assert_eq!(number(96, true), 78);
+        for &(slot, first_encounters, _) in &COUNTERPARTS {
+            if slot != 96 {
+                assert_eq!(number(slot, true), first_encounters);
+            }
+        }
         // A call has eleven bits for the number.
         const { assert!(ELITE_II_BANK + SLOTS <= 1 << 11) };
     }
@@ -278,7 +364,7 @@ mod tests {
         let line = Shape::Line((0, 0), (1, 1), [2; 3]);
         let backdrop = Shape::Fill(vec![(9, 9), (12, 9), (9, 12)], [3; 3]);
         let solid = Solid {
-            views: vec![[0, 0, 100], [4, 0, 100], [0, 4, 100]],
+            views: vec![[0, 0, 100], [4, 0, 100], [0, 4, 100]].into(),
             rgb: [1; 3],
             texture: None,
             sprite: None,

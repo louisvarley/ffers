@@ -1,5 +1,9 @@
 # Adding a toggle-gated feature (enhancements how-to)
 
+> Historical workflow. Since 2026-12-09, the active engine selects the
+> [built-in features](enhancements.md). This page records the former launcher
+> and config design.
+
 Owner request (2026-11-23): new features (the enhanced galaxy map, multi-step
 jumps, …) must land as **toggle additions** — a launcher switch, save-safe and
 mid-game toggleable — not as always-on changes to the like-for-like port. This
@@ -75,14 +79,15 @@ Entry {
     key: "enhanced_galaxy_map", // one of `Enhancements::KEYS`
     engines: Engines::Both,     // or ClassicOnly, ModernOnly
     title: "Enhanced galaxy map",
+    summary: "A clearer map with multi-jump route planning.", // one line, 70 at most
     about: "A clearer galaxy map with multi-jump route planning.",
     note: Some("Best with Elite Dangerous hyperspace."),
     needs: None, // the key of an enhancement this one has no effect without
 },
 ```
 
-`engines` says which graphics engines the item works with. The launcher labels
-each card and greys out the ones the chosen engine does not support, keeping the
+`engines` says which graphics engines the item works with. The launcher's list
+shows them, marks an item the chosen engine does not support and keeps the
 player's choice for the other engine. The game reads the switches through
 `catalog::active(chosen, graphics)`, so an unsupported item is off. **An item
 that changes play, not just the picture, must be `Engines::Both`**, so switching
@@ -144,6 +149,4 @@ save/load must be derived or recomputed, not persisted as part of the toggle.
 
 After the checklist, run the smallest verification (a focused `cargo test`) and,
 at the completion gate, `cargo fmt --check` and `cargo clippy` on the changed
-files. Record the item in [`WORK_HANDOFF.md`](../WORK_HANDOFF.md) and update
-[`dashboard/burndown.js`](../../dashboard/burndown.js) in the same commit if the
-milestone totals change.
+files. Record the item in the matching note under `docs/notes/`.

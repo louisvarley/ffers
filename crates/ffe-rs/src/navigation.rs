@@ -79,6 +79,31 @@ pub enum Kind {
     Starport,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CelestialArrival {
+    Braking,
+    Orbiting,
+}
+
+/// Shared surface radio phrasing for the player's and the NPCs' requests.
+pub fn surface_atc_exchange(
+    callsign: &str,
+    port: &str,
+    docking: bool,
+    result: Result<Option<u16>, &str>,
+) -> [String; 2] {
+    let action = if docking { "docking" } else { "launch" };
+    let reply = match result {
+        Ok(Some(bay)) => format!("Docking permission granted. Proceed to pad {}.", bay + 1),
+        Ok(None) => "Launch permission granted. Cleared for takeoff.".to_owned(),
+        Err(reason) => reason.to_owned(),
+    };
+    [
+        format!("This is {callsign}, requesting {action} permission at {port}."),
+        format!("{callsign}, this is {port} Control. {reply}"),
+    ]
+}
+
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
@@ -128,6 +153,13 @@ pub struct Body {
     pub kind: Kind,
     /// Original system object type (record +0x0a).
     pub system_type: u16,
+    /// A habitable world in an industrial and mining system: Modern gives it
+    /// the polluted sky, ground and works ([`crate::modern_world::Kind::Polluted`]).
+    pub polluted: bool,
+    /// A Modern-only pirate outpost (port addition): a station-shaped body that
+    /// is never a docking place. It orbits a world and shares that world's
+    /// physics slot; traffic, clearance and the Places list skip it.
+    pub outpost: bool,
     /// Position in the system frame (millimetres).
     pub position: [i64; 3],
     /// F595/F594 native velocity words in the parent frame.
@@ -213,6 +245,12 @@ pub struct ScriptCanister {
 /// to a ship (half a kilometre).
 pub const SHIP_STANDOFF: i64 = 500_000;
 
+/// How many pirate outposts a lawless system's patrol byte supports: one, and
+/// one more per three patrol points, up to three.
+fn outpost_count(patrol: u32) -> usize {
+    1 + patrol.min(6) as usize / 3
+}
+
 /// The original navigation computer's entries: stations and starports, in system
 /// order. F927 allocates object slots from 0x72 downwards, so F1099's walk from
 /// 0x72 down (ffe.asm 80518-80527) visits the system list in creation order,
@@ -221,7 +259,7 @@ pub fn place_indices(bodies: &[Body]) -> Vec<usize> {
     bodies
         .iter()
         .enumerate()
-        .filter(|(_, body)| body.kind.is_place())
+        .filter(|(_, body)| body.kind.is_place() && !body.outpost)
         .map(|(index, _)| index)
         .collect()
 }
@@ -302,9 +340,7 @@ pub fn galaxy(cache: &VerifiedCache) -> Result<Vec<Entry>, String> {
         let mut generator = Generator::new(Tables::new(blob)?);
         generator.set_names(&names);
         generator.generate(&params)?;
-        let name = String::from_utf8_lossy(&generator.name_of(0))
-            .trim()
-            .to_owned();
+        let name = crate::modern::text(&generator.name_of(0)).trim().to_owned();
         entries.push(Entry { name, params });
     }
     for (n, (seed, mass, stars)) in [
@@ -549,6 +585,28 @@ fn with_system<R>(
     clock: [u32; 2],
     f: impl FnOnce(&Placement, &mut PhysList, &[u8], usize) -> R,
 ) -> Result<R, String> {
+    with_system_kept(cache, entry, created, clock, &mut None, f)
+}
+
+/// A system as F880 created it, kept so that it is not created again for every
+/// frame: only the clock moves it on. Putting each surface port on its ground
+/// (F879) is most of the work, 14 ms of it in Sol.
+struct Created {
+    /// The generated objects and the creation clock, all that F880 reads that
+    /// can change.
+    from: (Vec<u8>, [u32; 2]),
+    list: PhysList,
+    system: Vec<u8>,
+}
+
+fn with_system_kept<R>(
+    cache: &VerifiedCache,
+    entry: &Entry,
+    created: [u32; 2],
+    clock: [u32; 2],
+    kept: &mut Option<Created>,
+    f: impl FnOnce(&Placement, &mut PhysList, &[u8], usize) -> R,
+) -> Result<R, String> {
     let blob = cache
         .asset("base:world/system-tables")
         .ok_or("no system tables")?;
@@ -587,12 +645,21 @@ fn with_system<R>(
         sine: &sine,
         surface: Some(&surface),
     };
-    let mut list = PhysList {
-        stamp: 1,
-        clock: created,
-        ..PhysList::default()
-    };
-    placement.create(&mut list, &mut system, created);
+    let from = (system, created);
+    let made = kept.take().filter(|made| made.from == from);
+    let made = made.unwrap_or_else(|| {
+        let mut system = from.0.clone();
+        let mut list = PhysList {
+            stamp: 1,
+            clock: created,
+            ..PhysList::default()
+        };
+        placement.create(&mut list, &mut system, created);
+        Created { from, list, system }
+    });
+    let mut list = made.list.clone();
+    system = made.system.clone();
+    *kept = Some(made);
     if clock != created {
         placement.advance(&mut list, clock);
     }
@@ -678,13 +745,58 @@ pub fn system_with_list(
     created: [u32; 2],
     clock: [u32; 2],
 ) -> Result<(Vec<Body>, PhysList), String> {
-    with_system(cache, entry, created, clock, |_, list, system, count| {
-        (system_bodies(list, system, count), list.clone())
-    })
+    let polluted = polluted_system(cache, entry.params.code);
+    with_system(
+        cache,
+        entry,
+        created,
+        clock,
+        move |_, list, system, count| (system_bodies(list, system, count, polluted), list.clone()),
+    )
+}
+
+/// [`system_with_list`] for the system the player is in, which asks again every
+/// frame.
+fn system_with_list_kept(
+    cache: &VerifiedCache,
+    entry: &Entry,
+    created: [u32; 2],
+    clock: [u32; 2],
+    kept: &mut Option<Created>,
+) -> Result<(Vec<Body>, PhysList), String> {
+    let polluted = polluted_system(cache, entry.params.code);
+    with_system_kept(
+        cache,
+        entry,
+        created,
+        clock,
+        kept,
+        move |_, list, system, count| (system_bodies(list, system, count, polluted), list.clone()),
+    )
+}
+
+/// Whether a system's market is both industrial and mining: the worlds whose
+/// air Modern pollutes.
+fn polluted_system(cache: &VerifiedCache, code: u32) -> bool {
+    let Some(blob) = cache.asset("base:world/system-tables") else {
+        return false;
+    };
+    let Ok(tables) = Tables::new(blob) else {
+        return false;
+    };
+    let market = tables.market(code);
+    let character = ffe_core::planet::Character::new(
+        tables.tech_level(code),
+        market.population.min(9) as u8,
+        &market.stock,
+        market.danger,
+        market.allegiance >> 6,
+    );
+    character.industry >= 0.5 && character.mining >= 0.5
 }
 
 /// The bodies of a created system list.
-fn system_bodies(list: &PhysList, system: &[u8], count: usize) -> Vec<Body> {
+fn system_bodies(list: &PhysList, system: &[u8], count: usize, polluted: bool) -> Vec<Body> {
     let mut out: Vec<Body> = Vec::new();
     let mut offsets: Vec<[i64; 3]> = Vec::new();
     // The system list's parent words count its own objects, and the bodies
@@ -779,16 +891,21 @@ fn system_bodies(list: &PhysList, system: &[u8], count: usize) -> Vec<Body> {
             ancestor = system_parent(system, ancestor - 1);
         };
         body_of[index] = Some(out.len());
+        let model = list.dword(slot, 0x82);
         out.push(Body {
-            name: String::from_utf8_lossy(text).into_owned(),
+            name: crate::modern::text(text),
             kind,
             system_type: kind_code,
+            polluted: polluted
+                && matches!(kind, Kind::Planet | Kind::Moon)
+                && crate::modern_world::Kind::from_model(model).temperate(),
+            outpost: false,
             position,
             velocity: std::array::from_fn(|k| list.dword(slot, 0x8c + 4 * k) as i32),
             radius,
             inner_radius,
             parent: parent_body,
-            model: list.dword(slot, 0x82),
+            model,
             seed: list.dword(slot, 0xa0),
             mass: list.dword(slot, 0xa4),
             slot,
@@ -861,7 +978,7 @@ fn orbital_station(bodies: &[Body]) -> Option<usize> {
     bodies
         .iter()
         .enumerate()
-        .filter(|(_, body)| body.kind == Kind::Station)
+        .filter(|(_, body)| body.kind == Kind::Station && !body.outpost)
         .filter_map(|(index, station)| {
             let away = bodies
                 .iter()
@@ -878,7 +995,7 @@ fn orbital_station(bodies: &[Body]) -> Option<usize> {
 fn first_station(bodies: &[Body]) -> Option<usize> {
     bodies
         .iter()
-        .position(|b| b.kind == Kind::Station)
+        .position(|b| b.kind == Kind::Station && !b.outpost)
         .or_else(|| bodies.iter().position(|b| b.kind == Kind::Starport))
 }
 
@@ -1159,7 +1276,7 @@ pub fn range_label(from: [i64; 3], to: [i64; 3]) -> String {
     crate::targeter::range_spaced(value.max(0), au)
 }
 
-/// The standoff the autopilot stops at: just off the body's surface or station.
+/// The autopilot's arrival range from the centre of the body or station.
 pub fn standoff(body: &Body) -> f64 {
     match body.kind {
         Kind::Station => 20.0e6,
@@ -1167,6 +1284,21 @@ pub fn standoff(body: &Body) -> f64 {
         // 20-32 km hull), so 20 km would be inside it.
         _ => body.radius as f64 * 1.5 + 50.0e6,
     }
+}
+
+/// The body's central gravity parameter in flight velocity units, calibrated
+/// from F603 at the insertion radius. Use a continuous inverse-square field in
+/// orbit so F603's fixed-point distance bands cannot pull it out of round.
+pub fn orbital_mu(body: &Body) -> f64 {
+    let radius = standoff(body);
+    let mut motion = ffe_core::physics::Motion {
+        parent: 1,
+        position: [0, 0, radius.round() as i64],
+        ..Default::default()
+    };
+    motion.gravity(body.mass, ffe_core::TICS_PER_SECOND as i32);
+    let pull = -(f64::from(motion.velocity[2]) + f64::from(motion.fraction[2]) / 65_536.0);
+    pull * radius * radius
 }
 
 /// What the autopilot asks for this frame.
@@ -1536,6 +1668,14 @@ pub enum View {
     Galaxy,
 }
 
+/// See [`Navigator::text_state`].
+pub(crate) struct TextState {
+    random: npc::Random,
+    legal: npc::Legal,
+    career: npc::Career,
+    script_ship_serial: u32,
+}
+
 /// The playable's navigation state: the systems on offer, where the player is, the
 /// bodies of that system at the game clock, the map showing and the autopilot.
 pub struct Navigator {
@@ -1546,6 +1686,8 @@ pub struct Navigator {
     /// (`Self::body_object_record`) and the starport write-back read it. It is
     /// rebuilt with [`Self::bodies`] on every refresh, since the bodies are.
     phys_list: Option<PhysList>,
+    /// The current system as created, for [`Self::refresh`].
+    created: Option<Created>,
     /// The game clock in world seconds (it moves the planets).
     pub clock: f64,
     /// The clock this game began at: the new game's absolute start, or 0 for the
@@ -1594,6 +1736,8 @@ pub struct Navigator {
     /// Traffic control has just given the player clearance (F656's `0x98ba`
     /// message, which plays the docking music); the game loop takes it.
     pub clearance_granted: bool,
+    /// The time step the autopilot last commanded for ([`Navigator::command_due`]).
+    commanded_step: usize,
     /// F1022 has warned about an uncleared touch at this port (`DATA_008873`
     /// set to 6), so it does not repeat until the next landing.
     warned_at: Option<usize>,
@@ -1714,6 +1858,11 @@ pub struct Navigator {
     /// often than the original's traffic (an arrival's clearance lasts eight
     /// game hours while it flies in). Off, the original's refusals stand.
     pub living_gives_way: bool,
+    /// Modern Living Galaxy surface traffic. Zero preserves the original rules.
+    pub surface_bay_reserve: usize,
+    pub(crate) surface_atc: Vec<(usize, [String; 2])>,
+    /// An automatic surface clearance for the player, with whether to log the request.
+    pub surface_player_clearance: Option<(usize, u16, bool)>,
     /// `enhancement-7`: the next script ship id, kept above every id the game
     /// has used so a mission's stored target id cannot alias a ship made in a
     /// later system (ids restart with a hyperspace jump otherwise). Not part
@@ -1782,10 +1931,24 @@ pub struct Navigator {
     /// The game clock of the last F655 request at an open-air starport, so a
     /// refusal is retried at a readable rate rather than every frame.
     clearance_at: Option<f64>,
+    /// `enhancement-30`: a refused clearance request is asked again while time
+    /// runs, and its grant is announced. Off, F655's refusal stands.
+    pub docking_queue: bool,
+    /// Modern only: a lawless system with no port gets a pirate outpost on the
+    /// orbit of its first world, listed as `???` and defended by pirates.
+    pub pirate_outposts: bool,
+    /// The current system's outposts whose garrison has launched, and the ones
+    /// cleared (both reset on a jump).
+    outposts_launched: Vec<u32>,
+    outposts_spent: Vec<u32>,
+    /// The refused request waiting for a retry (`enhancement-30`).
+    queued_clearance: Option<QueuedClearance>,
     /// The body whose motion carries the ship between refreshes (the original's
     /// frame of reference, chosen here by distance): the target on its final
     /// approach, a nearby station, or the planet or moon the ship is near.
     frame: Option<usize>,
+    /// Celestial body carrying a Modern gravity-only orbit.
+    orbit: Option<usize>,
     /// Docking face and bounding radius (millimetres) of each station model.
     ports: HashMap<u32, (Option<f64>, Option<f64>)>,
     memory: Memory,
@@ -2244,6 +2407,19 @@ pub const LAUNCH_SEAT: i32 = 0x10000;
 /// empty bay).
 pub const PLAYER: u8 = 1;
 
+/// How long a refused clearance request waits before traffic control is asked
+/// again (`enhancement-30`), in game seconds.
+const CLEARANCE_RETRY_SECONDS: f64 = 1.0;
+
+/// A clearance request traffic control refused, kept for a retry
+/// (`enhancement-30`): the station it was made at and the game seconds left
+/// before it is asked again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct QueuedClearance {
+    station: usize,
+    retry: f64,
+}
+
 /// The player's docking or launching stages at a station.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sequence {
@@ -2299,8 +2475,9 @@ pub enum ShipEvent {
     /// F783: the police object (`+0x118 == 0xe`) was removed and its alert
     /// cleared the wanted state.
     AlertCleared,
-    /// F787/F738/F927: a ship jumped out and its slot was freed.
-    Escaped { name: String },
+    /// F787/F738/F927: a ship jumped out and its slot was freed. `hostile`
+    /// says whether it was an attacker, so the caller can report a retreat.
+    Escaped { name: String, hostile: bool },
     /// F754/F941: an NPC launched a pylon at the player. The caller resolves the
     /// code to a `Spec` (the core has no cache) and calls F941's launch.
     MissileLaunch {
@@ -2376,6 +2553,7 @@ pub fn refusal(reply: Reply) -> &'static str {
         Reply::Busy => "CLEARANCE DENIED.\nTraffic Control busy. Please try later.",
         Reply::Full => "CLEARANCE DENIED.\nAll bays full. Please try again later.",
         Reply::Fined => "CLEARANCE DENIED.\nYou have large outstanding fine(s).",
+        Reply::Unwelcome => "CLEARANCE DENIED.\nYou are not welcome here.",
         Reply::Granted(_) => "Clearance granted.",
     }
 }
@@ -2444,7 +2622,7 @@ fn waypoint_detour(
 /// (the ship minus the body), in velocity units per second. One second of
 /// F603's tics gives the acceleration directly. A zero mass (the ffp
 /// mantissa) or a zero position has no pull.
-fn local_gravity(mass: u32, relative: [i64; 3]) -> [f64; 3] {
+pub(crate) fn local_gravity(mass: u32, relative: [i64; 3]) -> [f64; 3] {
     if relative == [0; 3] {
         return [0.0; 3];
     }
@@ -2460,6 +2638,42 @@ fn local_gravity(mass: u32, relative: [i64; 3]) -> [f64; 3] {
         return [0.0; 3];
     }
     motion.velocity.map(f64::from)
+}
+
+fn circular_insertion(
+    body: &Body,
+    ship: [i64; 3],
+    velocity: [i32; 3],
+) -> Option<([i64; 3], [i32; 3])> {
+    let radial = std::array::from_fn(|i| ship[i].wrapping_sub(body.position[i]) as f64);
+    let radial = if radial == [0.0; 3] {
+        [0.0, 0.0, 1.0]
+    } else {
+        unit3(radial)
+    };
+    // A fast approach can overshoot the trigger. Start on the same side of
+    // the body, at the standoff altitude, clear of the surface.
+    let radius = standoff(body);
+    let relative = radial.map(|v| (v * radius).round() as i64);
+    let mu = orbital_mu(body);
+    if mu <= 0.0 {
+        return None;
+    }
+    let speed = (mu / (radius * MM_PER_SECOND)).sqrt();
+    // Preserve the direction of the existing sideways motion. A head-on
+    // approach has no useful sideways component, so pick a perpendicular.
+    let velocity = velocity.map(f64::from);
+    let radial_speed = dot3(velocity, radial);
+    let mut tangent = std::array::from_fn(|i| velocity[i] - radial_speed * radial[i]);
+    if dot3(tangent, tangent) < 1.0 {
+        let axis = (0..3).min_by(|&a, &b| radial[a].abs().total_cmp(&radial[b].abs()))?;
+        tangent = radial.map(|v| -v * radial[axis]);
+        tangent[axis] += 1.0;
+    }
+    Some((
+        std::array::from_fn(|i| body.position[i].wrapping_add(relative[i])),
+        unit3(tangent).map(|v| (v * speed).round() as i32),
+    ))
 }
 
 /// enhancement-4: full retro thrust when the source guidance is inside the
@@ -3105,6 +3319,8 @@ pub struct NavigatorContinuationSave {
     pub drift: [i64; 3],
     pub skips: u32,
     pub frame: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbit: Option<usize>,
     /// `enhancement-7`: the script ship id serial when the toggle used it.
     /// Absent (and not written) with the toggle off, so the original save is
     /// byte-identical.
@@ -3371,6 +3587,7 @@ impl Navigator {
             current,
             bodies,
             phys_list: None,
+            created: None,
             clock: 0.0,
             start_clock: 0.0,
             world_epoch: 0.0,
@@ -3392,6 +3609,7 @@ impl Navigator {
             traffic: HashMap::new(),
             launch_cleared: false,
             clearance_granted: false,
+            commanded_step: 0,
             warned_at: None,
             ships: Vec::new(),
             object_slots: ShipSlots::new(),
@@ -3433,6 +3651,9 @@ impl Navigator {
             deep_space: false,
             mission_fixes: false,
             living_gives_way: false,
+            surface_bay_reserve: 0,
+            surface_atc: Vec::new(),
+            surface_player_clearance: None,
             script_ship_serial: 0,
             market_tables: cache
                 .asset("base:market/tables")
@@ -3466,7 +3687,13 @@ impl Navigator {
             door_hold: None,
             final_leg: false,
             clearance_at: None,
+            docking_queue: false,
+            pirate_outposts: false,
+            outposts_launched: Vec::new(),
+            outposts_spent: Vec::new(),
+            queued_clearance: None,
             frame: None,
+            orbit: None,
             ports: HashMap::new(),
             memory: Memory::default(),
             refreshed: 0.0,
@@ -3606,6 +3833,173 @@ impl Navigator {
         // but no capture guarantee and no pirate placed at the pad.
         nav.spawn_traffic(cache, seat, launch_axis);
         Ok(nav)
+    }
+
+    /// A new game for `--debug` ([`crate::debug_start`]): [`Self::new_game`],
+    /// then moved to the chosen port or station, in the chosen ship.
+    pub fn new_debug_game(
+        cache: &VerifiedCache,
+        start_type: u8,
+        debug: &crate::debug_start::DebugStart,
+    ) -> Result<Self, String> {
+        let mut nav = Self::new_game(cache, start_type)?;
+        let current = nav.new_game.ok_or("Missing source start record.")?;
+        let cash = debug.cash.unwrap_or(current.cash);
+        if debug.place.is_none() && debug.ship.is_none() && debug.items.is_none() {
+            nav.new_game = Some(NewGameState { cash, ..current });
+            return Ok(nav);
+        }
+        let ship = debug.ship.unwrap_or(current.ship);
+        nav.put_at(cache, debug.place, start_type, ship, cash)?;
+        Ok(nav)
+    }
+
+    /// Put the player at `place` (none: the port already docked at) in `ship`
+    /// with `cash`, as a new game would: on a bay of its pad, or inside the
+    /// station. Used by the debug start and the console's `goto`.
+    pub fn put_at(
+        &mut self,
+        cache: &VerifiedCache,
+        place: Option<crate::debug_start::Place>,
+        start_type: u8,
+        ship: u32,
+        cash: i32,
+    ) -> Result<(), String> {
+        self.new_game.ok_or("Missing source start record.")?;
+        let docked = self.docked;
+        self.debug_release();
+        if let Some(place) = place {
+            self.enter_system(cache, place.system)?;
+        }
+        let index = match place {
+            Some(place) => self
+                .bodies
+                .iter()
+                .position(|body| body.kind.is_place() && body.slot == place.slot)
+                .ok_or("That port is not in its system.")?,
+            None => docked.ok_or("The start has no port.")?,
+        };
+        let orbital = self.bodies[index].kind == Kind::Station;
+        // Start types 3 and 1 are the source's docked and pad arms; type 1
+        // does not turn the ship round as Hope's hangar pad does.
+        let start_type = if orbital {
+            3
+        } else if place.is_some() || start_type == 3 {
+            1
+        } else {
+            start_type
+        };
+        let spec = crate::boot::StartSpec::get(start_type)?;
+        let records = cache
+            .asset("base:model/records")
+            .ok_or("no model records")?;
+        let stats = cache.asset("base:ship/stats").ok_or("no ship statistics")?;
+        let radius = ffe_core::objects::ModelInfo::read(records, stats, ship)
+            .ok_or("The ship has no model record.")?
+            .radii()
+            .1 as i32;
+        let body = &self.bodies[index];
+        let mut port = ffe_core::traffic::Starport::new(body.bays);
+        let (bay, offset) = if orbital {
+            port.pads[0] = PLAYER;
+            (0, [0; 3])
+        } else {
+            port.pads[1] = 0xff;
+            let bay = port.allocate(PLAYER);
+            port.pads[1] = 0;
+            let bay = bay.ok_or("That port has no free bay.")?.index;
+            let pads = self.pads.as_ref().ok_or("no pad tables")?;
+            (bay, body.pad_offset(pads, bay, radius, false)?)
+        };
+        let seat: [i64; 3] = std::array::from_fn(|k| body.position[k].wrapping_add(offset[k]));
+        let launch_axis = body.orientation[2];
+        self.docked = Some(index);
+        self.traffic.clear();
+        self.traffic.insert(index, port);
+        self.new_game = Some(NewGameState {
+            start_type,
+            player_state: if orbital { 0x2a } else { 0x30 },
+            player_index: spec.player,
+            cash,
+            ship,
+            cargo: self.cargo_space(cache, ship).max(0),
+            acceleration: NEW_GAME_ACCELERATION,
+            bay,
+            seat,
+            // The hold is the hull's own, less everything fitted.
+            bought: true,
+        });
+        if orbital {
+            self.altitude = i32::MAX;
+        }
+        self.player_at = seat;
+        self.ships.clear();
+        self.spawned = None;
+        self.spawn_traffic(cache, seat, launch_axis);
+        Ok(())
+    }
+
+    /// Cut the ship loose from whatever holds it: a pad, a landing, a launch or
+    /// a docking sequence. For the debug console, which then places it itself.
+    pub fn debug_release(&mut self) {
+        self.landed = None;
+        self.takeoff = None;
+        self.sequence = None;
+        self.docked = None;
+        self.target = None;
+        self.locked = None;
+        self.final_leg = false;
+        self.launch_cleared = false;
+        self.clearance_granted = false;
+        self.warned_at = None;
+    }
+
+    /// `jollyroger`: three pirates about 4 km from `player` (system
+    /// millimetres), ahead along `axes` (right, up, nose), already attacking.
+    /// Returns how many there are.
+    pub fn debug_pirates(
+        &mut self,
+        cache: &VerifiedCache,
+        player: [i64; 3],
+        axes: [[f64; 3]; 3],
+    ) -> usize {
+        let mut made = 0;
+        for (side, up) in [(-1.0_f64, 0.0_f64), (0.0, 0.5), (1.0, -0.2)] {
+            let mut rng = self.random;
+            let Some(Some(outfit)) = self.with_spawn_world(cache, |world, _| {
+                ffe_core::spawn::create(npc::Role::Pirate.f773_type(), world, &mut rng)
+            }) else {
+                continue;
+            };
+            self.random = rng;
+            let Some(mut spec) = crate::ships::npc_spec(cache, outfit.model) else {
+                continue;
+            };
+            spec.model = outfit.model;
+            let id = self.ships.iter().map(|ship| ship.id + 1).max().unwrap_or(0);
+            let type_name = spec.name.clone();
+            spec.name = format!("{} {}", spec.name, id + 1);
+            let position = std::array::from_fn(|k| {
+                let away = axes[2][k] * 4_000_000.0
+                    + axes[0][k] * side * 800_000.0
+                    + axes[1][k] * up * 600_000.0;
+                player[k].wrapping_add(away as i64)
+            });
+            let mut ship_rng = npc::Random::new(outfit.seed, id.wrapping_add(1));
+            let mut ship =
+                NpcShip::new(&spec, npc::Role::Pirate, position, position, &mut ship_rng);
+            ship.apply_outfit(&outfit);
+            ship.type_name = type_name;
+            ship.id = id;
+            ship.hostile = true;
+            ship.state = npc::State::Attack;
+            ship.forward = axes[2].map(|v| -v);
+            ship.up = axes[1];
+            self.ships.push(ship);
+            self.sync_object_slots();
+            made += 1;
+        }
+        made
     }
 
     /// This navigator's serialisable state. The system is identified by its
@@ -3761,6 +4155,7 @@ impl Navigator {
                     drift: self.drift,
                     skips: self.skips,
                     frame: self.frame.filter(|index| *index < self.bodies.len()),
+                    orbit: self.orbit,
                     script_ship_serial: self.script_ship_serial,
                 }),
             }),
@@ -3771,7 +4166,21 @@ impl Navigator {
     /// docked at the system's first place. The DOS file's own docking state is
     /// not decoded, so a commander saved in flight starts docked (recorded).
     pub fn relocate_docked(&mut self, cache: &VerifiedCache, code: u32) -> Result<(), String> {
-        if code != 0 && self.entries[self.current].params.code != code {
+        if code != 0 {
+            self.enter_system(cache, code)?;
+        }
+        let place = self
+            .bodies
+            .iter()
+            .position(|body| body.kind.is_place())
+            .ok_or("The imported commander's system has no starport.")?;
+        self.docked = Some(place);
+        Ok(())
+    }
+
+    /// Be in system `code`, generating it if it is not on offer.
+    fn enter_system(&mut self, cache: &VerifiedCache, code: u32) -> Result<(), String> {
+        if self.entries[self.current].params.code != code {
             let index = match self
                 .entries
                 .iter()
@@ -3786,12 +4195,6 @@ impl Navigator {
             };
             self.jump(cache, index)?;
         }
-        let place = self
-            .bodies
-            .iter()
-            .position(|body| body.kind.is_place())
-            .ok_or("The imported commander's system has no starport.")?;
-        self.docked = Some(place);
         Ok(())
     }
 
@@ -4010,6 +4413,11 @@ impl Navigator {
             nav.drift = saved.drift;
             nav.skips = saved.skips;
             nav.frame = saved.frame;
+            nav.orbit = saved.orbit.filter(|&index| {
+                nav.bodies
+                    .get(index)
+                    .is_some_and(|body| matches!(body.kind, Kind::Planet | Kind::Moon | Kind::Star))
+            });
             nav.script_ship_serial = saved.script_ship_serial;
             for (code, index, _) in &saved.offers {
                 if *code == save.system_code
@@ -4601,6 +5009,17 @@ impl Navigator {
         Some(tables.tech_level(self.entries[self.current].params.code))
     }
 
+    /// The current system's patrol byte (`Details::bytes[1]`): F688's
+    /// pirate-group count source and the galaxy map's danger rating. Port
+    /// addition for the Modern threat scaling; `None` without system tables.
+    pub fn patrol(&self, cache: &VerifiedCache) -> Option<u32> {
+        let blob = cache.asset("base:world/system-tables")?;
+        let tables = Tables::new(blob).ok()?;
+        Some(u32::from(
+            tables.details(self.entries[self.current].params.code).bytes[1],
+        ))
+    }
+
     /// The market of station `index`: generated on the first visit (F622's loop for one
     /// station, from a stream seeded by the system and the station, so a market is the
     /// same whenever it is first seen), and brought up to the day by the daily drift
@@ -4611,6 +5030,17 @@ impl Navigator {
         cache: &VerifiedCache,
         index: usize,
     ) -> Result<&mut StationMarket, String> {
+        let key = (self.entries[self.current].params.code, index);
+        let station = self.market_now(cache, index)?;
+        self.saved_markets.remove(&key);
+        let slot = self.markets.entry(key).or_insert_with(|| station.clone());
+        *slot = station;
+        Ok(slot)
+    }
+
+    /// The market [`Self::market`] would show now, found without creating or ageing the
+    /// station's, so that looking changes nothing.
+    pub fn market_now(&self, cache: &VerifiedCache, index: usize) -> Result<StationMarket, String> {
         let day = self.day();
         let code = self.entries[self.current].params.code;
         let (population, danger, flags) = self.conditions(cache)?;
@@ -4622,11 +5052,9 @@ impl Navigator {
         let tables = MarketTables::new(&self.market_tables)
             .map_err(|_| "this cache has no market tables (cache v20)".to_owned())?;
         let key = (code, index);
-        if let Some(saved) = self
-            .saved_markets
-            .remove(&key)
-            .filter(|_| !self.markets.contains_key(&key))
-        {
+        let mut station = if let Some(station) = self.markets.get(&key) {
+            station.clone()
+        } else if let Some(saved) = self.saved_markets.get(&key) {
             let mut market = Market {
                 entries: [ffe_core::market::Entry::default(); ffe_core::market::GOODS],
             };
@@ -4638,34 +5066,29 @@ impl Navigator {
                 entry.stock = *stock;
                 entry.price = *price;
             }
-            self.markets.insert(
-                key,
-                StationMarket {
-                    market,
-                    rng: RandomState::new(saved.random[0], saved.random[1]),
-                    day: saved.day,
-                    population,
-                    danger,
-                    flags,
-                },
-            );
-        }
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.markets.entry(key) {
+            StationMarket {
+                market,
+                rng: RandomState::new(saved.random[0], saved.random[1]),
+                day: saved.day,
+                population,
+                danger,
+                flags,
+            }
+        } else {
             let mut rng = RandomState::new(
                 code ^ 0x4d41_524b,
                 (index as u32 + 1).wrapping_mul(0x9e37_79b9),
             );
             let market = Market::generate(&tables, &conditions, &mut rng)?;
-            slot.insert(StationMarket {
+            StationMarket {
                 market,
                 rng,
                 day,
                 population,
                 danger,
                 flags,
-            });
-        }
-        let station = self.markets.get_mut(&key).expect("just made");
+            }
+        };
         for _ in (station.day + 1)..=day {
             station.daily(&tables)?;
         }
@@ -4679,7 +5102,7 @@ impl Navigator {
     pub fn company_name(&self, cache: &VerifiedCache, seed: u32) -> Option<String> {
         let names = Names::new(cache.asset("base:text/names")?).ok()?;
         let bytes = names.generate(0x0d, seed)?;
-        Some(String::from_utf8_lossy(&bytes).trim().to_owned())
+        Some(crate::modern::text(&bytes).trim().to_owned())
     }
 
     /// F233's event-5 smuggling scan: `random & 7 < DATA_009010` (the system
@@ -4754,6 +5177,43 @@ impl Navigator {
         index: usize,
     ) -> Result<&mut StationOffers, String> {
         let day = self.day();
+        let key = (self.entries[self.current].params.code, index);
+        if !self.offers.contains_key(&key) {
+            let made = self.new_offers(cache, index)?;
+            self.boards.remove(&key);
+            self.offers.insert(key, made);
+        }
+        let offers = self.offers.get_mut(&key).ok_or("no such station")?;
+        for d in (offers.day + 1)..=day {
+            offers.daily(cache, d);
+        }
+        offers.day = offers.day.max(day);
+        Ok(offers)
+    }
+
+    /// The hulls [`Self::station_offers`] would list now, found without creating or
+    /// ageing the station's offers, so that looking changes nothing.
+    pub fn hulls_on_sale(
+        &self,
+        cache: &VerifiedCache,
+        index: usize,
+    ) -> Result<Vec<(u32, u16)>, String> {
+        let day = self.day();
+        let key = (self.entries[self.current].params.code, index);
+        let mut offers = match self.offers.get(&key) {
+            Some(offers) => offers.clone(),
+            None => self.new_offers(cache, index)?,
+        };
+        for d in (offers.day + 1)..=day {
+            offers.daily(cache, d);
+        }
+        Ok(offers.hulls)
+    }
+
+    /// A station's offers as first made, from the board drawn on entering the system
+    /// when there is one.
+    fn new_offers(&self, cache: &VerifiedCache, index: usize) -> Result<StationOffers, String> {
+        let day = self.day();
         let code = self.entries[self.current].params.code;
         let blob = cache
             .asset("base:world/system-tables")
@@ -4786,69 +5246,61 @@ impl Navigator {
             names: names.as_ref(),
         };
         let key = (code, index);
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.offers.entry(key) {
-            let mut rng = npc::Random::new(
-                code ^ 0x4253_5342,
-                (index as u32 + 1).wrapping_mul(0x9e37_79b9),
-            );
-            let (posts, hulls) = if let Some(board) = self.boards.remove(&key) {
-                // F622's draw from the shared pair, made when the system was
-                // entered: the board's entries and F634's ship queue.
-                let absolute = day + 0x0012_1cf7;
-                let market_tables = MarketTables::new(&self.market_tables).ok();
-                let commodity = |good: usize| {
-                    market_tables
-                        .as_ref()
-                        .and_then(|tables| tables.name(good))
-                        .unwrap_or("goods")
-                        .to_owned()
-                };
-                let posts = board
-                    .entries
-                    .iter()
-                    .map(|raw| bulletin::post_from_raw(raw, absolute, &world, &commodity))
-                    .collect();
-                let hulls = board
-                    .ships
-                    .iter()
-                    .map(|(word, model)| (*model, *word))
-                    .collect();
-                (posts, hulls)
-            } else {
-                let posts = bulletin::generate(&mut rng, &world, day);
-                let hulls = shipyard::stock(
-                    &mut rng,
-                    (details.allegiance >> 6) as u16,
-                    market.population,
-                    details.bytes[1],
-                    details.bytes[3],
-                    starports,
-                );
-                (posts, hulls)
+        let mut rng = npc::Random::new(
+            code ^ 0x4253_5342,
+            (index as u32 + 1).wrapping_mul(0x9e37_79b9),
+        );
+        let (posts, hulls) = if let Some(board) = self.boards.get(&key) {
+            // F622's draw from the shared pair, made when the system was
+            // entered: the board's entries and F634's ship queue.
+            let absolute = day + 0x0012_1cf7;
+            let market_tables = MarketTables::new(&self.market_tables).ok();
+            let commodity = |good: usize| {
+                market_tables
+                    .as_ref()
+                    .and_then(|tables| tables.name(good))
+                    .unwrap_or("goods")
+                    .to_owned()
             };
-            slot.insert(StationOffers {
-                posts,
-                hulls,
-                rng,
-                day,
-                code,
-                name,
-                station_name,
-                destinations,
-                population: market.population,
-                danger: market.danger,
-                allegiance: (details.allegiance >> 6) as u16,
-                military: details.bytes[1],
-                civil: details.bytes[3],
+            let posts = board
+                .entries
+                .iter()
+                .map(|raw| bulletin::post_from_raw(raw, absolute, &world, &commodity))
+                .collect();
+            let hulls = board
+                .ships
+                .iter()
+                .map(|(word, model)| (*model, *word))
+                .collect();
+            (posts, hulls)
+        } else {
+            let posts = bulletin::generate(&mut rng, &world, day);
+            let hulls = shipyard::stock(
+                &mut rng,
+                (details.allegiance >> 6) as u16,
+                market.population,
+                details.bytes[1],
+                details.bytes[3],
                 starports,
-            });
-        }
-        let offers = self.offers.get_mut(&key).expect("just made");
-        for d in (offers.day + 1)..=day {
-            offers.daily(cache, d);
-        }
-        offers.day = offers.day.max(day);
-        Ok(offers)
+            );
+            (posts, hulls)
+        };
+        Ok(StationOffers {
+            posts,
+            hulls,
+            rng,
+            day,
+            code,
+            name,
+            station_name,
+            destinations,
+            population: market.population,
+            danger: market.danger,
+            allegiance: (details.allegiance >> 6) as u16,
+            military: details.bytes[1],
+            civil: details.bytes[3],
+            starports,
+        })
     }
 
     /// The days crossed since the last call, as the original's absolute day
@@ -5466,13 +5918,35 @@ impl Navigator {
 
     /// F655 at station `index`: the player's docking request.
     pub fn request_clearance_at(&mut self, index: usize) -> Reply {
+        // A pirate outpost has no docking service, and says so.
+        if self.bodies.get(index).is_some_and(|body| body.outpost) {
+            return Reply::Unwelcome;
+        }
         // F655: the player's outstanding fine at this starport (0x2710 refuses).
         let owes = self.fine_at(index);
         let reply = self.player_docking(index, owes);
-        if matches!(reply, Reply::Granted(bay) if bay.fresh) {
-            self.clearance_granted = true;
+        match reply {
+            Reply::Granted(bay) => {
+                self.queued_clearance = None;
+                if bay.fresh {
+                    self.clearance_granted = true;
+                }
+            }
+            Reply::Busy | Reply::Full if self.docking_queue => {
+                // enhancement-30: keep the request; tick_traffic asks again.
+                self.queued_clearance = Some(QueuedClearance {
+                    station: index,
+                    retry: CLEARANCE_RETRY_SECONDS,
+                });
+            }
+            _ => self.queued_clearance = None,
         }
         reply
+    }
+
+    /// `enhancement-30`: a refused clearance request is waiting for a retry.
+    pub fn clearance_queued(&self) -> bool {
+        self.queued_clearance.is_some()
     }
 
     /// F655 for the player at `index`, with the enhancements' ways past a
@@ -5491,6 +5965,10 @@ impl Navigator {
                 || (self.mission_fixes && self.launch_bay_holder(index)))
         {
             reply = self.starport(index).request_docking(PLAYER, true, owes);
+        }
+        if matches!(reply, Reply::Granted(_)) {
+            // enhancement-30: any path that wins a bay answers the queue.
+            self.queued_clearance = None;
         }
         reply
     }
@@ -5553,6 +6031,24 @@ impl Navigator {
         true
     }
 
+    /// What expanding the scripts' texts writes here, so that a reading made only for
+    /// display can put it back.
+    pub(crate) fn text_state(&self) -> TextState {
+        TextState {
+            random: self.random,
+            legal: self.legal,
+            career: self.career,
+            script_ship_serial: self.script_ship_serial,
+        }
+    }
+
+    pub(crate) fn restore_text_state(&mut self, kept: TextState) {
+        self.random = kept.random;
+        self.legal = kept.legal;
+        self.career = kept.career;
+        self.script_ship_serial = kept.script_ship_serial;
+    }
+
     /// `enhancement-7` (fix 1): the navigator id the next script ship gets.
     /// With the toggle on the id continues above every id used in any system,
     /// so a mission's saved target id cannot name an unrelated ship after a
@@ -5612,6 +6108,7 @@ impl Navigator {
 
     /// Give clearance up again (F651).
     pub fn cancel_clearance(&mut self) -> bool {
+        self.queued_clearance = None;
         let Some(index) = (0..self.bodies.len()).find(|i| self.cleared(*i)) else {
             return false;
         };
@@ -5632,6 +6129,7 @@ impl Navigator {
         self.ship_lock = None;
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.skips = 0;
         self.sequence = Some(Sequence {
             station: index,
@@ -5791,6 +6289,7 @@ impl Navigator {
         self.ship_lock = None;
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.skips = 0;
         self.landed = Some(Landed {
             landing: Landing::on_surface(),
@@ -5870,6 +6369,7 @@ impl Navigator {
         self.ship_lock = None;
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.skips = 0;
         self.landed = Some(Landed {
             landing: Landing::at_starport(),
@@ -6078,7 +6578,7 @@ impl Navigator {
             .bodies
             .iter()
             .enumerate()
-            .filter(|(_, body)| body.kind.is_place())
+            .filter(|(_, body)| body.kind.is_place() && !body.outpost)
             .map(|(index, body)| Anchor {
                 position: body.position,
                 radius: body.radius,
@@ -6611,6 +7111,113 @@ impl Navigator {
         given
     }
 
+    pub(crate) fn surface_bays_available(&self, index: usize) -> usize {
+        self.traffic.get(&index).map_or_else(
+            || {
+                (usize::from(self.bodies[index].bays.min(7)) + 1)
+                    .saturating_sub(self.surface_bay_reserve)
+            },
+            |port| {
+                port.free_bays()
+                    .saturating_sub(self.surface_empty_reserve(port))
+            },
+        )
+    }
+
+    fn surface_empty_reserve(&self, port: &Starport) -> usize {
+        self.surface_bay_reserve
+            .saturating_sub(usize::from(port.bay_of(PLAYER).is_some()))
+    }
+
+    fn ambient_surface_ship(ship: &NpcShip) -> bool {
+        ship.contract.is_none()
+            && ship.script_target == 0
+            && (ship.life.is_some() || matches!(ship.role, npc::Role::Trader | npc::Role::Shuttle))
+    }
+
+    pub(crate) fn orbital_freighter(ship: &NpcShip) -> bool {
+        npc::SHIP_TYPES[0xf].contains(&ship.model)
+    }
+
+    pub fn parked_surface_npc(&self, ship: &NpcShip) -> Option<([i64; 3], [[f64; 3]; 3])> {
+        if self.surface_bay_reserve == 0
+            || !matches!(ship.state, npc::State::Docked | npc::State::Launch)
+            || Self::orbital_freighter(ship)
+        {
+            return None;
+        }
+        let body = self.bodies.get(ship.station?)?;
+        if !body.open_air {
+            return None;
+        }
+        Some((
+            self.npc_pad_seat(ship.station?, ship.bay?, ship)?,
+            body.orientation,
+        ))
+    }
+
+    pub(crate) fn stagger_surface_departures(&mut self, index: usize) {
+        let mut delay = 35.0;
+        for ship in &mut self.ships {
+            if ship.station == Some(index)
+                && ship.state == npc::State::Docked
+                && Self::ambient_surface_ship(ship)
+            {
+                ship.dock_timer = ship.dock_timer.min(delay);
+                delay += 40.0;
+            }
+        }
+    }
+
+    fn surface_docking_allowed(&self, index: usize, ship: &NpcShip) -> bool {
+        self.surface_bay_reserve == 0
+            || self.bodies[index].kind != Kind::Starport
+            || !Self::ambient_surface_ship(ship)
+            || (!Self::orbital_freighter(ship)
+                && (self.surface_bays_available(index) != 0
+                    || self
+                        .traffic
+                        .get(&index)
+                        .is_some_and(|port| port.bay_of(npc::traffic_id(ship.id)).is_some())))
+    }
+
+    /// Bring a full port back to the new reserve by sending real departures.
+    pub(crate) fn reconcile_surface_reserve(&mut self) {
+        if self.surface_bay_reserve == 0 {
+            return;
+        }
+        for (index, port) in &self.traffic {
+            let body = &self.bodies[*index];
+            if body.kind != Kind::Starport {
+                continue;
+            }
+            let launching = self
+                .ships
+                .iter()
+                .filter(|ship| {
+                    ship.station == Some(*index)
+                        && ship.state == npc::State::Launch
+                        && ship.bay.is_some()
+                })
+                .count();
+            let mut needed = self
+                .surface_empty_reserve(port)
+                .saturating_sub(port.free_bays() + launching);
+            for ship in &mut self.ships {
+                if ship.station != Some(*index)
+                    || ship.state != npc::State::Docked
+                    || !Self::ambient_surface_ship(ship)
+                {
+                    continue;
+                }
+                if needed > 0 || Self::orbital_freighter(ship) {
+                    ship.dock_timer = 0.;
+                    needed = needed.saturating_sub(1);
+                }
+            }
+        }
+    }
+
     fn occupy_station_bays(&mut self, ships: &mut Vec<NpcShip>) {
         let mut keep = Vec::with_capacity(ships.len());
         for mut ship in ships.drain(..) {
@@ -6627,6 +7234,9 @@ impl Navigator {
                 .get(index)
                 .is_some_and(|body| body.kind.is_place())
             {
+                continue;
+            }
+            if !self.surface_docking_allowed(index, &ship) {
                 continue;
             }
             let id = npc::traffic_id(ship.id);
@@ -6802,6 +7412,10 @@ impl Navigator {
         };
         let mut candidates: Vec<ffe_core::frames::FrameBody> = Vec::new();
         for body in &self.bodies {
+            // The outpost shares its world's slot; one candidate per slot.
+            if body.outpost {
+                continue;
+            }
             if let Ok(slot) = u8::try_from(body.slot) {
                 let parent = body
                     .parent
@@ -7038,6 +7652,7 @@ impl Navigator {
             }
         }
         for ship in &mut self.ships {
+            ship.pursuit = self.pursuit;
             if let Some(leader) = ship.leader {
                 if calling.contains(&leader) {
                     ship.join_attack();
@@ -7099,6 +7714,25 @@ impl Navigator {
         } else {
             &[]
         };
+        let mut dogfight_frame_changes = HashMap::new();
+        if self.pursuit.dogfights {
+            let player_frame = self.player_frame_slot();
+            for ship in self.ships.iter().filter(|ship| {
+                ship.alive() && ship.role == npc::Role::Pirate && ship.frame_parent != player_frame
+            }) {
+                dogfight_frame_changes
+                    .entry(ship.frame_parent)
+                    .or_insert_with(|| self.frame_change(player_frame, ship.frame_parent));
+            }
+        }
+        // The worlds a ship must not fly into. A traffic orbit round a surface
+        // port is a sphere about it, and its lower half is under the ground.
+        let ground_bodies: Vec<([i64; 3], i64)> = self
+            .bodies
+            .iter()
+            .filter(|body| matches!(body.kind, Kind::Planet | Kind::Moon))
+            .map(|body| (body.position, body.inner_radius))
+            .collect();
         for (ship, station) in self.ships.iter_mut().zip(stations.iter()) {
             if pirates_idle && ship.role == npc::Role::Pirate {
                 continue;
@@ -7129,9 +7763,20 @@ impl Navigator {
             // order (PAR-17): lend it to the ship for its tick.
             ship.missile_rng = self.random.state();
             ship.pursuit = self.pursuit;
+            if ship.role == npc::Role::Pirate {
+                if let Some(change) = dogfight_frame_changes.get(&ship.frame_parent) {
+                    for (speed, delta) in ship.pursuit.velocity.iter_mut().zip(change) {
+                        *speed = speed
+                            .saturating_add((delta / npc::MM_PER_VELOCITY_UNIT).round() as i32);
+                    }
+                }
+            }
             // `DATA_008839` is one global: every fighting ship relaxes towards it (F726).
             ship.combat_velocity = self.pursuit.combat_velocity;
             ship.tick_with_station(seconds, tics, aim, escort, station.as_ref(), &mut requests);
+            if ship.alive() {
+                lift_above_ground(&mut ship.position, &ground_bodies);
+            }
             if ship.take_placed() {
                 placed.push((ship.id, ship.position, ship.axes(), ship.motion.velocity));
             }
@@ -7419,6 +8064,7 @@ impl Navigator {
             if ship.state == ffe_core::npc::State::Escaped {
                 events.push(ShipEvent::Escaped {
                     name: ship.name.clone(),
+                    hostile: ship.hostile,
                 });
                 // F761/F738: the ship becomes its own hyperspace cloud until it
                 // arrives elsewhere. The port's ships have no destination, so
@@ -7497,6 +8143,34 @@ impl Navigator {
             })
     }
 
+    /// The selected attacker, or the nearest one if there is no combat lock.
+    pub fn dogfight_threat(&self, player: [i64; 3]) -> Option<&NpcShip> {
+        self.ships
+            .iter()
+            .filter(|ship| {
+                ship.role == npc::Role::Pirate
+                    && ship.alive()
+                    && ship.in_combat
+                    && ship.hostile
+                    && ship.npc_target.is_none()
+                    && matches!(ship.state, npc::State::Attack | npc::State::Pass)
+            })
+            .min_by_key(|ship| {
+                let squared = (0..3)
+                    .map(|axis| (ship.position[axis] as f64 - player[axis] as f64).powi(2))
+                    .sum::<f64>();
+                (self.ship_lock != Some(ship.id), squared as u64, ship.id)
+            })
+    }
+
+    pub fn dogfight_closing_speed(&self, ship: &NpcShip, player: [i64; 3]) -> f64 {
+        let drift = self.frame_change(self.player_frame_slot(), ship.frame_parent);
+        let velocity = std::array::from_fn(|axis| {
+            f64::from(self.pursuit.velocity[axis]) * npc::MM_PER_VELOCITY_UNIT + drift[axis]
+        });
+        ship.closing_speed(player, velocity)
+    }
+
     /// The station-traffic snapshot for a ship's destination (F745's target, F650's
     /// bay, F657's clearance and F865's door). `None` when the ship has no station
     /// or the destination is not a place to dock.
@@ -7511,9 +8185,14 @@ impl Navigator {
         // the body's `PhysObj` overlay, written from the live traffic record.
         let record = self.station_record(index);
         let bay = record.as_ref().and_then(|port| port.bay_of(id));
-        let pad = bay.and_then(|bay| self.pad_point(index, bay));
+        let pad = bay.and_then(|bay| self.npc_pad_seat(index, bay, ship));
         let (front, radius, axis) = match self.port(index) {
             Some(port) => (port.front, port.radius, port.axis),
+            None if self.surface_bay_reserve != 0 && body.kind == Kind::Starport => {
+                let front = self.starport_approach();
+                let up = unit([body.rows[3], body.rows[4], body.rows[5]].map(f64::from));
+                (front, body.radius as f64, up)
+            }
             None => {
                 let radius = body.radius as f64;
                 (0.25 * radius, radius, unit(body.orientation[2]))
@@ -7538,11 +8217,26 @@ impl Navigator {
     /// F650's pad point for an open-air starport (`ffe_core::pads`); indoor
     /// stations have no visible pad, so the traffic uses the slot instead.
     fn pad_point(&self, index: usize, bay: u16) -> Option<[i64; 3]> {
+        self.surface_pad_seat(index, bay, 0)
+    }
+
+    fn npc_pad_seat(&self, index: usize, bay: u16, ship: &NpcShip) -> Option<[i64; 3]> {
+        let radius = if self.surface_bay_reserve != 0 {
+            ship.collision_radius as i32
+        } else {
+            0
+        };
+        self.surface_pad_seat(index, bay, radius)
+    }
+
+    fn surface_pad_seat(&self, index: usize, bay: u16, radius: i32) -> Option<[i64; 3]> {
         let body = self.bodies.get(index)?;
         if !body.open_air {
             return None;
         }
-        let offset = body.pad_offset(self.pads.as_ref()?, bay, 0, false).ok()?;
+        let offset = body
+            .pad_offset(self.pads.as_ref()?, bay, radius, false)
+            .ok()?;
         Some(std::array::from_fn(|axis| {
             body.position[axis].wrapping_add(offset[axis])
         }))
@@ -7554,16 +8248,45 @@ impl Navigator {
         match request {
             npc::DockRequest::Request { ship, station } => {
                 let id = npc::traffic_id(ship);
-                let reply = self.starport(station).request_docking(id, false, 0);
+                if self.surface_bay_reserve != 0
+                    && self.bodies[station].kind == Kind::Starport
+                    && self.ships.iter().any(|record| {
+                        record.id == ship
+                            && Self::ambient_surface_ship(record)
+                            && Self::orbital_freighter(record)
+                    })
+                {
+                    self.send_to_orbit(ship, station);
+                    return;
+                }
+                let allowed = self
+                    .ships
+                    .iter()
+                    .find(|record| record.id == ship)
+                    .is_some_and(|record| self.surface_docking_allowed(station, record));
+                let reply = if allowed {
+                    self.starport(station).request_docking(id, false, 0)
+                } else {
+                    Reply::Full
+                };
+                if let Reply::Granted(bay) = reply {
+                    if bay.fresh {
+                        self.surface_atc_grant(ship, station, Some(bay.index));
+                    }
+                }
                 let pad = match reply {
-                    Reply::Granted(bay) => self.pad_point(station, bay.index),
+                    Reply::Granted(bay) => self
+                        .ships
+                        .iter()
+                        .find(|record| record.id == ship)
+                        .and_then(|record| self.npc_pad_seat(station, bay.index, record)),
                     _ => None,
                 };
                 if let Some(record) = self.ships.iter_mut().find(|record| record.id == ship) {
                     match reply {
                         Reply::Granted(bay) => record.begin_approach(bay.index, pad),
                         Reply::Busy | Reply::Full => record.dock_retry = npc::DOCK_RETRY_SECONDS,
-                        Reply::Fined => {}
+                        Reply::Fined | Reply::Unwelcome => {}
                     }
                 }
             }
@@ -7576,7 +8299,15 @@ impl Navigator {
                     .map_or([0; 3], |body| body.position);
                 if let Some(record) = self.ships.iter_mut().find(|record| record.id == ship) {
                     if touched {
-                        record.begin_docked(record.pad.unwrap_or(seat));
+                        let seat = record.pad.unwrap_or(seat);
+                        if self.surface_bay_reserve != 0
+                            && self.bodies[station].kind == Kind::Starport
+                            && Self::ambient_surface_ship(record)
+                        {
+                            record.begin_docked_for(seat, 80.0 + f64::from(ship % 90));
+                        } else {
+                            record.begin_docked(seat);
+                        }
                     } else {
                         record.touch_failed();
                     }
@@ -7590,6 +8321,9 @@ impl Navigator {
             npc::DockRequest::Launch { ship, station } => {
                 let id = npc::traffic_id(ship);
                 let granted = self.starport(station).request(id);
+                if granted {
+                    self.surface_atc_grant(ship, station, None);
+                }
                 if let Some(record) = self.ships.iter_mut().find(|record| record.id == ship) {
                     if granted {
                         record.state = npc::State::Launch;
@@ -7601,8 +8335,38 @@ impl Navigator {
             }
             npc::DockRequest::Release { ship, station } => {
                 self.starport(station).release(npc::traffic_id(ship));
+                if self.surface_bay_reserve != 0 && self.bodies[station].kind == Kind::Starport {
+                    if let Some(record) = self.ships.iter_mut().find(|record| record.id == ship) {
+                        if record.state == npc::State::Depart
+                            && record
+                                .life
+                                .is_some_and(|life| life.reason == npc::LifeReason::SurfaceService)
+                        {
+                            record.dock_wait = 20.0;
+                        }
+                    }
+                }
             }
             npc::DockRequest::ChooseStation { ship, station } => {
+                if self.surface_bay_reserve != 0 {
+                    if let Some(record) = self.ships.iter_mut().find(|record| record.id == ship) {
+                        if record
+                            .life
+                            .is_some_and(|life| life.reason == npc::LifeReason::SurfaceService)
+                            && self
+                                .bodies
+                                .get(station)
+                                .is_some_and(|body| body.kind == Kind::Starport)
+                        {
+                            record.begin_transit(station, self.bodies[station].position);
+                            return;
+                        }
+                        if Self::orbital_freighter(record) {
+                            self.send_to_orbit(ship, station);
+                            return;
+                        }
+                    }
+                }
                 // F761: `if (F775(p1) && F775(p1)) { F762(p1); return; }`.
                 // The second F775 only runs when the first succeeded. A failed
                 // F775 leaves `+0xf2` holding the last F857 candidate it drew
@@ -7720,6 +8484,49 @@ impl Navigator {
                 }
             }
         }
+    }
+
+    fn send_to_orbit(&mut self, ship: u32, from: usize) {
+        let next = self
+            .bodies
+            .iter()
+            .enumerate()
+            .cycle()
+            .skip(from + 1)
+            .take(self.bodies.len())
+            .find(|(_, body)| body.kind == Kind::Station && !body.outpost);
+        if let Some(record) = self.ships.iter_mut().find(|record| record.id == ship) {
+            if let Some((index, body)) = next {
+                record.begin_transit(index, body.position);
+            } else {
+                record.escape();
+            }
+        }
+    }
+
+    fn surface_atc_grant(&mut self, ship: u32, station: usize, bay: Option<u16>) {
+        let body = &self.bodies[station];
+        if self.surface_bay_reserve == 0
+            || body.kind != Kind::Starport
+            || self.docked.or_else(|| self.landed_body()) != Some(station)
+        {
+            return;
+        }
+        let Some(record) = self.ships.iter().find(|record| record.id == ship) else {
+            return;
+        };
+        if Self::orbital_freighter(record) {
+            return;
+        }
+        let callsign = if record.registration.is_empty() {
+            record.name.clone()
+        } else {
+            format!("{} {}", record.type_name, record.registration)
+        };
+        self.surface_atc.push((
+            station,
+            surface_atc_exchange(&callsign, &body.name, bay.is_some(), Ok(bay)),
+        ));
     }
 
     /// F761/F762: the next station to trade with. The original draws a random
@@ -8681,6 +9488,16 @@ impl Navigator {
         let velocity = ship.velocity;
         let cargo = ship.cargo;
         let mass = ship.damage.mass;
+        let outpost_guard = ship.outpost_guard;
+        let seed = ship.seed;
+        let loot = outpost_guard.is_some() && seed as u32 % 4 != 0;
+        let luxury = self
+            .market_tables()
+            .and_then(|tables| {
+                (0..ffe_core::market::NAMES)
+                    .find(|index| tables.name(*index) == Some("Luxury Goods"))
+            })
+            .unwrap_or(0);
         let speed = velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
         if let Some(ship) = self.ships.iter_mut().find(|ship| ship.id == id) {
             ship.last_hit_by = Some(npc::PLAYER_ATTACKER);
@@ -8700,6 +9517,24 @@ impl Navigator {
                 effect.set_mass(mass);
             }
             self.push_burst(burst);
+            // A pirate outpost's garrison carries stolen high-value cargo: most
+            // guards leave two canisters for the scoop. Port addition.
+            if loot {
+                let word = ffe_core::effects::JETTISON_CARGO
+                    .get(luxury)
+                    .map_or(luxury as u16, |code| u16::from(*code));
+                for _ in 0..2 {
+                    let pod = effects::canister(
+                        position,
+                        velocity,
+                        axes,
+                        [0.0; 3],
+                        word,
+                        &mut self.random,
+                    );
+                    self.effects.push(pod);
+                }
+            }
         }
         Some(attack)
     }
@@ -8868,6 +9703,45 @@ impl Navigator {
                 }
             }
         }
+        // enhancement-30: a refused request is asked again as time runs, so a
+        // ship leaving the station hands its bay to the waiting player. The
+        // grant is announced like a fresh F655 grant (main plays the music and
+        // drops time to 1x from clearance_granted).
+        if self.docking_queue {
+            let due = match self.queued_clearance.as_mut() {
+                Some(queued) => {
+                    queued.retry -= seconds;
+                    queued.retry <= 0.0
+                }
+                None => false,
+            };
+            if due {
+                let station = self.queued_clearance.map_or(0, |queued| queued.station);
+                self.queued_clearance = None;
+                let in_range = self
+                    .bodies
+                    .get(station)
+                    .is_some_and(|body| distance(self.player_at, body.position) <= CLEARANCE_RANGE);
+                if in_range {
+                    let name = self.bodies[station].name.clone();
+                    if let Reply::Granted(bay) = self.request_clearance_at(station) {
+                        if self.surface_bay_reserve != 0
+                            && self.bodies[station].kind == Kind::Starport
+                        {
+                            self.surface_player_clearance = Some((station, bay.index, false));
+                        } else {
+                            self.notice = Some(format!(
+                                "{}: Clearance granted. Proceed to bay {}.",
+                                name,
+                                bay.index + 1
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            self.queued_clearance = None;
+        }
         let Some(mut sequence) = self.sequence else {
             return events;
         };
@@ -8935,6 +9809,7 @@ impl Navigator {
         self.ship_lock = None;
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.skips = 0;
     }
 
@@ -9027,15 +9902,198 @@ impl Navigator {
         // A transfer is a jump in the system frame; it cannot arrive landed.
         self.landed = None;
         self.takeoff = None;
+        self.orbit = None;
+    }
+
+    /// A Modern-only pirate outpost in a lawless system with no port. Each is a
+    /// station-shaped body that is never a docking place: it orbits a world and
+    /// shares that world's physics slot, so it has no docking or traffic
+    /// machinery of its own. The patrol byte decides how many (one to three).
+    /// Listed as `???` until the player finds it. Port addition.
+    fn add_pirate_outpost(&self, cache: &VerifiedCache, bodies: &mut Vec<Body>) {
+        if !self.pirate_outposts {
+            return;
+        }
+        if bodies
+            .iter()
+            .any(|body| matches!(body.kind, Kind::Station | Kind::Starport))
+        {
+            return;
+        }
+        let Some(blob) = cache.asset("base:world/system-tables") else {
+            return;
+        };
+        let Ok(tables) = Tables::new(blob) else {
+            return;
+        };
+        let details = tables.details(self.entries[self.current].params.code);
+        // The low six bits of the allegiance word are F843's government index.
+        // Indices 0 and 1 are the original's None/None (Anarchy) entries; both
+        // count as lawless until the exact index is pinned against the table.
+        if details.allegiance & 0x3f > 1 {
+            return;
+        }
+        // A busier pirate patrol (F688's `+6` byte) means more hideouts.
+        let wanted = outpost_count(details.bytes[1]);
+        let existing = bodies.iter().filter(|body| body.outpost).count();
+        if existing >= wanted {
+            return;
+        }
+        let used: Vec<usize> = bodies
+            .iter()
+            .filter(|body| body.outpost)
+            .filter_map(|body| body.parent)
+            .collect();
+        let hosts: Vec<usize> = bodies
+            .iter()
+            .enumerate()
+            .filter(|(index, body)| {
+                matches!(body.kind, Kind::Planet | Kind::Moon) && !used.contains(index)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for (n, host_index) in hosts.into_iter().take(wanted - existing).enumerate() {
+            let host = bodies[host_index].clone();
+            let away = host
+                .radius
+                .saturating_add(5_000_000 + 15_000_000 * n as i64);
+            let mut outpost = host.clone();
+            outpost.name = "???".to_owned();
+            outpost.kind = Kind::Station;
+            outpost.system_type = 0x20;
+            outpost.outpost = true;
+            outpost.parent = Some(host_index);
+            outpost.position = [
+                host.position[0],
+                host.position[1].saturating_add(away),
+                host.position[2],
+            ];
+            // Each hideout's garrison draws from its own seeded stream.
+            outpost.seed = host
+                .seed
+                .wrapping_add(((existing + n) as u32 + 1).wrapping_mul(0x9e37_79b9));
+            outpost.radius = 4_000_000;
+            outpost.inner_radius = 4_000_000;
+            // A hollowed asteroid reads as a hideout without a new art asset.
+            outpost.model = ffe_core::effects::ASTEROID_MODELS[0];
+            outpost.mass = 0;
+            outpost.class = 0;
+            outpost.open_air = false;
+            outpost.spin = 0;
+            outpost.bays = 0;
+            outpost.temperature = 0;
+            outpost.size_word = 0;
+            outpost.parent_frame = None;
+            outpost.orbit_centre = Some(host.position);
+            bodies.push(outpost);
+        }
+    }
+
+    /// Modern pirate outposts: when the player comes near one, its pirate
+    /// garrison launches once; clearing it marks the outpost spent. Each
+    /// outpost's seed drives its spawn, so it always sends the same ships and
+    /// the shared gameplay RNG is untouched. Port addition.
+    pub fn defend_outposts(&mut self, cache: &VerifiedCache, player: [i64; 3]) {
+        /// How near an outpost the player must come for its garrison (50 km).
+        const DEFEND_RANGE: f64 = 50_000_000.0;
+        let outposts: Vec<(usize, Body)> = self
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body.outpost)
+            .map(|(index, body)| (index, body.clone()))
+            .collect();
+        if outposts.is_empty() {
+            return;
+        }
+        let Some(blob) = cache.asset("base:world/system-tables") else {
+            return;
+        };
+        let Ok(tables) = Tables::new(blob) else {
+            return;
+        };
+        let code = self.entries[self.current].params.code;
+        let system = npc::System::new(tables.details(code), 0);
+        let allegiance = tables.control(code, [0, 0]).allegiance;
+        let options = npc::SpawnOptions {
+            guarantee: true,
+            near_player: true,
+            station_traffic: false,
+        };
+        let mut next = self.ships.iter().map(|ship| ship.id).max().unwrap_or(0) + 1;
+        let mut launched = Vec::new();
+        for (index, outpost) in outposts {
+            let id = index as u32;
+            if self.outposts_spent.contains(&id) {
+                continue;
+            }
+            if self
+                .ships
+                .iter()
+                .any(|ship| ship.outpost_guard == Some(id) && ship.alive())
+            {
+                continue;
+            }
+            if self.outposts_launched.contains(&id) {
+                self.outposts_spent.push(id);
+                continue;
+            }
+            if distance(player, outpost.position) > DEFEND_RANGE {
+                continue;
+            }
+            let mut rng = npc::Random::new(outpost.seed ^ 0x4f55_5450, self.clock as u32);
+            let spawned = npc::spawn(
+                player,
+                [0.0, 0.0, 1.0],
+                &[],
+                &system,
+                allegiance,
+                &mut rng,
+                options,
+                |model| crate::ships::npc_spec(cache, model),
+            );
+            let mut guards = 0;
+            for mut guard in spawned
+                .into_iter()
+                .filter(|ship| ship.role == npc::Role::Pirate)
+                .take(3)
+            {
+                guard.id = next;
+                next += 1;
+                let at = [
+                    outpost.position[0] + 5_000_000 * (i64::from(guards) + 1),
+                    outpost.position[1],
+                    outpost.position[2] - 4_000_000 * i64::from(guards),
+                ];
+                guard.place_at(at, [0; 3]);
+                guard.anchor = outpost.position;
+                guard.hostile = true;
+                guard.state = npc::State::Attack;
+                guard.attack_phase = 1;
+                guard.leader = None;
+                guard.outpost_guard = Some(id);
+                self.ships.push(guard);
+                guards += 1;
+            }
+            if guards > 0 {
+                launched.push(id);
+            }
+        }
+        if !launched.is_empty() {
+            self.outposts_launched.extend(launched);
+            self.sync_object_slots();
+        }
     }
 
     pub fn refresh(&mut self, cache: &VerifiedCache) {
-        if let Ok((list, phys)) = system_with_list(
+        if let Ok((mut list, phys)) = system_with_list_kept(
             cache,
             &self.entries[self.current],
             clock_words(self.world_epoch),
             clock_words(self.clock),
+            &mut self.created,
         ) {
+            self.add_pirate_outpost(cache, &mut list);
             if list.len() == self.bodies.len() {
                 if let Some(t) = self.frame {
                     for k in 0..3 {
@@ -9736,12 +10794,13 @@ impl Navigator {
         self.current = index;
         self.deep_space = false;
         self.world_epoch = self.clock;
-        let (bodies, phys) = system_with_list(
+        let (mut bodies, phys) = system_with_list(
             cache,
             &self.entries[index],
             clock_words(self.clock),
             clock_words(self.clock),
         )?;
+        self.add_pirate_outpost(cache, &mut bodies);
         self.bodies = bodies;
         self.phys_list = Some(phys);
         self.jurisdiction = jurisdiction_of(cache, self.entries[index].params.code);
@@ -9750,6 +10809,8 @@ impl Navigator {
         self.target = None;
         self.locked = None;
         self.ship_lock = None;
+        self.outposts_launched.clear();
+        self.outposts_spent.clear();
         // F931/F941's DATA_008860 bit 2 is the *system's* single report. The
         // DOS listing only zeroes the word in F1000's reset; the port resets it
         // on a system entry so the offence can happen once per system, as the
@@ -9806,6 +10867,7 @@ impl Navigator {
         self.landed = None;
         self.final_leg = false;
         self.frame = None;
+        self.orbit = None;
         self.drift = [0; 3];
         self.memory = Memory::default();
         // F909 clears the system's objects: ships, missiles, hit particles,
@@ -9814,6 +10876,7 @@ impl Navigator {
         self.missiles.clear();
         self.decoys.clear();
         self.notice = None;
+        self.queued_clearance = None;
         self.carry = 0.0;
         self.skips = 0;
         let anchor = self
@@ -9902,6 +10965,7 @@ impl Navigator {
         self.locked = Some(index);
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.memory = Memory::default();
         self.skips = 0;
         self.view = View::Closed;
@@ -9946,6 +11010,7 @@ impl Navigator {
             .iter()
             .find(|ship| ship.id == id && ship.visible())?;
         self.cancel();
+        self.orbit = None;
         self.ship_target = Some(id);
         self.autopilot_notice = None;
         self.view = View::Closed;
@@ -9960,15 +11025,28 @@ impl Navigator {
         }
         let index = self.locked?;
         self.bodies.get(index)?;
+        self.orbit = None;
         self.target = Some(index);
         self.ship_target = None;
         self.autopilot_notice = None;
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.memory = Memory::default();
         self.skips = 0;
         self.view = View::Closed;
         self.bodies.get(index)
+    }
+
+    /// Whether the autopilot works out a new command this frame, rather than holding the
+    /// last one: on a one-second event, and on the first frame at a faster time step. F208
+    /// pulls F152's marker back so that the step brings an event with it; the commands
+    /// from 1x, held through one 10000x frame, are minutes of thrust and flew the ship into
+    /// the ground. `flying` is whether the autopilot is flying the ship now.
+    pub fn command_due(&mut self, flying: bool, events: u32, step: usize) -> bool {
+        let faster = step > self.commanded_step;
+        self.commanded_step = if flying { step } else { 0 };
+        !flying || events != 0 || faster
     }
 
     /// The ship's position carried along with the body whose frame it is in: the
@@ -9996,6 +11074,14 @@ impl Navigator {
         self.frame
     }
 
+    pub fn clear_orbit(&mut self) {
+        self.orbit = None;
+    }
+
+    pub fn orbit_body(&self) -> Option<&Body> {
+        self.bodies.get(self.orbit?)
+    }
+
     fn choose_frame(&self, ship: [i64; 3]) -> Option<usize> {
         // A landed ship is in its body's frame whatever the clock step moved
         // the body by (F1012 keeps it in `+0x57`'s rotating frame).
@@ -10005,6 +11091,9 @@ impl Navigator {
         // So is a ship in a station's docking or launching stages.
         if let Some(sequence) = self.sequence {
             return Some(sequence.station);
+        }
+        if self.orbit.is_some() {
+            return self.orbit;
         }
         // A ship inside a world's atmosphere moves with that world (or a port on
         // its surface), never with an engaged target in orbit: carrying it along
@@ -10065,6 +11154,7 @@ impl Navigator {
         self.ship_target = None;
         self.final_leg = false;
         self.clearance_at = None;
+        self.queued_clearance = None;
         self.memory = Memory::default();
         self.skips = 0;
         self.notice = None;
@@ -10075,6 +11165,45 @@ impl Navigator {
     /// [`Self::cancel`], which also clears the rest of the leg.
     pub fn disengage(&mut self) {
         self.cancel();
+    }
+
+    /// Hand control back at the destination world's standoff, keeping its lock.
+    pub fn finish_celestial_arrival(
+        &mut self,
+        flight: &mut OriginalFlight,
+        modern: bool,
+    ) -> Option<CelestialArrival> {
+        let index = self.target?;
+        let body = self.bodies.get(index)?;
+        let at = flight.absolute_position();
+        if self.ship_target.is_some()
+            || self.sequence.is_some()
+            || self.landed_view()
+            || !matches!(body.kind, Kind::Planet | Kind::Moon | Kind::Star)
+            || distance(at, body.position) > standoff(body)
+        {
+            return None;
+        }
+        let insertion = if modern {
+            circular_insertion(body, at, flight.player().motion.velocity)
+        } else {
+            None
+        };
+        self.cancel();
+        flight.clear_guidance();
+        if modern {
+            flight.set_time_acceleration(0);
+        }
+        if let Some((at, velocity)) = insertion {
+            flight.teleport(at);
+            flight.leave_hyperspace(velocity);
+            flight.set_engines_on(false);
+            self.orbit = Some(index);
+            self.frame = Some(index);
+            return Some(CelestialArrival::Orbiting);
+        }
+        flight.halt();
+        Some(CelestialArrival::Braking)
     }
 
     /// F1020 changes takeoff to autopilot; F1032 releases the bay in 0x26.
@@ -10313,11 +11442,15 @@ impl Navigator {
                 Reply::Granted(bay) => {
                     self.final_leg = true;
                     self.clearance_granted = true;
-                    self.autopilot_notice(format!(
-                        "{}: Clearance granted. Proceed to bay {}.",
-                        body.name,
-                        bay.index + 1
-                    ));
+                    if self.surface_bay_reserve != 0 && body.kind == Kind::Starport {
+                        self.surface_player_clearance = Some((index, bay.index, true));
+                    } else {
+                        self.autopilot_notice(format!(
+                            "{}: Clearance granted. Proceed to bay {}.",
+                            body.name,
+                            bay.index + 1
+                        ));
+                    }
                     // The original's next accelerated AI tick runs F745/F746 at
                     // once; one accelerated frame of physics in between would
                     // drop the ship from the approach point onto the port.
@@ -10360,6 +11493,7 @@ impl Navigator {
             // slot on a planet.
             self.final_leg = false;
             self.clearance_at = None;
+            self.queued_clearance = None;
         }
         let ship = flight.player().motion.position;
         // a point out on the docking axis, then (with clearance) into the slot.
@@ -10445,11 +11579,15 @@ impl Navigator {
                         // Hand the cleared pad to the descent (F745's state 0x23)
                         // and keep the target, so the leg can still be cancelled.
                         self.final_leg = true;
-                        self.notice = Some(format!(
-                            "{}: clearance granted (bay {}). Descending to the pad.",
-                            body.name,
-                            bay.index + 1
-                        ));
+                        if self.surface_bay_reserve != 0 {
+                            self.surface_player_clearance = Some((index, bay.index, true));
+                        } else {
+                            self.notice = Some(format!(
+                                "{}: clearance granted (bay {}). Descending to the pad.",
+                                body.name,
+                                bay.index + 1
+                            ));
+                        }
                         command.arrived = false;
                     }
                     other => {
@@ -10645,8 +11783,50 @@ impl Navigator {
     }
 }
 
+/// The least height above a world's surface traffic keeps, in millimetres: over
+/// the terrain round a port, under the orbit's own radius.
+const TRAFFIC_CLEARANCE: i64 = 1_500_000;
+
+/// Lift `position` out of any world in `ground` (centre and surface radius, mm):
+/// a point nearer than the surface plus [`TRAFFIC_CLEARANCE`] moves outward along
+/// its own radius, so an orbit round a surface port stays above the ground.
+fn lift_above_ground(position: &mut [i64; 3], ground: &[([i64; 3], i64)]) {
+    for &(centre, radius) in ground {
+        let away: [i64; 3] = std::array::from_fn(|k| position[k].wrapping_sub(centre[k]));
+        let distance = away
+            .iter()
+            .map(|v| (*v as f64) * (*v as f64))
+            .sum::<f64>()
+            .sqrt();
+        let least = radius.saturating_add(TRAFFIC_CLEARANCE) as f64;
+        if distance >= least {
+            continue;
+        }
+        let lift = least / distance.max(1.0);
+        *position = std::array::from_fn(|k| centre[k].wrapping_add((away[k] as f64 * lift) as i64));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn traffic_is_lifted_out_of_a_world_and_left_alone_when_clear() {
+        let ground = [([0i64; 3], 1_000_000i64)];
+        // Under the surface: pushed out to the surface plus the clearance.
+        let mut low = [0i64, 700_000, 0];
+        super::lift_above_ground(&mut low, &ground);
+        assert_eq!(low, [0, 2_500_000, 0]);
+        // Well above it: untouched.
+        let mut high = [0i64, 9_000_000, 0];
+        super::lift_above_ground(&mut high, &ground);
+        assert_eq!(high, [0, 9_000_000, 0]);
+        // Off to the side the lift follows the radius, not just the up axis.
+        let mut side = [400_000i64, 300_000, 0];
+        super::lift_above_ground(&mut side, &ground);
+        let distance = ((side[0] as f64).powi(2) + (side[1] as f64).powi(2)).sqrt();
+        assert!((distance - 2_500_000.0).abs() < 2.0);
+    }
+
     /// The inverse of a 3 by 3 matrix (rows), `None` when it is (nearly) singular.
     fn invert(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
         let cofactor = |r: usize, c: usize| {
@@ -10703,6 +11883,127 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    #[ignore = "Local-only: needs FFE_WORLD_CACHE"]
+    fn celestial_arrival_enters_and_sustains_a_modern_orbit() {
+        let bytes = std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap();
+        let cache = ffe_content::read(&bytes).unwrap();
+        for kind in [Kind::Planet, Kind::Moon, Kind::Star] {
+            let mut nav = Navigator::new(&cache).unwrap();
+            nav.docked = None;
+            let index = nav
+                .bodies
+                .iter()
+                .position(|body| body.kind == kind)
+                .unwrap();
+            let body = nav.bodies[index].clone();
+            let radius = standoff(&body);
+            let mut state = crate::flight::Flight {
+                mode: crate::flight::Mode::Flight,
+                ..Default::default()
+            };
+            let mut flight = OriginalFlight::from_flight(&state, None).with_time_acceleration(4);
+            // Overshoot toward the surface and retain the approach's sideways direction.
+            let mut at = body.position;
+            at[2] += body.radius;
+            flight.teleport(at);
+            flight.leave_hyperspace([0, -1000, -100_000]);
+            nav.locked = Some(index);
+            nav.engage_locked().unwrap();
+            flight.apply_guidance(flight.held_guidance());
+            assert_eq!(
+                nav.finish_celestial_arrival(&mut flight, true),
+                Some(CelestialArrival::Orbiting),
+                "{kind:?}"
+            );
+            assert_eq!(flight.acceleration_step(), 0);
+            assert!(!flight.engines_on());
+            assert!(!nav.autopilot_engaged());
+            assert_eq!(nav.locked, Some(index));
+            let velocity = flight.player().motion.velocity;
+            assert_eq!(velocity[2], 0);
+            assert!(velocity[1] < 0);
+            let at = flight.absolute_position();
+            assert!((distance(at, body.position) - radius).abs() < 2.0);
+            let saved = serde_json::to_vec(&nav.save_state()).unwrap();
+            nav = Navigator::from_save(&cache, &serde_json::from_slice(&saved).unwrap()).unwrap();
+            flight.apply(&mut state);
+            flight = OriginalFlight::from_flight(&state, None);
+            assert_eq!(nav.orbit, Some(index));
+            assert_eq!(nav.frame(), Some(index));
+            assert!(!flight.engines_on());
+
+            let keys = crate::original_flight::Keys::default();
+            // Check the frame follows the moving body before stepping a
+            // quarter-turn with a fixed centre to isolate the gravity.
+            nav.advance(&cache, 2.0);
+            if let Some(moved) = nav.follow(flight.absolute_position()) {
+                flight.shift(moved);
+            }
+            let body = nav.orbit_body().unwrap();
+            let centre = body.position;
+            assert!((distance(flight.absolute_position(), centre) - radius).abs() < 2.0);
+            let quarter = std::f64::consts::FRAC_PI_2 * radius
+                / (f64::from(velocity[1]).abs() * MM_PER_SECOND);
+            let step = (quarter / 500.0 / 10_000.0).min(0.1);
+            let frames = (quarter / (step * 10_000.0)).round() as usize;
+            flight.set_time_acceleration(4);
+            let mu = orbital_mu(body);
+            for _ in 0..frames {
+                flight.step_orbit(step, &keys, centre, mu).unwrap();
+            }
+            let end = flight.absolute_position();
+            let radial_error = (distance(end, centre) / radius - 1.0).abs();
+            assert!(radial_error < 0.03, "{kind:?} radial error {radial_error}");
+            assert!(((end[2] - centre[2]).abs() as f64) < 0.1 * radius);
+        }
+    }
+
+    #[test]
+    #[ignore = "Local-only: needs FFE_WORLD_CACHE"]
+    fn celestial_arrival_releases_the_autopilot_and_keeps_the_lock() {
+        let bytes = std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap();
+        let cache = ffe_content::read(&bytes).unwrap();
+        let mut nav = Navigator::new(&cache).unwrap();
+        nav.docked = None;
+        let mut flight = OriginalFlight::from_flight(
+            &crate::flight::Flight {
+                mode: crate::flight::Mode::Flight,
+                ..Default::default()
+            },
+            None,
+        );
+        for kind in [
+            Kind::Planet,
+            Kind::Moon,
+            Kind::Star,
+            Kind::Station,
+            Kind::Starport,
+        ] {
+            let index = nav.bodies.len();
+            nav.bodies.push(body(kind, [0; 3]));
+            nav.locked = Some(index);
+            nav.target = Some(index);
+            let range = standoff(&nav.bodies[index]) as i64;
+            flight.teleport([0, 0, range + 1]);
+            flight.apply_guidance(flight.held_guidance());
+            assert_eq!(nav.finish_celestial_arrival(&mut flight, false), None);
+            flight.teleport([0, 0, range]);
+            let arrival = matches!(kind, Kind::Planet | Kind::Moon | Kind::Star);
+            assert_eq!(
+                nav.finish_celestial_arrival(&mut flight, false),
+                arrival.then_some(CelestialArrival::Braking),
+                "{kind:?}"
+            );
+            assert_eq!(nav.autopilot_engaged(), !arrival);
+            assert_eq!(nav.locked, Some(index));
+            if arrival {
+                assert_eq!(flight.player().mode, 0);
+                assert_eq!(flight.set_speed_units(), 0);
+            }
+        }
+    }
 
     /// F829/F832's default record (Gateway [-1,4], star 6, extra 8) gives the
     /// seed the executed original reports in `--state` (`0x8d17f528`). The z
@@ -10791,6 +12092,8 @@ mod tests {
             name: format!("{kind:?}"),
             kind,
             system_type: 0,
+            polluted: false,
+            outpost: false,
             position,
             velocity: [0; 3],
             radius: 1_000_000,
@@ -11148,6 +12451,194 @@ mod tests {
         );
         // A zero reach lists nothing (and a negative one, too).
         assert!(neighbours_within(home_code, home, 0, |_, _| unreachable!()).is_empty());
+    }
+
+    /// Local only: counts the worlds a new biome could apply to in the nine
+    /// sectors the galaxy map shows round the start. `FFE_WORLD_CACHE=<data.bin>
+    /// cargo test -p ffe-rs --lib galaxy_biome_candidates -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "Local-only: needs FFE_WORLD_CACHE"]
+    fn galaxy_biome_candidates() {
+        use ffe_core::planet::Character;
+        use std::collections::BTreeMap;
+
+        let cache = ffe_content::read(
+            &std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let nav = Navigator::new_game(&cache, 0).unwrap();
+        let home = nav.current_system_code();
+        let (sx, sy) = ((home & 0x1fff) as i32, ((home >> 13) & 0x1fff) as i32);
+        let galaxy = GalaxyTables::new(cache.asset("base:world/galaxy-tables").unwrap()).unwrap();
+        let tables = Tables::new(cache.asset("base:world/system-tables").unwrap()).unwrap();
+        let clock = clock_words(NEW_GAME_CLOCK);
+        let solid = |model: u32| matches!(model, 118..=133 | 447);
+        let earth_like = |model: u32| matches!(model, 125 | 126 | 128 | 129 | 131);
+        let thresholds = [0.4_f32, 0.5, 0.6];
+        let reach: i32 = std::env::var("FFE_SECTORS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let mut systems = 0usize;
+        let mut failed = 0usize;
+        let mut worlds = 0usize;
+        let mut flagged = 0usize;
+        let mut earth: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut earth_both = [0usize; 3];
+        let mut methane = [0usize; 3];
+        let mut polluted = [0usize; 3];
+        let mut methane_all = 0usize;
+        let mut polluted_all = 0usize;
+        // Of the Earth-like candidates at 0.5: [starport, station, either, port at the world].
+        let mut earth_ports = [0usize; 4];
+        // Model: [starport, station, either, at the world] over all its worlds,
+        // then the same over those in industrial+mining systems.
+        let mut model_ports: BTreeMap<u32, [usize; 8]> = BTreeMap::new();
+        // model: [all, both, industry only, mining only], at 0.5
+        let mut by_model: BTreeMap<u32, [usize; 4]> = BTreeMap::new();
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                let x = ((sx + dx) & 0x1fff) as u16;
+                let y = ((sy + dy) & 0x1fff) as u16;
+                for (index, _) in galaxy.stars(x, y).into_iter().enumerate() {
+                    let code = u32::from(x) | u32::from(y) << 13 | (index as u32) << 26;
+                    let Ok(entry) = generated_entry(&cache, code) else {
+                        failed += 1;
+                        continue;
+                    };
+                    let Ok(list) = bodies(&cache, &entry, clock) else {
+                        failed += 1;
+                        continue;
+                    };
+                    systems += 1;
+                    let market = tables.market(code);
+                    let character = Character::new(
+                        tables.tech_level(code),
+                        market.population.min(9) as u8,
+                        &market.stock,
+                        market.danger,
+                        market.allegiance >> 6,
+                    );
+                    for (world_index, body) in list
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, body)| matches!(body.kind, Kind::Planet | Kind::Moon))
+                        .filter(|(_, body)| solid(body.model))
+                    {
+                        worlds += 1;
+                        if body.polluted {
+                            flagged += 1;
+                        }
+                        let both =
+                            thresholds.map(|t| character.industry >= t && character.mining >= t);
+                        let row = by_model.entry(body.model).or_default();
+                        row[0] += 1;
+                        if character.industry >= 0.5 && character.mining >= 0.5 {
+                            row[1] += 1;
+                        } else if character.industry >= 0.5 {
+                            row[2] += 1;
+                        } else if character.mining >= 0.5 {
+                            row[3] += 1;
+                        }
+                        let ports = || {
+                            let starport = list.iter().any(|other| other.kind == Kind::Starport);
+                            let station = list.iter().any(|other| other.kind == Kind::Station);
+                            let at_world = list.iter().any(|other| {
+                                other.kind == Kind::Starport && other.parent == Some(world_index)
+                            });
+                            [
+                                usize::from(starport),
+                                usize::from(station),
+                                usize::from(starport || station),
+                                usize::from(at_world),
+                            ]
+                        };
+                        if earth_like(body.model) {
+                            *earth.entry(body.model).or_default() += 1;
+                            for (k, matched) in both.iter().enumerate() {
+                                if *matched {
+                                    earth_both[k] += 1;
+                                }
+                            }
+                            if both[1] {
+                                let found = ports();
+                                for (k, count) in found.iter().enumerate() {
+                                    earth_ports[k] += count;
+                                }
+                            }
+                        }
+                        if matches!(body.model, 123 | 124) {
+                            let found = ports();
+                            let row = model_ports.entry(body.model).or_default();
+                            for (k, count) in found.iter().enumerate() {
+                                row[k] += count;
+                                if both[1] {
+                                    row[4 + k] += count;
+                                }
+                            }
+                        }
+                        if body.model == 124 {
+                            methane_all += 1;
+                            for (k, matched) in both.iter().enumerate() {
+                                if *matched {
+                                    methane[k] += 1;
+                                }
+                            }
+                        }
+                        if body.model == 447 {
+                            polluted_all += 1;
+                            for (k, matched) in both.iter().enumerate() {
+                                if *matched {
+                                    polluted[k] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "{} sectors each way: systems {systems} (failed {failed}), solid worlds {worlds}",
+            reach
+        );
+        for (model, [all, both, industry, mining]) in &by_model {
+            eprintln!(
+                "  model {model:3}: {all:4} worlds, {both:3} industrial+mining, {industry:3} industrial only, {mining:3} mining only"
+            );
+        }
+        eprintln!("earth-like by model: {earth:?}");
+        for (k, t) in thresholds.iter().enumerate() {
+            eprintln!(
+                "industry and mining >= {t}: earth-like {}, methane (124) {}, polluted (447) {}",
+                earth_both[k], methane[k], polluted[k]
+            );
+        }
+        eprintln!("all methane (124) {methane_all}, all polluted (447) {polluted_all}");
+        eprintln!(
+            "flagged polluted by the body rule: {flagged} (Earth-like candidates {})",
+            earth_both[1]
+        );
+        assert_eq!(flagged, earth_both[1]);
+        eprintln!(
+            "of the Earth-like candidates at 0.5: {} systems have a starport, {} a station, {} either; {} have a starport at the world itself",
+            earth_ports[0], earth_ports[1], earth_ports[2], earth_ports[3]
+        );
+        for (model, row) in &model_ports {
+            let totals = by_model.get(model).copied().unwrap_or([0; 4]);
+            eprintln!(
+                "model {model} bases: of {} worlds, {} starport, {} station, {} either, {} at the world; of {} industrial+mining, {} starport, {} station, {} either, {} at the world",
+                totals[0],
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                totals[1],
+                row[4],
+                row[5],
+                row[6],
+                row[7]
+            );
+        }
     }
 }
 

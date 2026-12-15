@@ -3,12 +3,15 @@
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Unofficial SourceForge mirror; the original Internet Archive item is
 /// https://archive.org/details/ffed-3-daj.
 const DOWNLOAD_URL: &str = "https://sourceforge.net/projects/ffe3d/files/FFED3DAJ.zip/download";
-const ARCHIVE_SIZE_BYTES: u64 = 1_128_944_113;
-const ARCHIVE_NAME: &str = "FFED3DAJ.zip";
+pub const ARCHIVE_SIZE_BYTES: u64 = 1_128_944_113;
+/// SHA-256 of that archive. A download that differs is not installed.
+const ARCHIVE_SHA256: &str = "2dd9a4560704625bcc888ae244d8bee2b06bb3a1aeab4c87ea1309512457f08f";
+pub const ARCHIVE_NAME: &str = "FFED3DAJ.zip";
 const PARTIAL_ARCHIVE_NAME: &str = "FFED3DAJ.zip.part";
 const INSTALLED_MARKER: &str = ".ffers-ffed3d-art-installed";
 /// What the marker holds. An install marked with anything else was made with
@@ -26,10 +29,55 @@ pub enum InstallEvent {
     Finished(Result<usize, String>),
 }
 
+/// Where the art is installed.
+pub fn folder(root: &Path) -> PathBuf {
+    root.join("ffed3d")
+}
+
+/// The size of a completed download kept beside the art.
+pub fn archive_bytes(root: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(root.join(ARCHIVE_NAME)).ok()?;
+    meta.is_file().then_some(meta.len())
+}
+
+pub fn has_archive(root: &Path) -> bool {
+    archive_bytes(root).is_some()
+}
+
+/// How much of an interrupted download there is.
+pub fn partial_bytes(root: &Path) -> Option<u64> {
+    let meta = std::fs::metadata(root.join(PARTIAL_ARCHIVE_NAME)).ok()?;
+    (meta.is_file() && meta.len() > 0).then_some(meta.len())
+}
+
+/// The files and bytes under `folder`, links not followed.
+pub fn measure(folder: &Path) -> (usize, u64) {
+    let mut total = (0, 0);
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else if meta.is_file() {
+                total = (total.0 + 1, total.1 + meta.len());
+            }
+        }
+    }
+    total
+}
+
 /// Download FFED3D-AJ and stage its model/texture content under `root/ffed3d`.
+/// Setting `cancel` stops it; what was downloaded is kept to resume.
 pub fn install(
     root: &Path,
     events: std::sync::mpsc::Sender<InstallEvent>,
+    cancel: &AtomicBool,
 ) -> Result<usize, String> {
     let work = std::env::temp_dir().join(format!("ffers-ffed3d-{}", std::process::id()));
     if work.exists() {
@@ -64,20 +112,50 @@ pub fn install(
                 move |progress| {
                     let _ = progress_events.send(InstallEvent::Downloading(progress));
                 },
+                cancel,
             )?;
             if !is_zip(&partial_path) {
                 return Err(format!(
                     "The download completed, but {PARTIAL_ARCHIVE_NAME} is not a valid ZIP. It has been kept in the game folder for inspection."
                 ));
             }
+            check_download(&partial_path, ARCHIVE_SHA256, cancel)?;
             std::fs::rename(&partial_path, &archive_path)
                 .map_err(|e| format!("Cannot save {ARCHIVE_NAME} in the game folder: {e}"))?;
         }
 
-        install_archive(root, &archive_path, &work, &events)
+        install_archive(root, &archive_path, &work, &events, cancel)
     })();
     let _ = std::fs::remove_dir_all(&work);
     outcome
+}
+
+/// Refuse a download that is not the archive this installer was written for. A
+/// copy the player put in the folder themselves is not checked: that is how to
+/// install a different one on purpose.
+fn check_download(path: &Path, expected: &str, cancel: &AtomicBool) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let unreadable = |e: std::io::Error| format!("Cannot check {PARTIAL_ARCHIVE_NAME}: {e}");
+    let mut file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut hash = Sha256::new();
+    let mut block = vec![0; 1 << 20];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(super::update::CANCELLED.to_owned());
+        }
+        let read = file.read(&mut block).map_err(unreadable)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&block[..read]);
+    }
+    let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if found == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "The downloaded FFED3D archive is not the expected file, so nothing was installed. It is kept as {PARTIAL_ARCHIVE_NAME}. If you trust it, rename it to {ARCHIVE_NAME} and install again."
+    ))
 }
 
 fn is_zip(path: &Path) -> bool {
@@ -92,10 +170,11 @@ fn install_archive(
     archive_path: &Path,
     work: &Path,
     events: &std::sync::mpsc::Sender<InstallEvent>,
+    cancel: &AtomicBool,
 ) -> Result<usize, String> {
     let _ = events.send(InstallEvent::Extracting);
     let stage = work.join("art");
-    let files = extract_art(archive_path, &stage)?;
+    let files = extract_art(archive_path, &stage, cancel)?;
     if files == 0 || !contains_art(&stage) {
         return Err(format!(
             "{ARCHIVE_NAME} is a valid ZIP, but it does not contain usable MODELS and Textures art. The archive has been kept in the game folder."
@@ -107,6 +186,8 @@ fn install_archive(
     std::fs::create_dir_all(&destination)
         .map_err(|e| format!("Cannot create FFED3D art folder: {e}"))?;
     let copied = copy_missing(&stage, &destination)?;
+    // The archive's DATA folder holds the game's FMV clips and their stills.
+    extract_fmvs(archive_path, &root.join(ffe_rs::fmv::FOLDER), cancel)?;
     if !is_installed(root) {
         return Err(format!(
             "The art files were copied, but the installed MODELS and Textures folders are incomplete. {ARCHIVE_NAME} has been kept in the game folder."
@@ -177,7 +258,7 @@ fn has_extension(dir: &Path, extension: &str) -> bool {
     })
 }
 
-fn extract_art(archive_path: &Path, stage: &Path) -> Result<usize, String> {
+fn extract_art(archive_path: &Path, stage: &Path, cancel: &AtomicBool) -> Result<usize, String> {
     let file =
         std::fs::File::open(archive_path).map_err(|e| format!("Cannot open FFED3D zip: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid FFED3D zip: {e}"))?;
@@ -185,6 +266,9 @@ fn extract_art(archive_path: &Path, stage: &Path) -> Result<usize, String> {
     let mut files = 0usize;
     let mut bytes = 0u64;
     for index in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(super::update::CANCELLED.to_owned());
+        }
         if index >= MAX_FILES {
             return Err("The FFED3D archive contains too many entries.".to_owned());
         }
@@ -226,6 +310,71 @@ fn extract_art(archive_path: &Path, stage: &Path) -> Result<usize, String> {
         files += 1;
     }
     Ok(files)
+}
+
+/// Copy the FMV clips from the FFED3D archive kept in the game folder, for an
+/// installation that predates the copy. Returns how many were copied.
+pub fn copy_fmvs(root: &Path) -> Result<usize, String> {
+    let archive = root.join(ARCHIVE_NAME);
+    if !archive.is_file() {
+        return Err(format!("{ARCHIVE_NAME} is not in the game folder."));
+    }
+    let cancel = AtomicBool::new(false);
+    extract_fmvs(&archive, &root.join(ffe_rs::fmv::FOLDER), &cancel)
+}
+
+/// Copy the archive's `DATA` clips (`*.avi`) and their stills (`*.bmp`) into
+/// the `FMVs` folder. A file already there is kept, never overwritten. Returns
+/// how many were copied.
+fn extract_fmvs(archive_path: &Path, fmvs: &Path, cancel: &AtomicBool) -> Result<usize, String> {
+    let file =
+        std::fs::File::open(archive_path).map_err(|e| format!("Cannot open FFED3D zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid FFED3D zip: {e}"))?;
+    let mut copied = 0usize;
+    for index in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(super::update::CANCELLED.to_owned());
+        }
+        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+        if entry.is_dir() || entry.is_symlink() {
+            continue;
+        }
+        let Some(path) = entry.enclosed_name() else {
+            continue;
+        };
+        let in_data = path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("DATA"));
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !in_data || !(lower.ends_with(".avi") || lower.ends_with(".bmp")) {
+            continue;
+        }
+        let target = fmvs.join(&name);
+        if std::fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        if entry.size() > MAX_EXTRACTED_BYTES {
+            return Err(format!("{name} is larger than the extraction limit."));
+        }
+        std::fs::create_dir_all(fmvs).map_err(|e| format!("Cannot create FMVs: {e}"))?;
+        let staging = fmvs.join(format!("{name}.part"));
+        {
+            let mut output =
+                std::fs::File::create(&staging).map_err(|e| format!("Cannot write {name}: {e}"))?;
+            std::io::copy(&mut entry, &mut output)
+                .map_err(|e| format!("Could not extract {name}: {e}"))?;
+        }
+        std::fs::rename(&staging, &target).map_err(|e| format!("Cannot save {name}: {e}"))?;
+        copied += 1;
+    }
+    Ok(copied)
 }
 
 /// Keep the base game's `textures.cfg` and the files beneath its MODELS or
@@ -326,6 +475,53 @@ fn copy_missing(source: &Path, destination: &Path) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_data_clips_and_stills_go_to_fmvs_and_existing_files_stay() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let archive = folder.path().join("art.zip");
+        {
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in [
+                ("FFED3DAJ/DATA/bb1.avi", &b"clip"[..]),
+                ("FFED3DAJ/DATA/BB1.BMP", &b"still"[..]),
+                ("FFED3DAJ/DATA/keep.avi", &b"new"[..]),
+                ("FFED3DAJ/Other/other.avi", &b"elsewhere"[..]),
+                ("FFED3DAJ/DATA/notes.txt", &b"text"[..]),
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let fmvs = folder.path().join("FMVs");
+        std::fs::create_dir_all(&fmvs).unwrap();
+        std::fs::write(fmvs.join("keep.avi"), b"mine").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let copied = super::extract_fmvs(&archive, &fmvs, &cancel).unwrap();
+        assert_eq!(copied, 2);
+        assert_eq!(std::fs::read(fmvs.join("bb1.avi")).unwrap(), b"clip");
+        assert_eq!(std::fs::read(fmvs.join("BB1.BMP")).unwrap(), b"still");
+        assert_eq!(std::fs::read(fmvs.join("keep.avi")).unwrap(), b"mine");
+        assert!(!fmvs.join("other.avi").exists());
+        assert!(!fmvs.join("notes.txt").exists());
+    }
+
+    #[test]
+    fn a_download_that_differs_from_the_known_archive_is_refused_and_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(super::PARTIAL_ARCHIVE_NAME);
+        std::fs::write(&path, b"abc").unwrap();
+        let go = std::sync::atomic::AtomicBool::new(false);
+        // SHA-256 of "abc".
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(super::check_download(&path, abc, &go), Ok(()));
+        let refused = super::check_download(&path, super::ARCHIVE_SHA256, &go).unwrap_err();
+        assert!(refused.contains("not the expected file"), "{refused}");
+        assert!(path.is_file());
+    }
+
     use super::*;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
@@ -358,13 +554,30 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let (events, _) = std::sync::mpsc::channel();
 
-        let first_install = install_archive(root, &archive, &work, &events).unwrap();
-        let second_install = install_archive(root, &archive, &work, &events).unwrap();
+        let first_install =
+            install_archive(root, &archive, &work, &events, &AtomicBool::new(false)).unwrap();
+        let second_install =
+            install_archive(root, &archive, &work, &events, &AtomicBool::new(false)).unwrap();
 
         assert_eq!(first_install, 4);
         assert_eq!(second_install, 0);
         assert!(archive.is_file());
         assert!(is_installed(root));
+    }
+
+    #[test]
+    fn a_cancelled_install_stops_and_keeps_the_download() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let archive = root.join(ARCHIVE_NAME);
+        art_archive(&archive);
+        let (events, _) = std::sync::mpsc::channel();
+        let stop = AtomicBool::new(true);
+        let outcome = install_archive(root, &archive, &root.join("work"), &events, &stop);
+        assert_eq!(outcome.unwrap_err(), super::super::update::CANCELLED);
+        assert!(has_archive(root));
+        assert!(!is_installed(root));
+        assert_eq!(measure(root).0, 1);
     }
 
     #[test]
@@ -402,7 +615,7 @@ mod tests {
         let work = root.join("work");
         std::fs::create_dir_all(&work).unwrap();
         let (events, _) = std::sync::mpsc::channel();
-        install_archive(root, &archive, &work, &events).unwrap();
+        install_archive(root, &archive, &work, &events, &AtomicBool::new(false)).unwrap();
 
         assert!(models.join("74/skin.png").is_file());
         assert!(is_installed(root));
@@ -419,7 +632,8 @@ mod tests {
         let work = std::env::temp_dir().join(format!("ffers-ffed3d-test-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
         let (events, _) = std::sync::mpsc::channel();
-        let copied = install_archive(&root, &root.join(ARCHIVE_NAME), &work, &events);
+        let stop = AtomicBool::new(false);
+        let copied = install_archive(&root, &root.join(ARCHIVE_NAME), &work, &events, &stop);
         let _ = std::fs::remove_dir_all(&work);
         println!("installed {} files", copied.unwrap());
         assert!(is_installed(&root));

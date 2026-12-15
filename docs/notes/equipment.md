@@ -307,8 +307,10 @@ control byte `+0x87 == 3` (player) or `0xb` (AI) take this path.
   Auto-Repair System (bit 31) adds `tics` hull points up to the full hull.
 - **F929** (`ffe.asm:69365`): the thrust cost is
   `mass * (|x|+|y|+|z|) >> 9 * tics`; an emptied pool burns one tonne of fuel
-  with the Auto Refueller (hydrogen below drive class 10, military fuel from
-  class 10) for `0x20000000` energy. Without fuel the pool stays empty, F929's
+  (hydrogen below drive class 10, military fuel from class 10) for
+  `0x20000000` energy. Every ship does this since the 2026-12-10 owner rule
+  (SIM-011), so the Auto Refueller is no longer sold. Without fuel the pool
+  stays empty, F929's
   bit-0 warning latches and the thrust limits stay zero (message 0x9907).
   F930's shot path refuels through the same function when a shot empties the
   pool. The port's fuel is the hold's hydrogen/military-fuel slot, the same

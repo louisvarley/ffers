@@ -1,0 +1,23 @@
+mesh = "Sci-Fi-Floor/Sci-Fi-Floor-Panel.obj"
+materials = "Sci-Fi-Floor/Sci-Fi-Floor-Panel.mtl"
+
+[maps]
+albedo = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Albedo.jpg"
+height = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Height.png"
+metallic = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Metallic.jpg"
+normal = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Normal.png"
+ao = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Occlusion.jpg"
+
+[texture_tiers.1024]
+albedo = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Albedo_1024.png"
+ao = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Occlusion_1024.png"
+height = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Height_1024.png"
+metallic = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Metallic_1024.png"
+normal = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Normal_1024.png"
+
+[texture_tiers.512]
+albedo = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Albedo_512.png"
+ao = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Occlusion_512.png"
+height = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Height_512.png"
+metallic = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Metallic_512.png"
+normal = "Sci-Fi-Floor/Sci-Fi-Floor-Panel_Normal_512.png"

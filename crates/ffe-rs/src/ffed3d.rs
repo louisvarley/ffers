@@ -424,10 +424,14 @@ pub fn parse_tris(text: &str) -> Tris {
 #[derive(Default)]
 pub struct Models {
     source: Option<crate::art_source::ArtSource>,
+    revision: u8,
     loaded: HashMap<u32, Option<ffe_convert::xfile::Model>>,
     bounds: HashMap<u32, Option<[[f32; 3]; 2]>>,
     foundation_bounds: HashMap<u32, Option<[[f32; 3]; 2]>>,
     skins: HashMap<(u32, u32), Option<ffe_render::ColourMap>>,
+    ship_materials: HashMap<(u32, u32), Option<[ffe_render::ColourMap; 2]>>,
+    civilian_skins: HashMap<u32, Vec<u32>>,
+    model_art: HashMap<u32, Option<ModelArt>>,
     emission: HashMap<u32, Option<ffe_render::ColourMap>>,
     tris: HashMap<u32, Tris>,
     /// What could not be read, for the log.
@@ -435,6 +439,15 @@ pub struct Models {
 }
 
 impl Models {
+    pub(crate) fn reload(&mut self) {
+        let source = self.source.take();
+        *self = Self {
+            source,
+            revision: self.revision.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn foundation_bounds(&mut self, model: u32, tris: Tris) -> Option<[[f32; 3]; 2]> {
         if let Some(bounds) = self.foundation_bounds.get(&model) {
             return *bounds;
@@ -528,13 +541,80 @@ impl Models {
     }
 
     fn read_mesh(&mut self, model: u32) -> Option<ffe_convert::xfile::Model> {
+        let mut mesh = self.read_mesh_file(model)?;
+        // Some FFED3D meshes place the entire atlas in the V tile below zero.
+        // Move that tile into the GPU sampler's clamped range. The edited
+        // Model 23 also has new faces already in the positive tile.
+        let negative_tile = -1.0..=0.0;
+        let mut coordinates = mesh
+            .triangles
+            .iter()
+            .filter_map(|face| face.uvs.as_ref())
+            .flatten();
+        let uses_negative_tile = coordinates.clone().any(|uv| uv[1] < 0.0)
+            && coordinates.all(|uv| negative_tile.contains(&uv[1]));
+        if uses_negative_tile || model == 23 {
+            for uvs in mesh
+                .triangles
+                .iter_mut()
+                .filter_map(|face| face.uvs.as_mut())
+            {
+                if uvs.iter().all(|uv| negative_tile.contains(&uv[1])) {
+                    for uv in uvs {
+                        uv[1] += 1.0;
+                    }
+                }
+            }
+        }
+        if model == crate::modern_station::HOPE_HALL {
+            let mut low = [f32::INFINITY; 3];
+            let mut high = [f32::NEG_INFINITY; 3];
+            for [x, y, z] in mesh.triangles.iter().flat_map(|face| face.positions) {
+                for (axis, value) in [x, y, z].into_iter().enumerate() {
+                    low[axis] = low[axis].min(value);
+                    high[axis] = high[axis].max(value);
+                }
+            }
+            let anchor = [(low[0] + high[0]) * 0.5, low[1], (low[2] + high[2]) * 0.5];
+            for corner in mesh
+                .triangles
+                .iter_mut()
+                .flat_map(|face| &mut face.positions)
+            {
+                for (value, origin) in corner.iter_mut().zip(anchor) {
+                    *value -= origin;
+                }
+            }
+            // This export uses zero alpha for its solid materials.
+            for material in &mut mesh.materials {
+                if material.colour[3] == 0.0 {
+                    material.colour[3] = 1.0;
+                }
+            }
+        }
+        // The raised deck stands on a wide black floor. Without it the deck
+        // stands on the world's own ground.
+        if model == 268 {
+            mesh.triangles
+                .retain(|face| !face.positions.iter().all(|p| p[1] < 0.5));
+        }
+        Some(mesh)
+    }
+
+    fn read_mesh_file(&mut self, model: u32) -> Option<ffe_convert::xfile::Model> {
         let source = self.source.as_ref()?;
-        let path = format!("MODELS/{model}/model.x");
-        match ffe_convert::xfile::read(&source.read(&path)?) {
+        let standard = format!("MODELS/{model}/model.x");
+        let canonical = format!("ffed3d/{model}/model.x");
+        let path = if model == crate::modern_station::HOPE_HALL {
+            source.first(&[crate::modern_station::HOPE_HALL_EXPORT, &standard])?
+        } else {
+            source.first(&[&canonical, &standard])?
+        };
+        match ffe_convert::xfile::read(&source.read(path)?) {
             Ok(mesh) => Some(mesh),
             Err(error) => {
                 self.problems
-                    .push(format!("{}: {error}", source.describe(&path)));
+                    .push(format!("{}: {error}", source.describe(path)));
                 None
             }
         }
@@ -545,65 +625,291 @@ impl Models {
         if let Some(known) = self.skins.get(&key) {
             return known.clone();
         }
-        let map = self.read_skin(model, number);
+        let mut map = self.read_skin(model, number, false);
+        if map.is_none() && model == crate::modern_station::HOPE_HALL {
+            map = Some(
+                self.skin(271, number)
+                    .unwrap_or_else(|| ffe_render::ColourMap {
+                        id: 6 << 40 | (u64::from(model) << 8),
+                        width: 1,
+                        height: 1,
+                        rgba: vec![255; 4].into(),
+                    }),
+            );
+        }
         self.skins.insert(key, map.clone());
         map
     }
 
-    fn read_skin(&mut self, model: u32, number: u32) -> Option<ffe_render::ColourMap> {
-        let source = self.source.as_ref()?;
-        let name = if number == 0 {
-            "skin.png".to_owned()
-        } else {
-            format!("skin{number}.png")
+    pub(crate) fn ship_skin(
+        &mut self,
+        model: u32,
+        choice: ShipSkin,
+    ) -> Option<(ffe_render::ColourMap, u32)> {
+        let number = match choice {
+            ShipSkin::PreviewSlot(number) | ShipSkin::PlayerSlot(number) => number,
+            ShipSkin::Police => POLICE_SKIN,
+            ShipSkin::Pirate => PIRATE_SKIN,
+            ShipSkin::Military => MILITARY_SKIN,
+            ShipSkin::Imperial => IMPERIAL_SKIN,
+            ShipSkin::Federal => FEDERAL_SKIN,
+            ShipSkin::Civilian(seed) | ShipSkin::Player(seed) => {
+                let source = self.source.as_ref()?;
+                let slots = self
+                    .civilian_skins
+                    .entry(model)
+                    .or_insert_with(|| skin_slots(source, model, false));
+                if slots.is_empty() {
+                    0
+                } else {
+                    let pick = crate::modern_world::pcg(seed ^ model.rotate_left(16)) as usize;
+                    slots[pick % slots.len()]
+                }
+            }
         };
-        let path = format!("MODELS/{model}/{name}");
-        let fallback = format!("MODELS/{model}/skin.png");
-        let configured = source
-            .read(&format!("MODELS/{model}/skins.ini"))
-            .and_then(|bytes| {
-                let ini = String::from_utf8_lossy(&bytes);
-                let mut section = false;
-                let mut enabled = false;
-                let mut chosen = None;
-                let key = name.trim_end_matches(".png");
-                for line in ini.lines().map(str::trim) {
-                    if line.starts_with('[') {
-                        section = line.eq_ignore_ascii_case("[SKINS]");
-                    } else if section {
-                        let Some((name, value)) = line.split_once('=') else {
-                            continue;
-                        };
-                        let value = value
-                            .split("//")
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .trim_matches('"');
-                        if name.trim().eq_ignore_ascii_case("useINI") {
-                            enabled = value == "1";
-                        } else if name.trim().eq_ignore_ascii_case(key) && !value.is_empty() {
-                            chosen = Some(format!("MODELS/{model}/{value}"));
+        if matches!(choice, ShipSkin::Player(_) | ShipSkin::PlayerSlot(_)) {
+            // Player albedo has a distinct cache entry and GPU texture ID.
+            let key = (model, number | 0x100);
+            let high = if let Some(known) = self.skins.get(&key) {
+                known.clone()
+            } else {
+                let map = self.read_skin(model, number, true);
+                self.skins.insert(key, map.clone());
+                map
+            };
+            if let Some(map) = high {
+                return Some((map, number));
+            }
+        }
+        self.skin(model, number)
+            .map(|map| (map, number))
+            .or_else(|| self.skin(model, 0).map(|map| (map, 0)))
+    }
+
+    pub(crate) fn ship_surface(
+        &mut self,
+        model: u32,
+        choice: ShipSkin,
+        limit: u32,
+    ) -> (
+        Option<ffe_render::ColourMap>,
+        Option<[ffe_render::ColourMap; 2]>,
+    ) {
+        let Some(source) = self.source.as_ref() else {
+            return (None, None);
+        };
+        let Some(manifest) = self
+            .model_art
+            .entry(model)
+            .or_insert_with(|| model_art(source, model))
+            .as_ref()
+        else {
+            return self
+                .ship_skin(model, choice)
+                .map_or((None, None), |(skin, slot)| {
+                    (Some(skin), self.ship_material(model, slot))
+                });
+        };
+        let slot = match choice {
+            ShipSkin::PreviewSlot(slot) | ShipSkin::PlayerSlot(slot) => slot,
+            ShipSkin::Police => POLICE_SKIN,
+            ShipSkin::Pirate => PIRATE_SKIN,
+            ShipSkin::Military => MILITARY_SKIN,
+            ShipSkin::Imperial => IMPERIAL_SKIN,
+            ShipSkin::Federal => FEDERAL_SKIN,
+            ShipSkin::Civilian(seed) | ShipSkin::Player(seed) => {
+                let mut slots: Vec<_> = manifest
+                    .skins
+                    .keys()
+                    .filter_map(|name| skin_slot(name))
+                    .filter(|&slot| slot < FEDERAL_SKIN)
+                    .collect();
+                slots.sort_unstable();
+                if slots.is_empty() {
+                    return (None, None);
+                }
+                slots[crate::modern_world::pcg(seed ^ model.rotate_left(16)) as usize % slots.len()]
+            }
+        };
+        let Some((slot, skin)) = manifest
+            .skins
+            .iter()
+            .find(|(name, _)| skin_slot(name) == Some(slot))
+            .map(|(_, skin)| (slot, skin))
+            .or_else(|| manifest.skins.get("skin").map(|skin| (0, skin)))
+        else {
+            return (None, None);
+        };
+        let tier = limit.ilog2() - 9;
+        let key = (model, slot | ((tier + 2) << 8));
+        let path = |name: &str| {
+            skin.map_path(name, limit)
+                .map(|path| format!("ffed3d/{model}/{path}"))
+        };
+        let id = (u64::from(self.revision) << 44)
+            | (u64::from(tier) << 24)
+            | (u64::from(model) << 8)
+            | u64::from(slot);
+        let albedo = self
+            .skins
+            .entry(key)
+            .or_insert_with(|| {
+                let (width, height, mut rgba) = decode_png(&source.read(&path("albedo")?)?).ok()?;
+                if let Some(ao) = path("ao")
+                    .and_then(|path| source.read(&path))
+                    .and_then(|bytes| decode_png(&bytes).ok())
+                {
+                    apply_skin_ao(width, height, &mut rgba, ao);
+                }
+                let mut map = ffe_render::ColourMap {
+                    id: (6 << 40)
+                        | id
+                        | if limit == 4096 {
+                            ffe_render::SHIP_PREVIEW_MAP
+                        } else {
+                            0
+                        },
+                    width,
+                    height,
+                    rgba: rgba.into(),
+                };
+                if width.max(height) > limit {
+                    map.rgba = ffe_render::resample_rgba(&map, limit).into();
+                    map.width = limit;
+                    map.height = limit;
+                }
+                Some(map)
+            })
+            .clone();
+        let material = self
+            .ship_materials
+            .entry(key)
+            .or_insert_with(|| {
+                make_ship_material(id, |name| {
+                    let (width, height, rgba) = decode_png(&source.read(&path(name)?)?).ok()?;
+                    Some(ffe_render::resample_rgba(
+                        &ffe_render::ColourMap {
+                            id: 0,
+                            width,
+                            height,
+                            rgba: rgba.into(),
+                        },
+                        ffe_render::MAP_SIZE,
+                    ))
+                })
+            })
+            .clone();
+        (albedo, material)
+    }
+
+    pub(crate) fn ship_material(
+        &mut self,
+        model: u32,
+        number: u32,
+    ) -> Option<[ffe_render::ColourMap; 2]> {
+        if let Some(known) = self.ship_materials.get(&(model, number)) {
+            return known.clone();
+        }
+        let material = self.read_ship_material(model, number);
+        self.ship_materials
+            .insert((model, number), material.clone());
+        material
+    }
+
+    fn read_ship_material(
+        &mut self,
+        model: u32,
+        number: u32,
+    ) -> Option<[ffe_render::ColourMap; 2]> {
+        use ffe_render::{resample_rgba, ColourMap, MAP_SIZE, SURFACE_DETAIL};
+        let source = self.source.as_ref()?;
+        let folder = ship_skin_folder(model, &skin_path(source, model, number)?)?;
+        let load = |name: &str| {
+            let path = format!("{folder}/{name}.png");
+            match decode_png(&source.read(&path)?) {
+                Ok((width, height, rgba)) => Some(resample_rgba(
+                    &ColourMap {
+                        id: SURFACE_DETAIL,
+                        width,
+                        height,
+                        rgba: rgba.into(),
+                    },
+                    MAP_SIZE,
+                )),
+                Err(error) => {
+                    self.problems
+                        .push(format!("{}: {error}", source.describe(&path)));
+                    None
+                }
+            }
+        };
+        let skin_id =
+            (u64::from(self.revision) << 44) | (u64::from(model) << 8) | u64::from(number & 0xff);
+        make_ship_material(skin_id, load)
+    }
+
+    fn read_skin(&mut self, model: u32, number: u32, high: bool) -> Option<ffe_render::ColourMap> {
+        let source = self.source.as_ref()?;
+        let path = skin_path(source, model, number)?;
+        let folder = ship_skin_folder(model, &path);
+        let high_slots = skin_config_section(source, model, "[SKINS_4K]");
+        let texture = if high {
+            high_slots.get(&number)?.clone()
+        } else if !high_slots.is_empty()
+            && source.exists(&path)
+            && skin_config(source, model)
+                .iter()
+                .any(|(slot, configured)| configured == &path && high_slots.contains_key(slot))
+        {
+            path.clone()
+        } else {
+            skin_texture_path(source, model, &path)?
+        };
+        let decoded = decode_png(&source.read(&texture)?).or_else(|error| {
+            if !high && texture != path {
+                if let Some(bytes) = source.read(&path) {
+                    return decode_png(&bytes);
+                }
+            }
+            Err(error)
+        });
+        match decoded {
+            Ok((width, height, mut rgba)) if width > 0 && height > 0 => {
+                if let Some(ao) = folder
+                    .and_then(|folder| source.read(&format!("{folder}/ao.png")))
+                    .and_then(|bytes| decode_png(&bytes).ok())
+                {
+                    apply_skin_ao(width, height, &mut rgba, ao);
+                }
+                // The freighter's skin is close to white and sunlight burns it
+                // out to a flat shape, so it is darkened as it loads.
+                if model == 71 {
+                    for pixel in rgba.chunks_exact_mut(4) {
+                        for channel in &mut pixel[..3] {
+                            *channel /= 4;
                         }
                     }
                 }
-                enabled.then_some(chosen).flatten()
-            });
-        let path = configured
-            .as_deref()
-            .filter(|path| source.exists(path))
-            .or_else(|| source.first(&[&path, &fallback]))?;
-        match decode_png(&source.read(path)?) {
-            Ok((width, height, rgba)) if width > 0 && height > 0 => Some(ffe_render::ColourMap {
-                id: 6 << 40 | (u64::from(model) << 8) | u64::from(number & 0xff),
-                width,
-                height,
-                rgba: rgba.into(),
-            }),
+                // The round towers' walls are a field of white dots, which reads
+                // as static from the air; they are glazed as they load.
+                if matches!(model, 390 | 392) {
+                    glaze_tower(width as usize, &mut rgba);
+                }
+                Some(ffe_render::ColourMap {
+                    id: (u64::from(self.revision) << 44)
+                        | (u64::from(high) << 43)
+                        | 6 << 40
+                        | (u64::from(model) << 8)
+                        | u64::from(number & 0xff),
+                    width,
+                    height,
+                    rgba: rgba.into(),
+                })
+            }
             Ok(_) => None,
             Err(error) => {
                 self.problems
-                    .push(format!("{}: {error}", source.describe(path)));
+                    .push(format!("{}: {error}", source.describe(&texture)));
                 None
             }
         }
@@ -619,7 +925,7 @@ impl Models {
             let path = format!("MODELS/{model}/skin_emissive.png");
             match decode_png(&source.read(&path)?) {
                 Ok((width, height, rgba)) => Some(ffe_render::ColourMap {
-                    id: 7 << 40 | u64::from(model),
+                    id: (u64::from(self.revision) << 44) | 7 << 40 | u64::from(model),
                     width,
                     height,
                     rgba: rgba.into(),
@@ -648,19 +954,64 @@ impl Models {
         let Some(source) = self.source.as_ref() else {
             return Tris::default();
         };
-        let path = format!("MODELS/{model}/tris.ini");
-        let Some(bytes) = source.read(&path) else {
+        let legacy = format!("MODELS/{model}/tris.ini");
+        let canonical = format!("ffed3d/{model}/tris.ini");
+        let path = source.first(&[&canonical, &legacy]).unwrap_or(&legacy);
+        let Some(bytes) = source.read(path) else {
             return Tris::default();
         };
         match String::from_utf8(bytes) {
             Ok(text) => parse_tris(&text),
             Err(error) => {
                 self.problems
-                    .push(format!("{}: {error}", source.describe(&path)));
+                    .push(format!("{}: {error}", source.describe(path)));
                 Tris::default()
             }
         }
     }
+}
+
+fn make_ship_material(
+    skin_id: u64,
+    mut load: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<[ffe_render::ColourMap; 2]> {
+    use ffe_render::{ColourMap, MAP_SIZE, SHIP_MATERIAL_MAP, SURFACE_DETAIL};
+    let normal = load("normal");
+    let roughness = load("roughness");
+    let metallic = load("metallic").or_else(|| load("metalic"));
+    let emissive = load("emissive");
+    let height = load("height");
+    if [&normal, &roughness, &metallic, &emissive, &height]
+        .iter()
+        .all(|map| map.is_none())
+    {
+        return None;
+    }
+    let channel =
+        |map: &Option<Vec<u8>>, i, default| map.as_ref().map_or(default, |pixels| pixels[i]);
+    let bytes = (MAP_SIZE * MAP_SIZE * 4) as usize;
+    let mut surface = Vec::with_capacity(bytes);
+    let mut glow = Vec::with_capacity(bytes);
+    for i in (0..bytes).step_by(4) {
+        surface.extend([
+            channel(&normal, i, 128),
+            channel(&normal, i + 1, 128),
+            channel(&roughness, i, 115),
+            channel(&metallic, i, 0),
+        ]);
+        glow.extend([
+            channel(&emissive, i, 0),
+            channel(&emissive, i + 1, 0),
+            channel(&emissive, i + 2, 0),
+            channel(&height, i, 128),
+        ]);
+    }
+    Some([(8, surface), (9, glow)].map(|(kind, rgba)| ColourMap {
+        id: SURFACE_DETAIL | SHIP_MATERIAL_MAP | (kind << 40) | skin_id,
+        width: MAP_SIZE,
+        height: MAP_SIZE,
+        rgba: rgba.into(),
+    }))
 }
 
 /// One planet, asteroid or star skin of FFED3D AJ's `textures.cfg`, keyed by its section name
@@ -822,6 +1173,288 @@ pub fn parse_textures_cfg(bytes: &[u8]) -> HashMap<String, Skin> {
     skins
 }
 
+/// Paint curtain-wall glazing over the wall part of a round tower's skin: floor
+/// slabs, slim mullions and panes that catch more sky towards the top. The caps
+/// and trim on the right of the sheet stay as authored.
+fn glaze_tower(width: usize, rgba: &mut [u8]) {
+    let height = rgba.len() / 4 / width.max(1);
+    // The wall in the sheet's 256 by 512 layout.
+    for y in 7 * height / 512..500 * height / 512 {
+        for x in 2 * width / 256..182 * width / 256 {
+            let (u, v) = (x * 256 / width, y * 512 / height);
+            let (floor, row) = (v / 14, v % 14);
+            let (pane, column) = (u / 9, u % 9);
+            let tone = (crate::modern_world::pcg((floor * 64 + pane) as u32) >> 24) as f32 / 255.0;
+            let colour = if row < 3 {
+                [150.0, 160.0, 170.0]
+            } else if column == 0 {
+                [52.0, 60.0, 70.0]
+            } else {
+                let sky = 1.0 - (row - 3) as f32 / 11.0;
+                let lift = 0.82 + 0.36 * tone * tone;
+                [34.0 + 34.0 * sky, 52.0 + 44.0 * sky, 74.0 + 52.0 * sky].map(|c| c * lift)
+            };
+            let at = (y * width + x) * 4;
+            for k in 0..3 {
+                rgba[at + k] = colour[k].min(255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Skin choice for a ship in flight or a shipyard listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipSkin {
+    PreviewSlot(u32),
+    PlayerSlot(u32),
+    Civilian(u32),
+    Player(u32),
+    Police,
+    Pirate,
+    Military,
+    Imperial,
+    Federal,
+}
+
+impl ShipSkin {
+    /// The livery for an NPC. `allegiance` is the current system's allegiance
+    /// (1 Imperial, 2 Federal, other values unaligned): Military ships of an
+    /// Imperial or Federal system wear that faction's livery.
+    pub fn npc(role: ffe_core::npc::Role, seed: u32, allegiance: u16) -> Self {
+        use ffe_core::npc::Role;
+        match role {
+            Role::Police => Self::Police,
+            Role::Pirate => Self::Pirate,
+            Role::Military => match allegiance {
+                1 => Self::Imperial,
+                2 => Self::Federal,
+                _ => Self::Military,
+            },
+            _ => Self::Civilian(seed),
+        }
+    }
+}
+
+use ffe_content::model_art::{
+    skin_slot, ModelArt, FEDERAL_SKIN, IMPERIAL_SKIN, MILITARY_SKIN, PIRATE_SKIN, POLICE_SKIN,
+};
+
+fn model_art(source: &crate::art_source::ArtSource, model: u32) -> Option<ModelArt> {
+    let path = format!("ffed3d/{model}/model.toml");
+    let bytes = source.read(&path)?;
+    match ModelArt::read(&bytes) {
+        Ok(manifest) => Some(manifest),
+        Err(error) => {
+            eprintln!("{}: {error}", source.describe(&path));
+            None
+        }
+    }
+}
+
+fn skin_config(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+) -> std::collections::BTreeMap<u32, String> {
+    if let Some(manifest) = model_art(source, model) {
+        return manifest
+            .skins
+            .iter()
+            .filter_map(|(name, skin)| {
+                let path = skin.map_path("albedo", 2048)?;
+                Some((skin_slot(name)?, format!("ffed3d/{model}/{path}")))
+            })
+            .collect();
+    }
+    skin_config_section(source, model, "[SKINS]")
+}
+
+fn skin_config_section(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+    heading: &str,
+) -> std::collections::BTreeMap<u32, String> {
+    let mut slots = std::collections::BTreeMap::new();
+    let Some(bytes) = source.read(&format!("MODELS/{model}/skins.ini")) else {
+        return slots;
+    };
+    let mut section = false;
+    for line in String::from_utf8_lossy(&bytes).lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.eq_ignore_ascii_case(heading);
+            continue;
+        }
+        if !section {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let number = match key.trim().to_ascii_lowercase().as_str() {
+            "skin" => Some(0),
+            "skinpolice" => Some(POLICE_SKIN),
+            "skinpirate" => Some(PIRATE_SKIN),
+            "skinmilitary" => Some(MILITARY_SKIN),
+            "skinimperial" => Some(IMPERIAL_SKIN),
+            "skinfederal" => Some(FEDERAL_SKIN),
+            key => key
+                .strip_prefix("skin")
+                .and_then(|suffix| suffix.parse::<u32>().ok())
+                .filter(|&number| number > 0 && number < FEDERAL_SKIN),
+        };
+        let value = value
+            .split("//")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
+        if let Some(number) = number.filter(|_| !value.is_empty()) {
+            slots.insert(number, format!("MODELS/{model}/{value}"));
+        }
+    }
+    slots
+}
+
+fn ship_skin_folder(model: u32, path: &str) -> Option<String> {
+    if !(crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&model) {
+        return None;
+    }
+    if path.starts_with("ffed3d/") {
+        return Some(path.rsplit_once('/')?.0.to_owned());
+    }
+    Some(path.rsplit_once('.')?.0.to_owned())
+}
+
+fn skin_texture_path(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+    path: &str,
+) -> Option<String> {
+    ship_skin_folder(model, path)
+        .map(|folder| format!("{folder}/albedo.png"))
+        .filter(|albedo| source.exists(albedo))
+        .or_else(|| source.exists(path).then(|| path.to_owned()))
+}
+
+fn apply_skin_ao(width: u32, height: u32, rgba: &mut [u8], ao: (u32, u32, Vec<u8>)) {
+    let (ao_width, ao_height, ao) = ao;
+    if ao_width == 0 || ao_height == 0 {
+        return;
+    }
+    let (width, height) = (width as usize, height as usize);
+    let (ao_width, ao_height) = (ao_width as usize, ao_height as usize);
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let x = (i % width) * ao_width / width;
+        let y = (i / width) * ao_height / height;
+        let shade = u16::from(ao[4 * (y * ao_width + x)]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u16::from(*channel) * shade + 127) / 255) as u8;
+        }
+    }
+}
+
+/// The INI entry takes precedence, with the conventional name as a fallback.
+fn skin_path(source: &crate::art_source::ArtSource, model: u32, number: u32) -> Option<String> {
+    let slots = skin_config(source, model);
+    let configured = |slot| {
+        slots
+            .get(&slot)
+            .filter(|path| skin_texture_path(source, model, path).is_some())
+            .cloned()
+    };
+    if let Some(path) = configured(number) {
+        return Some(path);
+    }
+    // Model 235 used numbered files for its animation before ship skins were selectable.
+    if model == 235 && number != 0 {
+        let path = format!("MODELS/{model}/skin{number}.png");
+        if source.exists(&path) {
+            return Some(path);
+        }
+    }
+    configured(0).or_else(|| {
+        let path = format!("MODELS/{model}/skin.png");
+        skin_texture_path(source, model, &path).map(|_| path)
+    })
+}
+
+/// Distinct configured textures in slot order, with the default texture first.
+pub(crate) fn skin_slots(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+    include_roles: bool,
+) -> Vec<u32> {
+    let mut paths = std::collections::HashSet::new();
+    let mut slots = Vec::new();
+    if let Some(path) = skin_path(source, model, 0) {
+        paths.insert(path.to_ascii_lowercase());
+        slots.push(0);
+    }
+    for (slot, path) in skin_config(source, model) {
+        if slot != 0
+            && (include_roles || slot < FEDERAL_SKIN)
+            && skin_texture_path(source, model, &path).is_some()
+            && paths.insert(path.to_ascii_lowercase())
+        {
+            slots.push(slot);
+        }
+    }
+    slots
+}
+
+pub(crate) fn next_preview_skin(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+    current: u32,
+) -> u32 {
+    if !(crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&model) {
+        return 0;
+    }
+    let slots = skin_slots(source, model, true);
+    let next = slots
+        .iter()
+        .position(|&slot| slot == current)
+        .map_or(0, |index| (index + 1) % slots.len());
+    slots.get(next).copied().unwrap_or(0)
+}
+
+/// The replacement mesh and skin of `model` in `source`, each named with where
+/// it is read from (`model.x [assets]`), for the debug ship view. `None` for
+/// each when the art has none.
+pub fn model_files(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+) -> (Option<String>, Option<String>) {
+    model_files_with_skin(source, model, 0)
+}
+
+pub(crate) fn model_files_with_skin(
+    source: &crate::art_source::ArtSource,
+    model: u32,
+    skin_number: u32,
+) -> (Option<String>, Option<String>) {
+    let noted = |path: &str| {
+        source.exists(path).then(|| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            match source.origin(path) {
+                Some(origin) => format!("{name} [{origin}]"),
+                None => name.to_owned(),
+            }
+        })
+    };
+    let mesh = noted(&format!("ffed3d/{model}/model.x"))
+        .or_else(|| noted(&format!("MODELS/{model}/model.x")));
+    let skin = skin_path(source, model, skin_number).map(|path| {
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        let origin =
+            skin_texture_path(source, model, &path).and_then(|texture| source.origin(&texture));
+        match origin {
+            Some(origin) => format!("{name} [{origin}]"),
+            None => name.to_owned(),
+        }
+    });
+    (mesh, skin)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -953,10 +1586,11 @@ Frame Root {
         .unwrap();
         let modified = PANEL_X.replace("1.0;0.0;0.0", "2.0;0.0;0.0");
         let owner = ArtSource::Pack {
-            path: dir.path().join("assets.bin"),
+            path: dir.path().join("asset.bin"),
             files: Arc::new(BTreeMap::from([
                 ("models/20/model.x".to_owned(), modified.as_bytes().to_vec()),
                 ("models/20/skin.png".to_owned(), image([0, 255, 0, 255])),
+                ("models/271/skin.png".to_owned(), image([0, 0, 255, 255])),
                 (
                     "models/20/tris.ini".to_owned(),
                     b"[MODEL]\nscale=3\noffset_y=7".to_vec(),
@@ -975,12 +1609,187 @@ Frame Root {
             [2.0, 0.0, 0.0]
         );
         assert_eq!(&*models.skin(20, 0).unwrap().rgba, &[0, 255, 0, 255]);
+        assert_eq!(
+            &*models
+                .skin(crate::modern_station::HOPE_HALL, 0)
+                .unwrap()
+                .rgba,
+            &[0, 0, 255, 255]
+        );
         assert_eq!(models.tris(20).scale, [3.0; 3]);
         assert_eq!(models.tris(20).offset, [0.0, 7.0, 0.0]);
         let panel = Panel::from_source(&source).unwrap().unwrap();
         // Mesh falls back to FFED3D while the texture comes from the pack.
         assert_eq!(panel.faces[0].positions[1], panel_vertex([1.0, 0.0, 0.0]));
         assert_eq!(&*panel.texture.rgba, &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn ship_skins_use_distinct_ini_variants_and_reserve_role_paint() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("MODELS/23");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("skins.ini"),
+            "[SKINS]\nuseINI=0\nskin=base.png\nskin1=blue.png\nskin2=BLUE.PNG\n\
+             skin3=missing.png\nskinpolice=police.png\nskinpirate=pirate.png\n\
+             skinmilitary=military.png\n[SKINS_4K]\nskin=base_4k.png\nskin1=missing_4k.png\n",
+        )
+        .unwrap();
+        std::fs::create_dir(folder.join("pirate")).unwrap();
+        for (paint, colour) in [
+            ("base.png", 10),
+            ("base_4k.png", 11),
+            ("blue.png", 20),
+            ("police.png", 30),
+            ("pirate/albedo.png", 80),
+            ("pirate/ao.png", 128),
+            ("pirate/roughness.png", 60),
+            ("pirate/emissive.png", 90),
+            ("pirate/height.png", 180),
+            ("military.png", 50),
+            ("skin4.png", 60),
+        ] {
+            let file = std::fs::File::create(folder.join(paint)).unwrap();
+            let mut encoder = png::Encoder::new(file, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[colour; 3])
+                .unwrap();
+        }
+        let mut models = Models::new(dir.path());
+        let mut paint = |choice| models.ship_skin(23, choice).unwrap().0.rgba[0];
+        let variants: std::collections::BTreeSet<_> = (0..32)
+            .map(|seed| paint(ShipSkin::Civilian(seed)))
+            .collect();
+        assert_eq!(variants, [10, 20].into());
+        let (standard, _) = models.ship_skin(23, ShipSkin::PreviewSlot(0)).unwrap();
+        let (high, slot) = models.ship_skin(23, ShipSkin::PlayerSlot(0)).unwrap();
+        assert_eq!(slot, 0);
+        assert_eq!(high.rgba[0], 11);
+        assert_ne!(high.id, standard.id);
+        let (fallback, _) = models.ship_skin(23, ShipSkin::PlayerSlot(1)).unwrap();
+        assert_eq!(fallback.rgba[0], 20);
+        assert_eq!(models.civilian_skins[&23], [0, 1]);
+        let source = models.source.as_ref().unwrap();
+        assert_eq!(
+            skin_slots(source, 23, true),
+            [0, 1, POLICE_SKIN, PIRATE_SKIN, MILITARY_SKIN]
+        );
+        let (_, preview_skin) = model_files_with_skin(source, 23, PIRATE_SKIN);
+        assert!(preview_skin.unwrap().starts_with("pirate.png ["));
+        assert_eq!(
+            models.ship_skin(23, ShipSkin::Police).unwrap().0.rgba[0],
+            30
+        );
+        assert_eq!(
+            models.ship_skin(23, ShipSkin::Pirate).unwrap().0.rgba[0],
+            40
+        );
+        assert!(models.ship_material(23, 0).is_none());
+        let [surface, glow] = models.ship_material(23, PIRATE_SKIN).unwrap();
+        assert_eq!(&surface.rgba[..4], &[128, 128, 60, 0]);
+        assert_eq!(&glow.rgba[..4], &[90, 90, 90, 180]);
+        assert_eq!(
+            models.ship_skin(23, ShipSkin::Military).unwrap().0.rgba[0],
+            50
+        );
+        std::fs::remove_file(folder.join("military.png")).unwrap();
+        models.reload();
+        assert_eq!(
+            models.ship_skin(23, ShipSkin::Military).unwrap().0.rgba[0],
+            10
+        );
+    }
+
+    #[test]
+    fn manifest_ship_selects_tiers_and_same_skin_maps_from_loose_or_packed_art() {
+        use crate::art_source::ArtSource;
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let prefix = "ffed3d/24";
+        let manifest = r#"
+mesh = "model.x"
+[skins.skin.maps."512"]
+albedo = "skins/skin/512/albedo.png"
+[skins.skin.maps."2048"]
+roughness = "skins/skin/2048/roughness.png"
+[skins.skin.maps."4096"]
+albedo = "skins/skin/4096/albedo.png"
+[skins.skinpirate.maps."1024"]
+albedo = "skins/skinpirate/1024/albedo.png"
+"#;
+        let mut files = std::collections::BTreeMap::from([(
+            format!("{prefix}/model.toml"),
+            manifest.as_bytes().to_vec(),
+        )]);
+        for (path, colour) in [
+            ("skin/512/albedo.png", 30),
+            ("skin/2048/roughness.png", 60),
+            ("skin/4096/albedo.png", 120),
+            ("skinpirate/1024/albedo.png", 90),
+        ] {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[colour; 3])
+                .unwrap();
+            files.insert(format!("{prefix}/skins/{path}"), bytes);
+        }
+        for (path, bytes) in &files {
+            let path = assets.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let pack_path = dir.path().join("asset.bin");
+        std::fs::write(&pack_path, ffe_content::art_pack::pack(files).unwrap().0).unwrap();
+        let pack = ffe_content::art_pack::IndexedPack::open(&pack_path).unwrap();
+        for source in [
+            ArtSource::Folder(assets),
+            ArtSource::Indexed {
+                path: pack_path,
+                pack: std::sync::Arc::new(pack),
+            },
+        ] {
+            assert_eq!(next_preview_skin(&source, 24, 0), PIRATE_SKIN);
+            let mut models = Models::from_source(source);
+            let (low, _) = models.ship_surface(24, ShipSkin::Police, 512);
+            let (high, material) = models.ship_surface(24, ShipSkin::PreviewSlot(0), 4096);
+            let (pirate, pirate_material) = models.ship_surface(24, ShipSkin::Pirate, 2048);
+            assert_eq!(low.unwrap().rgba[0], 30);
+            assert_eq!(high.unwrap().rgba[0], 120);
+            assert_eq!(material.unwrap()[0].rgba[2], 60);
+            assert_eq!(pirate.unwrap().rgba[0], 90);
+            assert!(pirate_material.is_none());
+        }
+    }
+
+    #[test]
+    fn a_ship_names_the_model_and_skin_it_loads_from_each_layer() {
+        use crate::art_source::ArtSource;
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let install = dir.path().join("ffed3d");
+        std::fs::create_dir_all(assets.join("MODELS/31")).unwrap();
+        std::fs::create_dir_all(install.join("MODELS/31")).unwrap();
+        std::fs::write(assets.join("MODELS/31/skin.png"), b"skin").unwrap();
+        std::fs::write(install.join("MODELS/31/model.x"), b"mesh").unwrap();
+        let source = ArtSource::overlay([ArtSource::Folder(assets), ArtSource::Folder(install)]);
+        // The owner's skin wins; the mesh falls back to the FFED3D install.
+        assert_eq!(
+            model_files(&source, 31),
+            (
+                Some("model.x [ffed3d]".to_owned()),
+                Some("skin.png [assets]".to_owned())
+            )
+        );
+        // A model with neither file says so.
+        assert_eq!(model_files(&source, 32), (None, None));
     }
 
     /// The real FFED3DAJ console reads: the binary `panel.X` (with its animation templates) gives

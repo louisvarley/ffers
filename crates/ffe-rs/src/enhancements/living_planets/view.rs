@@ -23,12 +23,41 @@ impl Screen {
         };
         let eye = camera.position;
         let sun = self.sun;
+        // Keep the detailed path for an approach, including the outskirts.
+        let distant: Vec<_> = self
+            .scenery
+            .iter()
+            .map(|patch| distance(eye, patch.origin) > 2_600.0 * METRE)
+            .collect();
+        let mut skyline = Vec::new();
+        let mut city_lights = Vec::new();
+        for (patch, &far) in self.scenery.iter().zip(&distant) {
+            if far && distance(eye, patch.origin) <= RANGE {
+                self.distant_settlement(patch, camera, scale, &mut skyline, &mut city_lights);
+            }
+        }
+        for (batch, glowing) in [(skyline, false), (city_lights, true)] {
+            if !batch.is_empty() {
+                self.shared_depth.push(self.batches.len());
+                if glowing {
+                    self.glowing.push(self.batches.len());
+                }
+                self.batches.push(batch);
+                self.batch_models.resize(self.batches.len(), None);
+            }
+        }
+        if distant.iter().all(|&far| far) {
+            return;
+        }
         self.settle_ground(camera, scale);
         let sub3 = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         // The parts in range, with their distance.
         let mut items: Vec<(f64, usize, usize)> = Vec::new();
         for (patch_index, patch) in self.scenery.iter().enumerate() {
+            if distant[patch_index] {
+                continue;
+            }
             let [east, up, north] = patch.axes;
             let (centre_of_planet, _) = patch.planet;
             // The planet's radius where this settlement stands, for the horizon.
@@ -128,7 +157,10 @@ impl Screen {
         let mut city_vertices = 0;
         let mut shells = Vec::new();
         // The ground: one mesh for each kind in each square of a settlement.
-        for patch in &self.scenery {
+        for (patch, &far) in self.scenery.iter().zip(&distant) {
+            if far {
+                continue;
+            }
             let [east, up, north] = patch.axes;
             for chunk in self.floors_of(patch).iter() {
                 let [x, z] = chunk.middle;
@@ -144,7 +176,7 @@ impl Screen {
                     * METRE;
                 let range = dot3(view, view).sqrt();
                 if range - reach > RANGE.min(chunk.far / 9.7)
-                    || !chunk.shown.at(range / METRE)
+                    || !chunk.shown.at_square(range / METRE)
                     || view[2] + reach < NEAR
                     || view[0].abs() > view[2] * (160.0 / 256.0) + reach * 1.4
                     || view[1].abs() > view[2] * (79.0 / 256.0) + reach * 1.4
@@ -202,13 +234,15 @@ impl Screen {
                 }
             }
             let projected_height = 256.0 * height * METRE / item_range.max(1.0);
+            let close = item_range / METRE - built.reach < crate::modern_floor::Shown::CLOSE;
             if matches!(form, Form::Block | Form::Tower | Form::Spire | Form::Round)
                 && projected_height >= 0.5
                 && city_meshes.len() - ground_meshes < MAX_CITY_MESHES
             {
                 let [x, z] = built.part.at;
                 let key = (x.round() as i64 as u64).rotate_left(32) ^ z.round() as i64 as u64;
-                let detailed = projected_height >= 44.0 && city_vertices < DETAIL_CITY_VERTICES;
+                let detailed =
+                    close || (projected_height >= 44.0 && city_vertices < DETAIL_CITY_VERTICES);
                 if let Some((mesh, map)) = self
                     .city_models
                     .as_ref()
@@ -285,12 +319,14 @@ impl Screen {
                             view(up, height - ffe_core::settlement::DOME_FOOTING),
                             view(north, radius),
                         ],
-                        sides: (256.0 * radius * METRE / item_range.max(1.0) / 6.0) as u32 + 8,
+                        rings: crate::modern_dome::rings_for(radius as f32),
+                        smoke: None,
+                        flare: false,
                     });
                 }
             }
             // A tall part under about 70 pixels is drawn as a plain box and mast.
-            let far = !built.far.is_empty() && projected_height < 70.0;
+            let far = !close && !built.far.is_empty() && projected_height < 70.0;
             let faces = if far { &built.far } else { &built.faces };
             for face in faces {
                 let normal: [f64; 3] = std::array::from_fn(|k| {
@@ -402,12 +438,16 @@ impl Screen {
                 self.batch_models.resize(self.batches.len(), None);
             }
         }
-        self.queue_traffic(camera, scale, &mut city_meshes);
-        if !city_meshes.is_empty() || !shells.is_empty() {
+        self.queue_scatter(camera, scale, &distant, &mut city_meshes);
+        self.queue_traffic(camera, scale, &distant, &mut city_meshes);
+        let mut smoke_volumes = Vec::new();
+        self.queue_smoke(camera, scale, &distant, &mut shells, &mut smoke_volumes);
+        if !city_meshes.is_empty() || !shells.is_empty() || !smoke_volumes.is_empty() {
             let batch = self.batches.len();
             self.city_geometry.push((batch, city_meshes));
             self.glass_shells
                 .extend(shells.into_iter().map(|shell| (batch, shell)));
+            self.volumes.push((batch, smoke_volumes));
             self.lights.extend(sun.map(|direction| {
                 (
                     batch,
@@ -418,6 +458,95 @@ impl Screen {
             }));
             self.batches.push(Vec::new());
             self.batch_models.resize(self.batches.len(), None);
+        }
+    }
+
+    fn distant_settlement(
+        &self,
+        patch: &crate::navigation::Patch,
+        camera: &Camera,
+        scale: f64,
+        skyline: &mut Vec<Solid>,
+        lights: &mut Vec<Solid>,
+    ) {
+        let [east, up, north] = patch.axes;
+        let elevation = self
+            .sun
+            .map_or(1.0, |sun| (0..3).map(|k| sun[k] * up[k]).sum());
+        let world = |[x, y, z]: [f64; 3]| {
+            std::array::from_fn(|k| {
+                patch.origin[k] + (east[k] * x + up[k] * y + north[k] * z) / 9.7
+            })
+        };
+        let corner = |p| camera.point(world(p)).map(|v| (v * scale) as i32);
+        let solid = |views, rgb, sprite| Solid {
+            views,
+            rgb,
+            sprite,
+            texture: None,
+            outline: None,
+            path: false,
+            flame: None,
+        };
+        if elevation < -0.06 {
+            let lamps = &patch.plan.lamps;
+            for lamp in lamps.iter().step_by(lamps.len().div_ceil(384).max(1)) {
+                let [x, z] = lamp.at;
+                let p = [x, patch.ground.ground(lamp.at).unwrap_or(0.0) + 6.0, z];
+                let at = corner(p);
+                if at[2] > 64 && !self.behind_a_world(camera.position, world(p)) {
+                    lights.push(solid(
+                        vec![at].into(),
+                        [228, 171, 100],
+                        Some(crate::model_viewer::Sprite {
+                            size: 1,
+                            halo: None,
+                        }),
+                    ));
+                }
+            }
+            return;
+        }
+        let range = distance(camera.position, patch.origin);
+        let mut buildings: Vec<_> = patch
+            .built
+            .iter()
+            .filter(|built| {
+                let [w, h, d] = built.part.size;
+                h >= 3.0 && 256.0 * w.max(d) / (range * 9.7) >= 1.0
+            })
+            .collect();
+        buildings.sort_unstable_by(|a, b| b.part.size[1].total_cmp(&a.part.size[1]));
+        for built in buildings.into_iter().take(320) {
+            let [x, z] = built.part.at;
+            let [w, h, d] = built.part.size;
+            let y = patch.ground.ground([x, z]).unwrap_or(0.0);
+            if self.behind_a_world(camera.position, world([x, y + h, z])) {
+                continue;
+            }
+            let (sin, cos) = built.part.yaw.sin_cos();
+            let points: [_; 8] = std::array::from_fn(|i| {
+                let dx = if i & 1 == 0 { -w } else { w } * 0.5;
+                let dz = if i & 2 == 0 { -d } else { d } * 0.5;
+                corner([
+                    x + dx * cos - dz * sin,
+                    y + if i & 4 == 0 { 0.0 } else { h },
+                    z + dx * sin + dz * cos,
+                ])
+            });
+            if points.iter().any(|p| p[2] < 64) {
+                continue;
+            }
+            for (indices, shade) in [
+                ([4, 5, 7, 6], 0.70),
+                ([0, 1, 5, 4], 0.43),
+                ([1, 3, 7, 5], 0.52),
+                ([3, 2, 6, 7], 0.43),
+                ([2, 0, 4, 6], 0.52),
+            ] {
+                let rgb = ffe_core::settlement::colour(built.part.material, patch.climate, shade);
+                skyline.push(solid(indices.map(|i| points[i]).to_vec().into(), rgb, None));
+            }
         }
     }
 }
@@ -455,29 +584,154 @@ impl Screen {
             })
             .collect();
         self.levelled_floors.retain(|key, _| held.contains(key));
+        self.levelling.retain(|key, _| held.contains(key));
+        let floors_held: std::collections::HashSet<usize> =
+            held.iter().map(|&(floors, _)| floors).collect();
+        self.levelled_latest
+            .retain(|floors, _| floors_held.contains(floors));
+        // Take what the workers have finished.
+        let mut finished = Vec::new();
+        for (key, receive) in &self.levelling {
+            match receive.try_recv() {
+                Ok(levelled) => finished.push((*key, Some(levelled))),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => finished.push((*key, None)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        for (key, levelled) in finished {
+            self.levelling.remove(&key);
+            if let Some(levelled) = levelled {
+                self.levelled_latest.insert(key.0, Arc::clone(&levelled));
+                self.levelled_floors.insert(key, levelled);
+            }
+        }
         for patch in &self.scenery {
             let revision = streamer.port_revision(&patch.ground);
             if revision == 0 {
                 continue;
             }
-            self.levelled_floors
-                .entry((Arc::as_ptr(&patch.floors) as usize, revision))
-                .or_insert_with(|| {
-                    Arc::new(
-                        patch
-                            .floors
-                            .iter()
-                            .map(|chunk| {
-                                // Each point moves as the ground under it does,
-                                // so standing things keep their height.
-                                chunk.raised(|x, y, z| {
-                                    let ground = patch.ground.ground([x, z]).unwrap_or(y);
-                                    y + streamer.port_height(&patch.ground, x, ground, z) - ground
-                                })
-                            })
-                            .collect(),
-                    )
+            let key = (Arc::as_ptr(&patch.floors) as usize, revision);
+            if self.levelled_floors.contains_key(&key) || self.levelling.contains_key(&key) {
+                continue;
+            }
+            // Each point moves as the ground under it does, so standing things keep their
+            // height. A big town takes over a second to move: a worker does it, and the
+            // paving it had stays on screen until the moved paving is ready.
+            let lift = streamer.port_lifter_owned(Arc::clone(&patch.ground));
+            let floors = Arc::clone(&patch.floors);
+            let ground = Arc::clone(&patch.ground);
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                ffe_render::lower_thread_priority();
+                // Not every core: the frame must keep its own while the town is moved.
+                let workers =
+                    std::thread::available_parallelism().map_or(2, |n| (n.get() / 3).max(2));
+                let raised =
+                    crate::modern_floor::raise_in_background(workers, &floors, |x, y, z| {
+                        let height = ground.ground([x, z]).unwrap_or(y);
+                        y + lift(x, height, z) - height
+                    });
+                let _ = send.send(Arc::new(raised));
+            });
+            self.levelling.insert(key, receive);
+        }
+    }
+
+    /// Stones and grass on the open ground near the eye.
+    fn queue_scatter(
+        &mut self,
+        camera: &Camera,
+        scale: f64,
+        distant: &[bool],
+        meshes: &mut Vec<ffe_render::MeshInstance>,
+    ) {
+        use crate::modern_scatter::{CELL, REACH};
+        const METRE: f64 = 1.0 / 9.7;
+        const NEAR: f64 = 2.0;
+        let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        self.scatter.keep(&self.scenery);
+        for (patch, &far) in self.scenery.iter().zip(distant) {
+            if far {
+                continue;
+            }
+            let [east, up, north] = patch.axes;
+            // The eye in the settlement's own metres.
+            let origin = camera.point(patch.origin);
+            let [x, high, z] =
+                [east, up, north].map(|axis| -dot3(origin, camera.direction(axis)) / METRE);
+            if high.abs() >= REACH {
+                continue;
+            }
+            let streamer = self.terrain_streamer.as_ref();
+            let revision = streamer.map_or(0, |s| s.port_revision(&patch.ground));
+            let lift = streamer
+                .filter(|_| revision != 0)
+                .map(|s| s.port_lifter(&patch.ground));
+            let height = |at: [f64; 2]| {
+                let ground = patch.ground.ground(at)?;
+                Some(
+                    lift.as_ref()
+                        .map_or(ground, |lift| lift(at[0], ground, at[1])),
+                )
+            };
+            // Neighbouring towns' roads and lots stay clear too.
+            let held = |at: [f64; 2]| {
+                let world: [f64; 3] = std::array::from_fn(|k| {
+                    patch.origin[k] + (east[k] * at[0] + north[k] * at[1]) * METRE
                 });
+                self.scenery.iter().any(|other| {
+                    let [e, _, n] = other.axes;
+                    let to: [f64; 3] = std::array::from_fn(|k| world[k] - other.origin[k]);
+                    other.taken.holds(dot3(to, e) / METRE, dot3(to, n) / METRE)
+                })
+            };
+            let span = (REACH / CELL).ceil() as i32;
+            let [ci, cj] = [x, z].map(|v| (v / CELL).floor() as i32);
+            for i in ci - span..=ci + span {
+                for j in cj - span..=cj + span {
+                    let [mx, mz] = [i, j].map(|v| (f64::from(v) + 0.5) * CELL);
+                    let range = (mx - x).hypot(mz - z).hypot(high);
+                    if range > REACH {
+                        continue;
+                    }
+                    let middle: [f64; 3] = std::array::from_fn(|k| {
+                        patch.origin[k] + (east[k] * mx + north[k] * mz) * METRE
+                    });
+                    let view = camera.point(middle);
+                    let reach = CELL * METRE;
+                    if view[2] + reach < NEAR
+                        || view[0].abs() > view[2] * (160.0 / 256.0) + reach * 1.4
+                        || view[1].abs() > view[2] * (79.0 / 256.0) + reach * 1.4
+                    {
+                        continue;
+                    }
+                    let far = range > crate::modern_scatter::CLOSE;
+                    let Some(square) =
+                        self.scatter
+                            .cell(patch, [i, j], far, revision, &held, &height)
+                    else {
+                        continue;
+                    };
+                    for (map, mesh) in square.iter() {
+                        meshes.push(ffe_render::MeshInstance {
+                            mesh: mesh.clone(),
+                            rows: [east, up, north].map(|axis| {
+                                camera.direction(axis).map(|v| (v * METRE * scale) as f32)
+                            }),
+                            origin: view.map(|v| (v * scale) as f32),
+                            map: *map,
+                            landscaping: None,
+                            opacity: 1.0,
+                            shadow_only: false,
+                            woodland: None,
+                            geology: None,
+                            relief_weight: 0.0,
+                            windows: 0,
+                            indices: None,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -486,8 +740,11 @@ impl Screen {
             .terrain_streamer
             .as_ref()
             .map_or(0, |streamer| streamer.port_revision(&patch.ground));
+        let floors = Arc::as_ptr(&patch.floors) as usize;
+        // The paving moved for this ground, else the latest that is ready, else as planned.
         self.levelled_floors
-            .get(&(Arc::as_ptr(&patch.floors) as usize, revision))
+            .get(&(floors, revision))
+            .or_else(|| self.levelled_latest.get(&floors))
             .unwrap_or(&patch.floors)
             .clone()
     }
@@ -534,6 +791,11 @@ fn lamp_face(
     let level = face.normal[1].abs() > 0.7;
     let kind = if face.glow {
         Lamps::Band
+    } else if part.shape == Shape::Tube
+        || (part.shape == Shape::Dome && part.material == Material::Glass)
+    {
+        // Solid passage walls and footings. The dome rim draws its own fixtures.
+        Lamps::Dark
     } else if matches!(part.shape, Shape::Flat | Shape::Disc) {
         match face.material {
             Material::Asphalt => Lamps::Street,
@@ -562,4 +824,38 @@ fn lamp_face(
         })
         .collect();
     (kind, coordinates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lamp_face;
+    use ffe_core::settlement::{self, Material, Part, Shape};
+    use ffe_render::SettlementFace;
+
+    #[test]
+    fn glass_dome_footings_and_passage_walls_have_no_window_lights() {
+        let dome = Part {
+            shape: Shape::Dome,
+            material: Material::Glass,
+            at: [0.0, 0.0],
+            size: [60.0, 25.0, 60.0],
+            yaw: 0.0,
+        };
+        let passage = Part {
+            shape: Shape::Tube,
+            material: Material::Metal,
+            size: [30.0, 5.5, 4.0],
+            ..dome
+        };
+        for part in settlement::build_parts(vec![dome, passage]) {
+            assert!(!part.faces.is_empty());
+            // Only a passage's portholes light up.
+            for face in part.faces.iter().filter(|face| !face.glow) {
+                assert!(matches!(
+                    lamp_face(&part.part, face).0,
+                    SettlementFace::Dark
+                ));
+            }
+        }
+    }
 }

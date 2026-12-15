@@ -545,3 +545,55 @@ fn an_attacker_that_hits_a_world_is_destroyed_as_state_1c() {
     let crashed = nav.ships.iter().find(|ship| ship.id == id).unwrap();
     assert_eq!(crashed.state, ffe_core::npc::State::Dead);
 }
+
+#[test]
+#[ignore = "Local-only: needs FFE_WORLD_CACHE"]
+fn a_lawless_no_port_system_gets_a_defended_pirate_outpost() {
+    let cache = cache();
+    let mut nav = Navigator::new_game(&cache, 0).unwrap();
+    nav.pirate_outposts = true;
+    let mut found = None;
+    for index in 0..nav.entries.len() {
+        if nav.jump(&cache, index).is_err() {
+            continue;
+        }
+        nav.refresh(&cache);
+        if let Some(outpost) = nav.bodies.iter().position(|body| body.outpost) {
+            found = Some(outpost);
+            break;
+        }
+    }
+    let outpost = found.expect("a lawless system with no port");
+    assert_eq!(nav.bodies[outpost].name, "???");
+    assert!(!place_indices(&nav.bodies).contains(&outpost));
+    assert_eq!(nav.request_clearance_at(outpost), Reply::Unwelcome);
+
+    // Arriving launches the garrison, and a defeated guard leaves loot.
+    let at = nav.bodies[outpost].position;
+    nav.defend_outposts(&cache, at);
+    let guard = nav
+        .ships
+        .iter()
+        .position(|ship| ship.outpost_guard.is_some() && ship.alive())
+        .expect("a defending pirate");
+    let id = nav.ships[guard].id;
+    nav.ships[guard].seed = 1;
+    let before = nav.effects.iter().count();
+    nav.damage_ship_at(id, u32::MAX, None);
+    assert!(
+        nav.effects
+            .iter()
+            .skip(before)
+            .any(|effect| effect.cargo.is_some()),
+        "a guard should drop a cargo canister"
+    );
+}
+
+#[test]
+fn a_busier_patrol_supports_more_pirate_outposts() {
+    assert_eq!(outpost_count(0), 1);
+    assert_eq!(outpost_count(2), 1);
+    assert_eq!(outpost_count(3), 2);
+    assert_eq!(outpost_count(6), 3);
+    assert_eq!(outpost_count(9), 3);
+}

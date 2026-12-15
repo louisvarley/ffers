@@ -53,6 +53,7 @@ fn draw(world: &World, map: &mut EnhancedMap, mouse: Option<(i32, i32)>, name: &
     let context = SceneContext {
         sectors: &sectors,
         systems: Some(&systems),
+        port_cache: None,
         name_of: &|code| {
             world
                 .viewer
@@ -85,6 +86,119 @@ fn open(world: &World) -> EnhancedMap {
         world.nav.current_position().unwrap(),
         world.nav.reach().unwrap_or(0),
     )
+}
+
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
+fn modern_hover_draws_docking_data_from_the_generated_system() {
+    let world = world();
+    let sectors =
+        ffe_core::sector::Tables::new(world.cache.asset("base:world/galaxy-tables").unwrap())
+            .unwrap();
+    let systems =
+        ffe_core::galaxy::Tables::new(world.cache.asset("base:world/system-tables").unwrap())
+            .unwrap();
+    let mut map = EnhancedMap::new(galaxy_map::SOL_POSITION, world.nav.reach().unwrap());
+    let name_of = |code| {
+        world
+            .viewer
+            .system_name(code)
+            .map(|name| name.iter().map(|b| char::from(*b)).collect::<String>())
+    };
+    let plots = map.plots(&sectors);
+    let barnard = plots
+        .iter()
+        .find(|p| name_of(p.code).is_some_and(|name| name.starts_with("Barnard")))
+        .expect("Barnard's Star near Sol");
+    let mut context = SceneContext {
+        sectors: &sectors,
+        systems: Some(&systems),
+        port_cache: Some(&world.cache),
+        name_of: &name_of,
+        string_of: &|selector| world.viewer.system_string(selector),
+        report_for: &|distance| world.nav.report_for(distance),
+        check_route: &|route| world.nav.check_route(route),
+        drive_fuel: 12,
+        leg_fuel: &|distance| world.nav.leg_fuel(distance),
+        commodity_name: &|index| world.nav.market_tables()?.name(index).map(str::to_owned),
+        date: world.nav.date_text(),
+        mouse: Some((barnard.x, barnard.y)),
+    };
+    let mut scene = galaxy_map::scene(&mut map, &context);
+    assert!(scene.hover[0].0.starts_with("Barnard"));
+    assert_eq!(scene.hover[1].0, "Populated");
+    let readout = scene.hover_ports.clone().expect("docking data");
+    assert_eq!(readout, "No docking ports");
+
+    // The docking row stays visible even after the rest of the card scrolls.
+    scene.hover_seconds = 8.0;
+    let state = Flight {
+        mode: Mode::Flight,
+        ..Flight::default()
+    };
+    let mut screen = Screen::new(&world.cache).unwrap();
+    screen.capture = true;
+    screen.modern_console = true;
+    screen.enhanced_galaxy = Some(scene);
+    screen.draw(&state, ViewState::default(), Some(&world.viewer), true, "");
+    let layer = screen.take_text();
+    let title = layer
+        .projection
+        .iter()
+        .find(|run| run.content == "GALAXY ROUTE PLANNER")
+        .expect("planner title");
+    assert_eq!(title.size, ffe_rs::glass_dash::ProjectionTextSize::Caption);
+    assert!(layer.projection.iter().any(|run| {
+        run.content == readout && run.size == ffe_rs::glass_dash::ProjectionTextSize::Body
+    }));
+    assert!(layer
+        .projection
+        .iter()
+        .any(|run| run.content.contains("Home: Recenter")));
+    assert!(layer.glyphs.is_empty());
+
+    let rect = ffe_rs::display::Rect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    };
+    let mut target = vec![0; rect.width * rect.height];
+    let mut presenter = ffe_rs::modern::ModernRenderer::new();
+    presenter.set_text(layer);
+    presenter.finish(&mut target, rect.width, rect);
+    let title_rows = target
+        .chunks_exact(rect.width)
+        .take(44)
+        .filter(|row| row[36..250].iter().any(|&pixel| pixel != 0))
+        .count();
+    assert!(
+        (5..=10).contains(&title_rows),
+        "{title_rows} rendered title rows"
+    );
+
+    let sol = plots
+        .iter()
+        .find(|p| p.position == galaxy_map::SOL_POSITION)
+        .expect("Sol");
+    context.mouse = Some((sol.x, sol.y));
+    let sol = galaxy_map::scene(&mut map, &context);
+    assert_eq!(
+        sol.hover_ports.as_deref(),
+        Some("Docking  8 orbital / 10 surface")
+    );
+
+    let empty = plots
+        .iter()
+        .find(|p| systems.market(p.code).population == 0)
+        .expect("an unpopulated local system");
+    context.mouse = Some((empty.x, empty.y));
+    let empty = galaxy_map::scene(&mut map, &context);
+    assert_eq!(empty.hover_ports.as_deref(), Some("No docking ports"));
+
+    context.port_cache = None;
+    context.mouse = Some((barnard.x, barnard.y));
+    assert!(galaxy_map::scene(&mut map, &context).hover_ports.is_none());
 }
 
 #[test]
@@ -143,6 +257,7 @@ fn the_enhanced_map_draws_its_states() {
             let context = SceneContext {
                 sectors: &sectors_again,
                 systems: Some(&systems),
+                port_cache: None,
                 name_of: &|code| {
                     world
                         .viewer
@@ -244,6 +359,7 @@ fn the_enhanced_map_draws_its_states() {
         &SceneContext {
             sectors: &sectors_again,
             systems: Some(&systems),
+            port_cache: None,
             name_of: &|code| {
                 dry.viewer
                     .system_name(code)
@@ -702,6 +818,7 @@ fn a_plotted_course_draws() {
     let context = SceneContext {
         sectors: &sectors,
         systems: Some(&systems),
+        port_cache: None,
         name_of: &|code| {
             world
                 .viewer

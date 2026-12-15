@@ -11,30 +11,28 @@ continues to offer Software and Hardware presentation. Modern is an optional
 Hardware-only graphics engine using locally downloaded FFED3D art under the
 ignored `ffed3d/` directory. Reuse the sibling `../ffe-rs` implementation where
 it fits, but preserve this checkout's simulation, Classic output and local
-changes. The historical removal decision and old Enhanced proposal remain in
-[docs/archive/claude-out-of-scope.md](docs/archive/claude-out-of-scope.md); the
-owner's 2026-12-02 authorization supersedes their graphics scope exclusion.
+changes. The owner's 2026-12-02 authorization supersedes the earlier graphics
+scope exclusion.
 
-**For the current state, the verified figures and the next tasks, read
-[docs/STATUS.md](docs/STATUS.md) first**; what is left is in
-[docs/BURNDOWN.md](docs/BURNDOWN.md) and [docs/README.md](docs/README.md) maps
-the documentation. This file records the owner's decisions, scope, rules and
-gates. The milestone narrative that used to open it (v0.1 to v0.43) and the
-foundation record of section 9 are in
-[docs/archive/claude-history.md](docs/archive/claude-history.md).
+Start with the [active owner rules](#1-project-goal-and-working-rules) and the
+applicable [graphics](#4-classic-and-modern-graphics),
+[audio](#audio-decision) or [verification](#verification-principles) decision.
+The [documentation map](docs/README.md) routes to implementation and evidence.
+The source inventory and original implementation plan are background for
+questions about provenance and prior decisions.
 
 ## 1. Project goal and working rules
 
 Reimplement Frontier: First Encounters (Elite 3) as a native Rust game for modern
 hardware, using a player's locally supplied original assets. Preserve the chosen
-gameplay baseline. The owner also approved an optional FFED3D-based Modern
-renderer in this same application; it changes presentation only, not simulation.
+gameplay baseline. The owner also approved Classic and Modern modes in the same
+application, with the Modern renderer based on FFED3D.
 
 For agents working on this project:
 
-- Follow [AGENTS.md](AGENTS.md) for the focused-work workflow and
-  [WORK_HANDOFF.md](docs/WORK_HANDOFF.md) for current authorization and scope.
-  These entry points avoid re-reading the historical plan for each work item.
+- Follow [AGENTS.md](AGENTS.md) for the focused-work workflow; this file and
+  the owner's request define authorization and scope. These entry points avoid
+  re-reading the historical plan for each work item.
 - The owner approved the launch/fly/dock/trade/save slice. Start with a
   reproducible JJFFE reference and asset-version checks, not advanced effects.
 - Study supplied source and read original asset data as needed. No further
@@ -62,14 +60,15 @@ For agents working on this project:
 - No customization in this checkout: graphics packs, meshes, gameplay mods,
   scripting and modernized gameplay are out of scope (the original plan made
   image-only packs the v1 customization).
-- Record approved deviations in [DEVIATIONS.md](docs/DEVIATIONS.md) and decisions
-  in [PORT_LOG.md](docs/PORT_LOG.md). Distinguish approved, planned and implemented.
-- **Keep the burndown current.** Every build or commit that changes milestone
-  progress must update `dashboard/burndown.js` in the same commit: set the item
-  statuses and append a dated history point with the new remaining count (see
-  `dashboard/README.md`). The dashboard is the whole-port burndown at milestone
-  level (current milestone through release hardening), so new milestones are
-  added there as scope is planned.
+- Owner request (2026-12-11) narrowly authorizes editable project art under
+  `assets/`, with local FFED3D references under `assets/ffed3d/`; the release
+  pack omits byte-identical reference files. This does not approve general mods.
+- **Built-in features are the approved exception** (owner request 2026-12-09).
+  Classic enables the eight approved features. Modern enables all features.
+  The engine selects them through `Enhancements::for_graphics`, and the
+  [feature notes](docs/notes/enhancements.md) describe them.
+- Record approved deviations in [DEVIATIONS.md](docs/DEVIATIONS.md). Distinguish
+  approved, planned and implemented.
 
 The exact requested filename is `CLAUDE.MD`. Automatic discovery of this uppercase
 extension is agent/platform dependent; this document does not replace existing
@@ -186,16 +185,11 @@ Keep source-data version independent from the JJFFE simulation baseline.
 ### Relationship to existing planning documents
 
 The repository already contains a substantial Phase 0 proposal. Reuse
-[ARCHITECTURE.md](docs/ARCHITECTURE.md),
-[RENDERING_DESIGN.md](docs/archive/RENDERING_DESIGN.md),
-[FORMATS.md](docs/FORMATS.md) and the (removed) modding design as design inputs,
-not proof that their features exist or were approved.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) and [FORMATS.md](docs/FORMATS.md) as
+design inputs, not proof that their features exist or were approved. Older
+Phase 0 documents were superseded and are no longer kept.
 
-[PHASE0_SUMMARY.md](docs/archive/PHASE0_SUMMARY.md) reports a historical FFED3D study
-build, references `legacy/` paths, and recommends a modified simulation oracle.
-Those paths are not the current supplied layout; the historical build was not
-reproduced during this assessment. Its FFED3D/JJFFE version description must not
-be applied to the separate current JJFFE 2.8a7 tree. A small Rust workspace and
+A small Rust workspace and
 read-only `ffe-tools inspect-game` command now exist, alongside a tested partial
 external exporter, partial base cache, pure core primitives and local JJFFE
 startup/new-game/numeric harness. Full flight/gameplay traces, complete asset
@@ -249,7 +243,7 @@ launcher and available only with Hardware rendering. The launcher may offer to
 download FFED3D-AJ art into the ignored `ffed3d/` folder; install art files only,
 never execute the bundled game. Keep graphics selection independent of the
 Classic/Modern control presets. The archive records the superseded proposal and
-research; this section and `docs/WORK_HANDOFF.md` define current scope.
+research; this section defines current scope.
 
 ### Audio decision
 
@@ -261,13 +255,16 @@ uncertain for some included samples. The project uses OxiSynth for rendering
 and stores all 17 rendered tracks as packed PCM in the launcher's ignored
 `music.bin`; the launcher creates it only when missing.
 `FFE_SOUNDFONT` may point to a locally supplied SF2; do not redistribute a
-user-selected bank without separate permission. Never download banks or
-original game data at runtime.
+user-selected bank without separate permission. Never download banks at
+runtime. The launcher may download the Elite Club shareware (floppy 1.06,
+`FIRSTENC.DAT`) with the player's consent, from the owner's configured URL, and
+store it as `game.bin`; no other original game data is downloaded at runtime.
 
 MP3 is possible **after synthesis**: `HMP -> MIDI -> synth -> PCM -> MP3`.
 It is not a direct file-format rename or event conversion. `music.bin` stores
-lossless mono PCM tracks; the pack is regenerated only when missing or when the
-launcher switches the selected source-game folder. Keep original RAW effects
+lossless mono PCM tracks; the pack is regenerated only when missing, when its format is
+outdated (owner, 2026-12-08) or when the launcher switches the source-game folder.
+Keep original RAW effects
 losslessly as WAV and preserve trigger, pitch, loop and volume semantics.
 Original game audio is not distributed.
 
@@ -323,7 +320,7 @@ shortcut that counts as completing the Rust simulation.
 | Q8 | Support supplied CD/floppy releases and patch states after fingerprint/layout validation. Do not trust folder names or assume CD differs only by videos. |
 | Q9 | Match original visuals closely/exactly first; enhancement is optional and later. |
 | Q10 | Live Classic/Enhanced switching required. Classic first-run default is the implementation choice. |
-| Q11 | Images first; meshes later. The 2026-11-04 Modern/FFED3D direction was removed with the Classic-only split on 2026-11-10. |
+| Q11 | Images first; meshes later. The 2026-11-04 Modern/FFED3D direction was removed with the Classic-only split on 2026-11-10, then restored by the owner on 2026-12-02 as the optional Hardware-only Modern engine (section 4). |
 | Q12 | Owner handles upscaling. Export all eligible images with a contact sheet, manifest/CSV and explicit recommended 4K sizes. |
 | Q13 | Implementation chooses order: native resolution, HD images, filtering, MSAA, modest bloom, then evaluate shadows/atmosphere. |
 | Q14 | Legacy save import is desired; native saves need not load in the old game. |
@@ -351,11 +348,11 @@ remapping are not implemented, so do not request tests for them. Test 5 below
 The checklist below remains the **eventual faithful-slice acceptance contract**.
 Automated numeric/importer/replay tests are the implementer's responsibility.
 
-Each test build must include `ffe-rs.exe`, a version/build ID, controls
+Each test build must include `ffers.exe`, a version/build ID, controls
 documentation (`docs/CONTROLS.md`) showing actual bindings, and an optional
 `--dev` inspection mode. No guessed key sequences or manual save editing.
 Place an installed supported release in `game/` beside the executable, then run
-`.\ffe-rs.exe`. Do not put only the BIN/CUE image or patch installer in `game/`.
+`.\ffers.exe`. Do not put only the BIN/CUE image or patch installer in `game/`.
 The test sheet must identify which source hashes that build supports.
 
 | Test | Steps | Expected result | Owner time |
@@ -378,8 +375,7 @@ game assets or personal commander data.
 
 ## 9. Next implementation step
 
-The next tasks and their order are in [docs/STATUS.md](docs/STATUS.md#work-list-to-finish-the-game--2026-11-04-handoff)
-and [docs/BURNDOWN.md](docs/BURNDOWN.md). The foundation record that this
+The next tasks come from the owner's request. The foundation record that this
 section used to hold (inspect-game, the reference adapter, the content cache
-versions, the v0.x model engine milestones and their verification hashes) is in
-[docs/archive/claude-history.md](docs/archive/claude-history.md).
+versions, the v0.x model engine milestones and their verification hashes) is
+kept in the subsystem notes under `docs/notes/`.

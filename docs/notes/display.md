@@ -8,6 +8,8 @@ and adds presentation choices after the frame is finished. These are
 `EXP-017` in `docs/DEVIATIONS.md`; they are not original DOS behaviour and they
 never change the simulation, a save or a capture byte.
 
+This is the one current note on display options and video filters.
+
 ## What the presenter did before
 
 `main` opened a resizable minifb window at 640x480 (`screen::WIDTH`/`HEIGHT`)
@@ -57,6 +59,12 @@ Examples (all tested in `display::tests`):
 | 1920x1080 | square pixels | 1600x1000 at (160, 40) |
 | 1920x1080 | fill window, 4:3 | 1440x1080 at (240, 0) |
 | 1920x1080 | fill window, square | 1728x1080 at (96, 0) |
+
+The Modern engine fills the window: `DisplaySettings::rect` returns the whole
+client area whenever `graphics=modern`, whatever the fit and picture shape, so
+its dashboard (laid out from the window's width, `glass_dash`) and 3-D view
+reach the window's edges instead of being pillarboxed. Fit and picture shape
+therefore apply to Classic only.
 
 Nearest sampling maps a destination pixel to `dx * 320 / width` and
 `dy * 200 / height`, so at an integer scale every source pixel becomes an exact

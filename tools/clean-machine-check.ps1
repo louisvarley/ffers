@@ -5,7 +5,7 @@
   start again, and never change a source file.
 
 .DESCRIPTION
-  Stages a new empty folder with ffe-rs.exe (nothing else of this checkout: no
+  Stages a new empty folder with ffers.exe (nothing else of this checkout: no
   data.bin, no .cache, no saves, no music pack) and a copy of the game folder,
   then checks, printing PASS or FAIL for each:
 
@@ -27,7 +27,7 @@
 .PARAMETER Game
   The installed game folder to copy (default: .\game). It is only read.
 .PARAMETER Exe
-  The executable to test (default: target\release\ffe-rs.exe).
+  The executable to test (default: target\release\ffers.exe).
 .PARAMETER Keep
   Keep the staged folder afterwards (it is removed by default).
 #>
@@ -39,7 +39,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $Game) { $Game = Join-Path $root 'game' }
-if (-not $Exe) { $Exe = Join-Path $root 'target\release\ffe-rs.exe' }
+if (-not $Exe) { $Exe = Join-Path $root 'target\release\ffers.exe' }
 if (-not (Test-Path -LiteralPath (Join-Path $Game 'FIRSTENC.EXE'))) { throw "No FIRSTENC.EXE in $Game" }
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Missing $Exe; build first or pass -Exe" }
 
@@ -71,14 +71,14 @@ function Run([string]$exe, [string[]]$arguments) {
 }
 
 try {
-    Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'ffe-rs.exe')
+    Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'ffers.exe')
     Copy-Item -LiteralPath $Game -Destination (Join-Path $stage 'game') -Recurse
     $staged = Join-Path $stage 'game'
     $sourceHashes = Hashes $Game
     Check 'the copied game matches the source byte for byte' (($sourceHashes -join "`n") -eq ((Hashes $staged) -join "`n"))
 
     $before = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object { $_.FullName.Substring($stage.Length) })
-    $first = Run (Join-Path $stage 'ffe-rs.exe') @('--skip-intro', '--smoke-frames', '30')
+    $first = Run (Join-Path $stage 'ffers.exe') @('--skip-intro', '--smoke-frames', '30')
     Check 'first run imports the game and exits 0' ($first.Code -eq 0) ("(exit $($first.Code)): " + $first.Text.Trim())
 
     $after = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object { $_.FullName.Substring($stage.Length) })
@@ -89,13 +89,13 @@ try {
     Check 'no file was added inside the game folder' ($inGame.Count -eq 0) ($inGame -join ', ')
     Check 'only saves, settings and logs appear beside the executable' ($unexpected.Count -eq 0) ($unexpected -join ', ')
 
-    $second = Run (Join-Path $stage 'ffe-rs.exe') @('--skip-intro', '--smoke-frames', '30')
+    $second = Run (Join-Path $stage 'ffers.exe') @('--skip-intro', '--smoke-frames', '30')
     Check 'second run exits 0' ($second.Code -eq 0) ("(exit $($second.Code)): " + $second.Text.Trim())
     Check 'the game folder is still byte-identical after both runs' (($sourceHashes -join "`n") -eq ((Hashes $staged) -join "`n"))
 
     $empty = Join-Path $stage 'empty-game'
     New-Item -ItemType Directory -Path $empty | Out-Null
-    $refused = Run (Join-Path $stage 'ffe-rs.exe') @('--game', "`"$empty`"", '--skip-intro', '--smoke-frames', '3')
+    $refused = Run (Join-Path $stage 'ffers.exe') @('--game', "`"$empty`"", '--skip-intro', '--smoke-frames', '3')
     Check 'an empty game folder is refused clearly (exit 2, names FIRSTENC.EXE)' `
         ($refused.Code -eq 2 -and $refused.Text -match 'FIRSTENC\.EXE' -and $refused.Text -notmatch 'panicked') `
         ("(exit $($refused.Code)): " + $refused.Text.Trim())

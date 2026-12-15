@@ -888,7 +888,7 @@ port block are **done** (`hud`, `combat` and earlier rounds). What remains:
    - This is the only way to settle the uncertain gauge meanings, contact
      colours, and text positions; a whole-frame pixel oracle does not exist yet.
 5. **Captures**:
-   - `ffe-rs.exe --root . --capture DIR` and `--capture-planet DIR` already
+   - `ffers.exe --root . --capture DIR` and `--capture-planet DIR` already
      produce frames (`shots-capture*`); add a mode that opens the map/docked/
      engines-off pages. Compare against DOS/JJFFE reference screenshots supplied
      by the owner; none are checked in today.

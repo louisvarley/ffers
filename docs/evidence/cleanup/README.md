@@ -43,10 +43,10 @@ state twice and asserts the removed help page paints nothing.
 The CLI inputs are unchanged and remain the reproducible harness:
 
 ```powershell
-target\release\ffe-rs.exe --root . --smoke-frames 30
-target\release\ffe-rs.exe --root . --capture DIR
-target\release\ffe-rs.exe --root . --capture-start DIR
-target\release\ffe-rs.exe --root . --capture-prefs DIR
+target\release\ffers.exe --root . --smoke-frames 30
+target\release\ffers.exe --root . --capture DIR
+target\release\ffers.exe --root . --capture-start DIR
+target\release\ffers.exe --root . --capture-prefs DIR
 ```
 
 `--capture*`, `--smoke-frames`, `--skip-intro` and `--start 0..5|sol` are

@@ -206,7 +206,7 @@ do not draw the tunnel.
   tunnels draw >20 view pixels, that the combat circle and navigation box both
   change in the cursor area, and that every synthetic contact pixel lies in
   x 101..194 and y 164..198.
-- `ffe-rs.exe --root <repo> --skip-intro --capture-traffic <dir>` (live game):
+- `ffers.exe --root <repo> --skip-intro --capture-traffic <dir>` (live game):
   `traffic-00.ppm` shows the scanner contact at (147,186) for the locked pirate
   200 m ahead (the near ring compresses a close contact toward the centre) and
   the range text.

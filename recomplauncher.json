@@ -20,8 +20,8 @@
   ],
   "prepare": {
     "program": [
-      "ffe-rs.exe",
-      "ffers.app/Contents/MacOS/ffe-rs",
+      "ffers.exe",
+      "ffers.app/Contents/MacOS/ffers",
       "ffers.AppImage"
     ],
     "args": [
@@ -38,8 +38,8 @@
   },
   "start": {
     "program": [
-      "ffe-rs.exe",
-      "ffers.app/Contents/MacOS/ffe-rs",
+      "ffers.exe",
+      "ffers.app/Contents/MacOS/ffers",
       "ffers.AppImage"
     ],
     "args": [

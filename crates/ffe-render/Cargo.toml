@@ -7,6 +7,9 @@ publish.workspace = true
 description = "The modern GPU renderer: draws a presentation-only scene description with wgpu, apart from the game"
 
 [dependencies]
-wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["processthreadsapi", "winbase"] }

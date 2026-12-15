@@ -1,16 +1,11 @@
 //! `enhancement-10`, the Combat Targeting Computer: the dashboard button, the list of
-//! ships within 50 km and the locked ship's identity; and `enhancement-9`, that ship's
+//! ships within 500 km and the locked ship's identity; and `enhancement-9`, that ship's
 //! relative speed. `view.rs` is the [`crate::screen::Screen`] drawing (a child module of
 //! `screen`). The original's own F11 combat computer view is [`crate::combat_computer`].
 
+use crate::art_source::ArtSource;
 use ffe_core::names::{self, Names};
 use ffe_core::npc::{NpcShip, Role, State};
-
-/// The embedded port-only icon of `enhancement-10`'s NPC targeting button.
-pub const NPC_ICON_PNG: &[u8] = include_bytes!("../../../assets/npc-targeting.png");
-
-/// The pressed (list open) version of the button.
-pub const NPC_ICON_PRESSED_PNG: &[u8] = include_bytes!("../../../assets/npc-targeting-p.png");
 
 /// The Combat Targeting Computer's dashboard button `(x, y, width, height)`.
 /// It takes the console slot of the escape-capsule icon (console record 0x12 at
@@ -77,8 +72,9 @@ pub const LABEL_HOSTILE: u8 = crate::targeter::COMBAT_COLOUR;
 /// (`base:palette/low` entry 0x43).
 pub const LABEL_POLICE: u8 = 0x43;
 
-/// `enhancement-10`'s list cap: ships farther than 50 km are not listed.
-pub const LIST_RANGE_LIMIT: f64 = 50_000_000.0;
+/// `enhancement-10`'s list cap: ships farther than 500 km are not listed. The
+/// owner widened this from 50 km so traffic across the whole local volume shows.
+pub const LIST_RANGE_LIMIT: f64 = 500_000_000.0;
 
 /// `enhancement-10`: the three-way colour of a list row (owner's scheme).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,7 +227,7 @@ pub fn label_colour(role: Role, hostile: bool, attacking: bool) -> LabelColour {
     }
 }
 
-/// `enhancement-10`'s list range cap: 50 km from the player.
+/// `enhancement-10`'s list range cap: 500 km from the player.
 pub fn within_list_range(metres: f64) -> bool {
     metres <= LIST_RANGE_LIMIT
 }
@@ -290,7 +286,7 @@ pub fn identity_lines(registration: String, commander: Option<String>) -> Vec<St
 }
 
 /// `enhancement-10`: the ship's list row when it is visible, in a ship model
-/// and within the list's 50 km cap. `unit` converts mm to flight units.
+/// and within the list's 500 km cap. `unit` converts mm to flight units.
 pub fn label(
     ship: &NpcShip,
     player: [i64; 3],
@@ -318,7 +314,7 @@ pub fn label(
     })
 }
 
-/// `enhancement-10`: every visible NPC within 50 km, nearest first. This is
+/// `enhancement-10`: every visible NPC within 500 km, nearest first. This is
 /// the list the targeting button opens.
 pub fn npc_labels(
     ships: &[NpcShip],
@@ -334,10 +330,9 @@ pub fn npc_labels(
     labels
 }
 
-/// The button icon as RGBA pixels. The PNG is compiled into the executable
-/// (cargo rebuilds when `npc-targeting.png` changes), and a 25x25 `npc-targeting.png`
-/// beside the executable or in the working folder, if there is one, replaces it at
-/// run time so the art can be tweaked without a rebuild.
+/// The button icon as RGBA pixels. The PNG is `assets/Textures`, shipped in
+/// `asset.bin`; a 25x25 `npc-targeting.png` beside the executable or in the working
+/// folder, if there is one, replaces it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NpcIcon {
     pub width: u32,
@@ -346,14 +341,14 @@ pub struct NpcIcon {
 }
 
 /// The icon: a valid `npc-targeting.png` on disk (next to the executable, then the
-/// working folder), else the embedded one.
-pub fn npc_icon() -> Result<NpcIcon, String> {
-    load_icon("npc-targeting.png", NPC_ICON_PNG)
+/// working folder), else the project's.
+pub fn npc_icon(art: Option<&ArtSource>) -> Result<NpcIcon, String> {
+    load_icon("npc-targeting.png", art)
 }
 
 /// The pressed button: `npc-targeting-p.png`, found the same way.
-pub fn npc_icon_pressed() -> Result<NpcIcon, String> {
-    load_icon("npc-targeting-p.png", NPC_ICON_PRESSED_PNG)
+pub fn npc_icon_pressed(art: Option<&ArtSource>) -> Result<NpcIcon, String> {
+    load_icon("npc-targeting-p.png", art)
 }
 
 /// Whether logical pixel `(x, y)` is inside the button's 25x25 icon. A click anywhere on it
@@ -363,7 +358,7 @@ pub fn npc_button_hit(x: i32, y: i32) -> bool {
     (left..left + width as i32).contains(&x) && (top..top + height as i32).contains(&y)
 }
 
-fn load_icon(name: &str, embedded: &[u8]) -> Result<NpcIcon, String> {
+fn load_icon(name: &str, art: Option<&ArtSource>) -> Result<NpcIcon, String> {
     let mut places = Vec::new();
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -380,7 +375,11 @@ fn load_icon(name: &str, embedded: &[u8]) -> Result<NpcIcon, String> {
             return Ok(icon);
         }
     }
-    decode_icon(embedded)
+    let path = format!("Textures/{name}");
+    let bytes = art
+        .and_then(|art| art.read(&path))
+        .ok_or_else(|| format!("{path} is missing"))?;
+    decode_icon(&bytes)
 }
 
 /// Decode a 25x25 PNG button icon.
@@ -443,6 +442,11 @@ pub fn relative_speed_line(
 mod tests {
     use super::*;
     use crate::combat_computer::RANGE_LIMIT;
+
+    fn release() -> ArtSource {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        ArtSource::Folder(folder)
+    }
 
     #[test]
     fn the_enhancement_toggles_leave_the_original_path_alone() {
@@ -578,7 +582,7 @@ mod tests {
 
     #[test]
     fn the_pressed_icon_decodes_and_the_whole_icon_is_the_button() {
-        let pressed = npc_icon_pressed().expect("npc-targeting-p.png is embedded");
+        let pressed = npc_icon_pressed(Some(&release())).expect("npc-targeting-p.png");
         assert_eq!(
             (pressed.width, pressed.height),
             (NPC_BUTTON.2, NPC_BUTTON.3)
@@ -593,7 +597,7 @@ mod tests {
 
     #[test]
     fn the_embedded_icon_decodes() {
-        let icon = npc_icon().expect("npc-targeting.png is embedded");
+        let icon = npc_icon(Some(&release())).expect("npc-targeting.png");
         assert_eq!((icon.width, icon.height), (NPC_BUTTON.2, NPC_BUTTON.3));
         assert_eq!(icon.pixels.len(), 25 * 25);
         // The artwork is opaque in the middle and transparent at the corners.
@@ -634,12 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_capped_at_fifty_kilometres() {
+    fn the_list_is_capped_at_five_hundred_kilometres() {
         assert!(within_list_range(0.0));
-        assert!(within_list_range(49_999_999.0));
-        // Exactly 50 km is still in range; anything beyond is not.
-        assert!(within_list_range(50_000_000.0));
-        assert!(!within_list_range(50_000_001.0));
+        assert!(within_list_range(499_999_999.0));
+        // Exactly 500 km is still in range; anything beyond is not.
+        assert!(within_list_range(500_000_000.0));
+        assert!(!within_list_range(500_000_001.0));
         assert!(!within_list_range(LIST_RANGE_LIMIT + 1.0));
         // The F1109 readout keeps its own much larger class limit.
         const { assert!(RANGE_LIMIT > LIST_RANGE_LIMIT) };

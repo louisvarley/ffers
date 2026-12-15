@@ -2004,6 +2004,141 @@ window.FFE_BURNDOWN = {
       date: "2026-12-06",
       remaining: 1,
       note: "Owner request: a town's houses and apartments are the bought sci-fi/cyberpunk models in Modern (EXP-087). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-06",
+      remaining: 1,
+      note: "Owner request: smoke over works' stacks and a wall palette per tech tier (EXP-088, EXP-089). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: an optional glass dashboard for the Modern engine, stage 1 (EXP-090): canopy, tilted console, glass tiles for every console button, systems and time controls, red radar, message log. Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: Frontier intro in Modern: procedural mountains, FFED3D ring station, drifting stars, glowing laser beams, fireball explosions, and a generated surface-scene ground that removes multi-second stalls (EXP-091). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: the glass dashboard redesigned and built in full (EXP-090): slim brushed-metal console, one curved strip of fifteen engraved keys, red radar with real ranges, 3D scan wireframe, Combat Targeting Computer TARGETS key; key glyphs drawn from path data (tiny-skia, svgtypes). Display only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: the launcher's Frontier intro is now fully the game's own (EXP-092): a descent over procedural mountains to the starport, then a fight over an orbital station, needing nothing from Frontier: Elite II; and a new Modern ship explosion built from light (flash, billowing fireball, shock ring, sparks, fragments, smoke). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: Modern station interiors, step 1 (EXP-095): bay art kept at 2048 instead of 512, and the lift's doors no longer close across the view or show the whole texture sheet. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: Modern cities, stage 1 of the audit (EXP-096): lamp light only under real lamps, one planner for the ground round a starport, and traffic in sky lanes. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: new station door texture, and Modern station interiors step 2 (EXP-097, enhancement-27, off by default): the game builds the docking lift and bay itself, one style, placeholder screens. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: Modern station interiors step 3 (EXP-098): the bay screens show a live welcome spot naming the station, system and faction, with the station turning over its world. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: Modern cities, stage 2 of the audit: city textures have their own slots and load over frames, the port ground is lifted on all cores, and a city benchmark was added. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-07",
+      remaining: 1,
+      note: "Owner request: Modern station interiors step 4 (EXP-100): the bay screens advertise the dearest ships on sale, the lowest-priced legal goods and hydrogen fuel at the station's own prices. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: station screens show two different programmes, ship adverts use FFED3D models only, and a news spot carries journal headlines (EXP-102). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: with station interiors on, a launch is one scene from the lift through the outer door to space (EXP-105). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: Modern city layout in blocks and lots (EXP-106): cross streets close side streets into blocks, and block interiors hold gardens, courts, works yards and parks. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: with station interiors on, docking is one scene too, from the catch at the entrance to the lift (EXP-107). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: Modern city landing zones from the colony pack and solar farms, large on airless worlds (EXP-108). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: station interiors have their own painted surfaces and lamp-lit shading (EXP-109). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: station interiors vary with faction, tech level, danger and population, with better lamps, faster screens and replaceable textures (EXP-113). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-08",
+      remaining: 1,
+      note: "Owner request: station interiors gain five hall shapes, signs and banners, signs of wear and planters (EXP-115). Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-09",
+      remaining: 1,
+      note: "Owner request: Classic enables eight built-in features and Modern enables the full set. The launcher Enhancements page and individual settings are retired. modern-restore-1 stays open for the wider playtest."
+    },
+    {
+      date: "2026-12-09",
+      remaining: 1,
+      note: "Owner request: the Escape menu in Modern (glass_dash/menu.rs) keeps the original's 320x200 layout, two columns, square icons and music pool, drawn at native resolution with modern type, glow and a console strip; Classic keeps its 320x158 page. Presentation only; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-10",
+      remaining: 1,
+      note: "Owner report: the galaxy route planner's frame rate tanked at full zoom-out. Stars are merged into density cells (at most 700 dots), the projected list is cached per centre and zoom, and the dot glow is dropped on a crowded map. 29 galaxy_map tests pass; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-10",
+      remaining: 1,
+      note: "Owner request: all ships auto-refuel from the hold and the Auto Refueller is no longer sold; the Modern NRG bar shows total fuel (tank plus hold) and a one-tonne low-fuel warning is posted. Classic keeps F270's energy bar. 19 damage and 2 station tests pass; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-12",
+      remaining: 1,
+      note: "Owner requests: the launcher's Classic/Modern tiles are shorter with explainer lines under them; the loading screen shares the 20 s limit with town settling (Escape skips), and New Game starts the loading card for its fresh commander. Live repro of the loading freeze stays open; modern-restore-1 stays open for the owner playtest."
+    },
+    {
+      date: "2026-12-12",
+      remaining: 1,
+      note: "Owner report: the space-port and station ambient beds were inaudible. They now play at level 48 (they replace the original station ambience at DEFAULT_LEVEL), and the space-port layer has its own test. 30 sound tests pass; live listening stays open."
+    },
+    {
+      date: "2026-12-12",
+      remaining: 1,
+      note: "Owner report: the supplied claxon sounded three times because the WAV itself holds three bursts. Only its first burst is kept now, and it is not restarted during a fight. 31 sound tests pass."
+    },
+    {
+      date: "2026-12-12",
+      remaining: 1,
+      note: "Owner request: missile warning beeps quicken as the missile closes, and the player's own missile gets a lower-pitched tracking beep. Two generated tones join Modern's sample table; 32 sound tests pass."
     }
   ]
 };

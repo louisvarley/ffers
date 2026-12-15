@@ -1,0 +1,5 @@
+pieces = ["piece-00","piece-01","piece-02","piece-03","piece-04","piece-05","piece-06","piece-07","piece-08","piece-09"]
+albedo = "textures/albedo.png"
+emissive = "textures/emissive.png"
+normal = "textures/normal.png"
+specular = "textures/specular.png"

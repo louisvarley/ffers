@@ -342,6 +342,7 @@ mod tests {
         NpcShip {
             life: None,
             last_hit_by: None,
+            outpost_guard: None,
             id,
             slot: 0,
             model: 23,
@@ -385,6 +386,8 @@ mod tests {
             attack_phase: 0,
             in_fudge: false,
             pass_hits: 0,
+            boost: 0.0,
+            boost_wait: 0.0,
             combat_velocity: [0; 3],
             waypoint: [0; 3],
             pursuit: ffe_core::npc::Pursuit::default(),

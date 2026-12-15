@@ -1,7 +1,7 @@
 param([string]$CaptureDirectory)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$exe = Join-Path $root 'target\release\ffe-rs.exe'
+$exe = Join-Path $root 'target\release\ffers.exe'
 if (!(Test-Path -LiteralPath $exe)) { throw 'Build the release ffe-rs executable first.' }
 $game = Join-Path $root 'game'
 if (!(Test-Path -LiteralPath (Join-Path $game 'FIRSTENC.EXE'))) { throw 'Put the game files in .\game first.' }

@@ -16,7 +16,11 @@ Usage:
   ffe-tools inspect-data --data <file> [--json]
   ffe-tools verify-reference --vectors <jsonl> --state <jsonl> [--json]
   ffe-tools model-census [--game <directory>] [--json]
-  ffe-tools pack-cities [--assets <directory>] [--out <file>]
+  ffe-tools pack-assets [--assets <directory>] [--out <file>]  (assets)
+  ffe-tools pack-frontier-intro [--elite-ii <directory>] [--out <file>]
+  ffe-tools prop-lod [--assets <directory>] [--prop <name>]... [--ratio 0.12] [--max-triangles 6000]
+                     [--min-triangles 300] [--error 0.02] [--only-over 2000] [--force] [--dry-run]
+  ffe-tools texture-tiers [--assets <directory>] [--force] [--dry-run]
   ffe-tools --help
   ffe-tools --version
 
@@ -39,9 +43,21 @@ tracks into music.bin) and parts of the executable's data remain unimported, so
 inspect-data's own report lists what is missing for the profile.
 verify-reference compares fixed legacy RNG/timer vectors and bounded new-game
 clock transitions against native Rust primitives. It is not full flight validation.
-pack-cities puts the baked city models (tools/bake-city-packs.cjs, and
-tools/bake-props.py for vehicles and street furniture) into cities.bin, which
-releases ship beside the game. It replaces an old one.
+pack-assets builds asset.bin from assets, skipping local work/source folders and
+Markdown. Copies under assets/ffed3d are compared with the sibling ffed3d install;
+unchanged files are left out, and changed files are stored at FFED3D's paths.
+The packaging scripts run it. It replaces an old one.
+texture-tiers writes 2048, 1024 and 512 pixel copies (name_2048.png and so on) of every texture
+under assets/Props and assets/Cargo that is larger, and lists them under texture_tiers in the
+manifests that declare maps. Rerunning it only does what is missing or out of date. Run it
+after adding art.
+prop-lod writes a simplified distant mesh (lod/low.obj and low.mtl) for each prop under
+assets/Props that is heavy, and names it as low_mesh in its model.toml. It is
+deterministic and keeps each prop's bounds; props already light, or with a low_mesh, are
+left alone unless --force. --dry-run only reports.
+pack-frontier-intro copies the Frontier: Elite II intro from your own copy into
+frontier-intro.bin, which the game then shows it from without that copy. It is
+Elite II's content: keep it private. It replaces an old one.
 model-census reports, read-only, how far each of the 465 original models gets
 through native import, decoding and execution, and what blocks the rest.
 ";
@@ -227,18 +243,127 @@ fn run() -> Result<u8, String> {
             .map_err(|error| error.to_string())?;
         return Ok(0);
     }
-    if args.first().is_some_and(|arg| arg == "pack-cities") {
+    if args.first().is_some_and(|arg| arg == "pack-assets") {
         let mut assets = PathBuf::from("assets");
-        let mut out = PathBuf::from("cities.bin");
+        let mut out = PathBuf::from("asset.bin");
         for pair in args[1..].chunks(2) {
             match pair {
                 [flag, value] if flag == "--assets" => assets = value.into(),
                 [flag, value] if flag == "--out" => out = value.into(),
-                _ => return Err("pack-cities takes --assets <directory> --out <file>.".to_owned()),
+                _ => return Err("pack-assets takes --assets <directory> --out <file>.".to_owned()),
             }
         }
-        let line = ffe_tools::cities::pack_cities(&assets, &out)?;
+        let line = ffe_tools::assets::pack_assets(&assets, &out)?;
         writeln!(output, "{line}").map_err(|error| error.to_string())?;
+        return Ok(0);
+    }
+    if args.first().is_some_and(|arg| arg == "texture-tiers") {
+        let mut options = ffe_tools::texture_tiers::Options::default();
+        let words: Vec<String> = args[1..]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut rest = words.iter();
+        while let Some(flag) = rest.next() {
+            match flag.as_str() {
+                "--assets" => {
+                    options.assets = rest
+                        .next()
+                        .ok_or("texture-tiers: --assets needs a value.")?
+                        .into()
+                }
+                "--force" => options.force = true,
+                "--dry-run" => options.dry_run = true,
+                other => return Err(format!("texture-tiers: unknown option {other}.")),
+            }
+        }
+        let report = ffe_tools::texture_tiers::run(&options)?;
+        writeln!(
+            output,
+            "texture-tiers: {} textures, {} copies {}, {} up to date, {} manifests {}",
+            report.sources,
+            report.written,
+            if options.dry_run {
+                "to write"
+            } else {
+                "written"
+            },
+            report.up_to_date,
+            report.manifests_changed,
+            if options.dry_run {
+                "to update"
+            } else {
+                "updated"
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        for path in &report.unreadable {
+            writeln!(output, "  could not read or write {path}")
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(0);
+    }
+    if args.first().is_some_and(|arg| arg == "prop-lod") {
+        let mut options = ffe_tools::prop_lod::Options::default();
+        let words: Vec<String> = args[1..]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut rest = words.iter();
+        while let Some(flag) = rest.next() {
+            let mut value = |name: &str| {
+                rest.next()
+                    .cloned()
+                    .ok_or_else(|| format!("prop-lod: {name} needs a value."))
+            };
+            let number = |text: String| {
+                text.parse::<f32>()
+                    .map_err(|_| format!("prop-lod: {text} is not a number."))
+            };
+            match flag.as_str() {
+                "--assets" => options.assets = value("--assets")?.into(),
+                "--prop" => options.props.push(value("--prop")?),
+                "--ratio" => options.ratio = number(value("--ratio")?)?,
+                "--error" => options.error = number(value("--error")?)?,
+                "--max-triangles" => {
+                    options.max_triangles = number(value(flag.as_str())?)? as usize
+                }
+                "--min-triangles" => {
+                    options.min_triangles = number(value(flag.as_str())?)? as usize
+                }
+                "--only-over" => options.only_over = number(value(flag.as_str())?)? as usize,
+                "--folder" => options.folder = value("--folder")?,
+                "--output" => options.output = value("--output")?,
+                "--force" => options.force = true,
+                "--dry-run" => options.dry_run = true,
+                other => return Err(format!("prop-lod: unknown option {other}.")),
+            }
+        }
+        for line in ffe_tools::prop_lod::run(&options)? {
+            writeln!(output, "{line}").map_err(|error| error.to_string())?;
+        }
+        return Ok(0);
+    }
+    if args.first().is_some_and(|arg| arg == "pack-frontier-intro") {
+        use ffe_content::fe2_intro;
+        let mut folder = PathBuf::from("elite2");
+        let mut out = PathBuf::from(fe2_intro::PACK);
+        for pair in args[1..].chunks(2) {
+            match pair {
+                [flag, value] if flag == "--elite-ii" => folder = value.into(),
+                [flag, value] if flag == "--out" => out = value.into(),
+                _ => {
+                    return Err(
+                        "pack-frontier-intro takes --elite-ii <directory> --out <file>.".to_owned(),
+                    )
+                }
+            }
+        }
+        let bytes = fe2_intro::pack(&fe2_intro::load(&folder)?);
+        std::fs::write(&out, &bytes)
+            .map_err(|error| format!("Cannot write {}: {error}", out.display()))?;
+        writeln!(output, "Wrote {} ({} bytes).", out.display(), bytes.len())
+            .map_err(|error| error.to_string())?;
         return Ok(0);
     }
     let options = parse_options(args)?;

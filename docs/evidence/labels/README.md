@@ -14,7 +14,7 @@ the executed F1584/F1598; see `docs/notes/labels.md`).
   centred on the hull. `single-before.png` is the committed
   `docs/evidence/npc-ai/before.png`.
 - `live-before.png`, `live-after.png` — the real game
-  (`ffe-rs.exe --root . --skip-intro --capture-traffic <dir>`, frame 79):
+  (`ffers.exe --root . --skip-intro --capture-traffic <dir>`, frame 79):
   the starport's label and the locked target's range text at the launch point.
   Rebuild with the same command; `traffic-79.ppm` is the source frame.
 - `several-before.png`, `several-after.png` — three traffic ships, a locked

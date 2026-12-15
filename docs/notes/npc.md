@@ -18,6 +18,12 @@ F651/F736/F761/F762's station cycle: traders request a bay, dock, wait out the
 original's two-to-three day object time, launch through the station's door and
 resume transit, instead of orbiting for ever.
 
+- Spawning and AI: [Rust implementation](#2-what-the-port-implements).
+- Station traffic: [docking and launch stages](docking.md).
+- Combat and targeting: [combat implementation](combat.md#5-what-the-port-implements).
+- Verification and scope: [tests and frames](#3-tests-and-frames),
+  [owner decisions](#5-owner-decisions).
+
 ## 1. The original's objects and where ships came from
 
 - **F880** (`ffe.asm:64596`) creates one physics object per generated system
@@ -550,7 +556,7 @@ there), and launch straight into F733's countdown.
   (96.8 % hull), `thargoid-kill.ppm` (0.0 % hull/shields) and
   `thargoid-death.ppm` (F942's model-0x9b explosion); the PNGs and README are
   in `docs/evidence/thargoids/`.
-- **Live frames:** `ffe-rs.exe --root <repo> --skip-intro --capture-traffic
+- **Live frames:** `ffers.exe --root <repo> --skip-intro --capture-traffic
   <dir>` shows the traffic, the locked `Moray Starboat 3` label and readout, the
   shield-bubble flash and the death frame from the earlier slice. Since the AI
   slice the same mode also shows a real AI hit: frame 10 carries the message

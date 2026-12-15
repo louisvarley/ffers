@@ -14,7 +14,7 @@ use ffe_rs::screen::{Flyby, Screen};
 
 #[test]
 #[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
-fn the_built_in_intro_draws_from_space_to_the_port() {
+fn the_built_in_intro_draws_every_shot() {
     ffe_core::earth::set_enabled(std::env::var_os("FFE_ACCURATE_EARTH").is_some());
     let cache = std::sync::Arc::new(
         ffe_content::read(&std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap())
@@ -48,20 +48,34 @@ fn the_built_in_intro_draws_from_space_to_the_port() {
                 .unwrap_or(40);
             (0..count).map(|k| from + f64::from(k) * step).collect()
         }
-        None => (0..72).step_by(6).map(f64::from).collect(),
+        None => (1..214).step_by(2).map(f64::from).collect(),
     };
+    // FFE_SETTLE=<ms> waits between frames, as the game's pace gives the terrain time to load.
+    let settle = std::env::var("FFE_SETTLE")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok());
+    // FFE_TIMES=1 prints what each frame took to build and, in Modern, to draw.
+    let timed = std::env::var_os("FFE_TIMES").is_some();
     for (index, second) in times.into_iter().enumerate() {
         let time = (second * UNITS_PER_SECOND) as u32;
+        if let Some(ms) = settle {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let start = std::time::Instant::now();
         screen.draw_flyby(&mut player, Some(&viewer), time).unwrap();
-        let Some(dir) = &shots else {
+        let built = start.elapsed();
+        if shots.is_none() && !timed {
             continue;
-        };
+        }
         let logical = &screen.logical_pixels()[..LOGICAL_WIDTH * LOGICAL_HEIGHT];
         let (mut width, mut height) = (LOGICAL_WIDTH, LOGICAL_HEIGHT);
         let mut pixels = logical.to_vec();
         if let (Some(gpu), Some(world)) = (gpu.as_mut(), screen.world()) {
             (width, height) = (LOGICAL_WIDTH * 2, LOGICAL_HEIGHT * 2);
-            pixels = vec![0; width * height];
+            // As the window does: the logical picture first, the 3-D view over it.
+            pixels = (0..width * height)
+                .map(|at| logical[(at / width / 2) * LOGICAL_WIDTH + (at % width) / 2])
+                .collect();
             let all = Rect {
                 x: 0,
                 y: 0,
@@ -70,6 +84,16 @@ fn the_built_in_intro_draws_from_space_to_the_port() {
             };
             gpu.render(logical, world, &mut pixels, width, all).unwrap();
         }
+        if timed {
+            println!(
+                "{second:7.2} s: build {:6.1} ms, all {:6.1} ms",
+                built.as_secs_f64() * 1000.0,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        let Some(dir) = &shots else {
+            continue;
+        };
         let mut out = format!("P6\n{width} {height}\n255\n").into_bytes();
         for pixel in &pixels {
             out.extend([(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);

@@ -29,6 +29,66 @@ pub struct Page {
     pub texts: Vec<Text>,
 }
 
+impl Page {
+    /// Read the expanded source blocks in their original line and tab order.
+    pub fn specifications(&self) -> String {
+        let mut lines = std::collections::BTreeMap::<i32, Vec<(i32, String)>>::new();
+        for text in &self.texts {
+            let (mut x, mut y, mut origin) = (text.x, text.y, text.x);
+            let mut bytes = text.bytes.iter().copied().peekable();
+            while let Some(byte) = bytes.next() {
+                match byte {
+                    0x0d => {
+                        x = origin;
+                        y += 10;
+                    }
+                    0xfd | 0x1e => x = i32::from(bytes.next().unwrap_or(0)) * 2,
+                    0xfe | 0x1f => {
+                        x = i32::from(bytes.next().unwrap_or(0)) * 2;
+                        y = i32::from(bytes.next().unwrap_or(0));
+                        origin = x;
+                    }
+                    0x01 => {
+                        bytes.next();
+                    }
+                    0x20.. => {
+                        let mut run = String::from(char::from(byte));
+                        while let Some(next) =
+                            bytes.next_if(|next| *next >= 0x20 && *next != 0xfd && *next != 0xfe)
+                        {
+                            run.push(char::from(next));
+                        }
+                        lines.entry(y).or_default().push((x, run));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        lines
+            .into_iter()
+            .filter(|(y, _)| *y != 125) // The projected ranges carry a class label beside each value.
+            .map(|(y, mut runs)| {
+                runs.sort_by_key(|(x, _)| *x);
+                runs.into_iter()
+                    .map(|(x, s)| {
+                        if y == 135 {
+                            let class = [135, 162, 188, 215, 240, 266, 292]
+                                .iter()
+                                .position(|column| *column == x);
+                            if let Some(class) = class {
+                                return format!("Class {} {}", class + 1, s.trim());
+                            }
+                        }
+                        s
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// `DATA_005929`: mass, hold, gun mountings, missile pylons and crew.
 const STATS: &[u8] = b"Mass (fully laden)\xfd{\xff0\x1f\rInternal Capacity (no drive)\xfd{\xff0 \rGun Mountings\xfd{\xff0\x03\rMissile Pylons\xfd{\xff0\x1d\rCrew\xfd{\xff0\x1e";
 /// `DATA_005930`: thrusters, drive and registration (`0xff0\x17`, spliced), then

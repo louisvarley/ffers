@@ -246,6 +246,7 @@ fn boot_frame_and_log_stay_clean() {
             let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             Disc {
                 system_type: None,
+                polluted: b.polluted,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: if b.kind == Kind::Star {
                     b.radius as f64 / UNIT

@@ -52,7 +52,7 @@ impl Screen {
                 if z > 0.0 {
                     let colour = self.palette[12];
                     stars.push(Solid {
-                        views: vec![[x, y, z].map(|c| (c * 1.0e6) as i32)],
+                        views: vec![[x, y, z].map(|c| (c * 1.0e6) as i32)].into(),
                         rgb: [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8],
                         texture: None,
                         path: false,
@@ -104,6 +104,7 @@ impl Screen {
         if world
             && self.capture
             && self.dust_visible
+            && self.station_tunnel.is_none()
             && !near_surface
             && self.surface_sky.is_none()
             && state.mode == Mode::Flight
@@ -199,12 +200,23 @@ impl Screen {
                 }
                 let (_, shell) = self.atmospheres.get(local)?;
                 let (_, climate) = self.clouds.iter_mut().find(|(index, _)| *index == local)?;
+                let polluted = shell.model == crate::modern3d::POLLUTED_AIR;
+                // Ordinary precipitation over snow country falls as snow.
+                if !polluted
+                    && self.port_cover == crate::modern_zones::Cover::Snow as u8
+                    && self.weather_override == crate::modern3d::WeatherOverride::Auto
+                    && climate.storm == 0.0
+                {
+                    climate.snow = climate.snow.max(climate.rain);
+                    climate.rain = 0.0;
+                }
                 let (up, _) = crate::modern_weather::up(shell);
                 let cover = crate::modern_weather::cloud_cover(climate, up);
-                if self.weather_override == crate::modern3d::WeatherOverride::Auto {
+                if !polluted && self.weather_override == crate::modern3d::WeatherOverride::Auto {
                     climate.mist *= 0.55 + cover * 0.45;
                 }
-                let strike = crate::modern_weather::strike(climate, self.weather_seconds, cover);
+                let strike =
+                    crate::modern_weather::strike(climate, self.weather_seconds, cover, polluted);
                 if let Some(strike) = strike {
                     climate.flash = strike.flash();
                     self.weather_thunder = strike.thunder();
@@ -219,12 +231,58 @@ impl Screen {
                 let velocity = camera
                     .direction(motion)
                     .map(|v| (v * crate::original_flight::UNITS_PER_FLIGHT_UNIT / 1000.0) as f32);
-                crate::modern_rain::Precipitation::sample(
+                let precipitation = crate::modern_rain::Precipitation::sample(
                     view, shell, climate, scale, velocity, cover, strike,
-                )
+                )?;
+                precipitation.shade_clouds(climate);
+                Some(precipitation)
             });
+            let projection = crate::modern3d::flight_projection(crate::modern3d::VIEW_ROWS);
+            let reprojection = self
+                .modern_view
+                .map(|previous| crate::modern3d::reprojection(previous, (camera, projection)));
+            self.modern_view = Some((camera, projection));
+            // What the weather has left on the ground, and the local up the snow
+            // settles towards. The state is presentation only: it reads the game
+            // clock and the precipitation at the eye, never a random number.
+            let open_air =
+                self.lift.as_ref().is_none_or(|lift| lift.world) && self.station_channel.is_none();
+            let (snowing, raining) = precipitation.map_or((0.0, 0.0), |fall| {
+                if fall.snow() {
+                    (fall.strength(), 0.0)
+                } else {
+                    (0.0, fall.strength())
+                }
+            });
+            self.weather.advance(
+                self.weather_seconds,
+                snowing,
+                raining,
+                self.port_cover == crate::modern_zones::Cover::Snow as u8,
+            );
+            let up = {
+                let eye = camera.position;
+                self.discs
+                    .iter()
+                    .filter(|disc| !disc.star && disc.radius > 0.0)
+                    .min_by(|a, b| distance(eye, a.centre).total_cmp(&distance(eye, b.centre)))
+                    .map(|disc| {
+                        let toward: [f64; 3] = std::array::from_fn(|k| eye[k] - disc.centre[k]);
+                        let length = toward.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+                        camera
+                            .direction(toward.map(|v| v / length))
+                            .map(|v| v as f32)
+                    })
+                    .unwrap_or([0.0, 1.0, 0.0])
+            };
+            let (snow, wet) = if open_air {
+                (self.weather.snow, self.weather.wet)
+            } else {
+                (0.0, 0.0)
+            };
             let clearings = self.level_ports();
             self.world = Some(crate::modern3d::World {
+                port_preview: self.port_preview.clone(),
                 clearings,
                 batches: std::mem::take(&mut self.batches),
                 city_geometry: std::mem::take(&mut self.city_geometry),
@@ -233,6 +291,7 @@ impl Screen {
                 lamps: std::mem::take(&mut self.lamps),
                 settlement_glow: std::mem::take(&mut self.settlement_glow),
                 batch_models: std::mem::take(&mut self.batch_models),
+                batch_ship_skins: std::mem::take(&mut self.batch_ship_skins),
                 facility_parts: std::mem::take(&mut self.facility_parts),
                 atmospheres: std::mem::take(&mut self.atmospheres),
                 local_atmosphere: self.local_atmosphere.take(),
@@ -242,12 +301,14 @@ impl Screen {
                 terrain_rivers: std::mem::take(&mut self.terrain_rivers),
                 clouds: std::mem::take(&mut self.clouds),
                 lights: std::mem::take(&mut self.lights),
+                volumes: std::mem::take(&mut self.volumes),
                 eclipses: std::mem::take(&mut self.eclipses),
                 bodies: std::mem::take(&mut self.body_batches),
                 star: self.star.take(),
                 stellar_batches: std::mem::take(&mut self.stellar_batches),
                 orbital_bodies: std::mem::take(&mut self.orbital_bodies),
                 glowing: std::mem::take(&mut self.glowing),
+                shared_depth: std::mem::take(&mut self.shared_depth),
                 burning: std::mem::take(&mut self.burning),
                 sky: self.sky_view.take(),
                 bitmaps: std::mem::take(&mut self.bitmaps),
@@ -263,23 +324,31 @@ impl Screen {
                 crisp: Vec::new(),
                 full_screen: false,
                 intro_wordmark: false,
+                title: std::mem::take(&mut self.title),
                 ship_preview: false,
                 // Keep the interactive console below the flight view. The imported
                 // mesh has no runtime buttons or matching hit areas yet; drawing it
                 // here adds an inert second dashboard above the working one.
                 panel: false,
+                reprojection,
+                snow,
+                wet,
+                up,
             });
             if let Some(scene) = scene {
                 let deferred = std::mem::take(&mut self.deferred);
                 self.draw_shapes(scene, &deferred);
             }
-            if let Some(value) = self.sight_line.take() {
+            if let Some(value) = self.pending_sight_line.take() {
                 self.draw_sight_line(value);
             }
         }
     }
 
     pub fn enable_streamed_terrain(&mut self, cache: std::sync::Arc<ffe_content::VerifiedCache>) {
+        if self.intro_worlds.is_none() {
+            self.intro_worlds = super::first_intro::IntroWorlds::new(&cache);
+        }
         self.terrain_streamer = Some(crate::modern_terrain::TerrainStreamer::new(cache));
     }
 
@@ -305,11 +374,16 @@ impl Screen {
         let mut clearings = Vec::new();
         // The ground under the Elite II intro's town, levelled as under a port.
         if let Some((pose, stand)) = self.director.as_ref().and_then(|d| d.ground.as_ref()) {
-            let kept = streamer.level_port(pose.origin, pose.rows, stand.iter().copied());
+            let kept = streamer.level_port(pose.origin, pose.rows, stand.iter().copied(), &[]);
             clearings.extend(kept.into_iter().map(|point| point.map(|v| v as f32)));
         }
         for (batch, parts) in &self.facility_parts {
-            let Some(crate::modern_station::Geometry::Surface { structures, .. }) = &parts.geometry
+            let Some(crate::modern_station::Geometry::Surface {
+                structures,
+                pads,
+                pavement,
+                ..
+            }) = &parts.geometry
             else {
                 continue;
             };
@@ -331,6 +405,41 @@ impl Screen {
                 .iter()
                 .map(|child| child.origin.map(f64::from))
                 .collect();
+            // The docking bays stand on the deck as much as the buildings do.
+            stand.extend(pads.iter().map(|pad| pad.map(f64::from)));
+            if let Some((_, meshes)) = self.city_geometry.iter().find(|(id, _)| id == batch) {
+                stand.extend(
+                    meshes
+                        .iter()
+                        .filter(|mesh| {
+                            matches!(
+                                mesh.map,
+                                crate::modern_props::PROP_SLOT
+                                    | crate::modern_props::TERMINAL_SLOT
+                                    | crate::modern_props::LANDMARK_SLOT
+                            )
+                        })
+                        .map(|mesh| mesh.origin.map(f64::from)),
+                );
+            }
+            if let Some(pavement) = pavement {
+                let at = |[x, z]: [f64; 2]| {
+                    std::array::from_fn(|axis| {
+                        origin[axis]
+                            + 1000.0
+                                * (x * f64::from(root.rows[0][axis])
+                                    + z * f64::from(root.rows[2][axis]))
+                    })
+                };
+                stand.extend(pavement.buildings.iter().map(|lot| at(lot.at)));
+                stand.extend(pavement.freight.iter().map(|lot| at(lot.at)));
+                if let Some(radius) = pavement.crater {
+                    stand.extend(
+                        [[-1., 0.], [0., -1.], [0., 1.], [1., 0.]]
+                            .map(|axis| at(axis.map(|v| v * radius * 1.85))),
+                    );
+                }
+            }
             for &(owner, [low, high]) in structures {
                 let part = match owner {
                     0 => Some(&root),
@@ -355,6 +464,7 @@ impl Screen {
                 origin,
                 root.rows.map(|axis| axis.map(f64::from)),
                 stand.into_iter(),
+                if pavement.is_some() { pads } else { &[] },
             );
             clearings.extend(kept.into_iter().map(|point| point.map(|v| v as f32)));
         }
@@ -362,6 +472,34 @@ impl Screen {
     }
 
     pub fn set_terrain_approach(&mut self, nav: Option<&crate::navigation::Navigator>) {
+        self.arid_air = nav.map_or_else(Vec::new, |nav| {
+            nav.bodies
+                .iter()
+                .filter(|body| body.name.eq_ignore_ascii_case("Mars"))
+                .map(|body| (body.model, body.seed))
+                .collect()
+        });
+        // The loose cover that blows over this port's concrete.
+        self.port_cover = nav
+            .and_then(|nav| {
+                let port = nav.bodies.get(nav.target.or(nav.docked)?)?;
+                let planet = nav.bodies.get(port.parent?)?;
+                Some(Self::surface_cover(planet, port.position)? as u8)
+            })
+            .unwrap_or(0);
+        self.port_names.clear();
+        self.port_system_name.clear();
+        if let Some(nav) = nav {
+            for port in nav
+                .bodies
+                .iter()
+                .filter(|port| port.kind == crate::navigation::Kind::Starport)
+            {
+                self.port_names
+                    .insert((port.model, port.seed), port.name.clone());
+            }
+            self.port_system_name.push_str(nav.system_name());
+        }
         self.terrain_approach = nav.and_then(|nav| {
             let index = nav.target.or(nav.docked)?;
             let port = nav.bodies.get(index)?;
@@ -389,12 +527,29 @@ impl Screen {
         self.world.as_ref()
     }
 
+    /// Modern's sky behind a screen that has no flight camera (the intro, the hyperspace
+    /// tunnel, the tombstone): the galaxy lies a little aslant, its centre to the right.
+    /// Where the frame shows `key` the sky is seen.
+    pub(super) fn show_still_sky(&mut self, key: u32) {
+        if !self.capture {
+            return;
+        }
+        let (sin, cos) = 0.38_f32.sin_cos();
+        self.sky_view = Some(crate::modern3d::SkyView {
+            rows: [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]],
+            key,
+            stars: self.stars_visible,
+        });
+    }
+
     /// Start a whole screen drawn from one model (the intro, the tombstone): nothing set aside
     /// for the modern engine yet.
     pub(super) fn begin_scene(&mut self) {
         self.world = None;
+        self.modern_view = None;
         self.batches.clear();
         self.batch_models.clear();
+        self.batch_ship_skins.clear();
         self.city_geometry.clear();
         self.footprints.clear();
         self.glass_shells.clear();
@@ -409,6 +564,7 @@ impl Screen {
         self.terrain_rivers.clear();
         self.clouds.clear();
         self.lights.clear();
+        self.volumes.clear();
         self.eclipses.clear();
         self.body_batches.clear();
         self.casters.clear();
@@ -417,6 +573,7 @@ impl Screen {
         self.orbital_bodies.clear();
         self.dust.clear();
         self.glowing.clear();
+        self.shared_depth.clear();
         self.burning.clear();
         self.sky_view = None;
         self.bitmaps.clear();
@@ -437,6 +594,7 @@ impl Screen {
     pub(super) fn collect_world(&mut self, full_screen: bool) -> crate::modern3d::World {
         let clearings = self.level_ports();
         crate::modern3d::World {
+            port_preview: self.port_preview.clone(),
             clearings,
             batches: std::mem::take(&mut self.batches),
             city_geometry: std::mem::take(&mut self.city_geometry),
@@ -445,6 +603,7 @@ impl Screen {
             lamps: std::mem::take(&mut self.lamps),
             settlement_glow: std::mem::take(&mut self.settlement_glow),
             batch_models: std::mem::take(&mut self.batch_models),
+            batch_ship_skins: std::mem::take(&mut self.batch_ship_skins),
             facility_parts: std::mem::take(&mut self.facility_parts),
             atmospheres: std::mem::take(&mut self.atmospheres),
             local_atmosphere: self.local_atmosphere.take(),
@@ -454,12 +613,14 @@ impl Screen {
             terrain_rivers: std::mem::take(&mut self.terrain_rivers),
             clouds: std::mem::take(&mut self.clouds),
             lights: std::mem::take(&mut self.lights),
+            volumes: std::mem::take(&mut self.volumes),
             eclipses: std::mem::take(&mut self.eclipses),
             bodies: std::mem::take(&mut self.body_batches),
             star: self.star.take(),
             stellar_batches: std::mem::take(&mut self.stellar_batches),
             orbital_bodies: std::mem::take(&mut self.orbital_bodies),
             glowing: std::mem::take(&mut self.glowing),
+            shared_depth: std::mem::take(&mut self.shared_depth),
             burning: std::mem::take(&mut self.burning),
             sky: self.sky_view.take(),
             bitmaps: std::mem::take(&mut self.bitmaps),
@@ -472,8 +633,13 @@ impl Screen {
             crisp: Vec::new(),
             full_screen,
             intro_wordmark: false,
+            title: std::mem::take(&mut self.title),
             ship_preview: false,
             panel: false,
+            reprojection: None,
+            snow: 0.0,
+            wet: 0.0,
+            up: [0.0, 1.0, 0.0],
         }
     }
 
@@ -672,6 +838,7 @@ impl Screen {
         let mut batch = Vec::new();
         for (index, shape) in frame.shapes.iter().enumerate() {
             match frame.solids.get(index).and_then(Option::as_ref) {
+                None if old_wheel(frame, index) => {}
                 Some(solid) => {
                     if let Some(texture) = &solid.texture {
                         let id = texture.bitmap & 0xfff;
@@ -706,6 +873,10 @@ impl Screen {
                 {
                     self.deferred.push(shape.clone())
                 }
+                // A ship's landing gear is a beam (opcode 17): a 2-D outline with no face
+                // of its own. FFED3D's ship mesh carries its own undercarriage, so the
+                // classic one is left out rather than painted beside it.
+                None if self.capture_ship && matches!(shape, Shape::Polygon(..)) => {}
                 None => self.draw_shapes(viewer, std::slice::from_ref(shape)),
             }
         }
@@ -713,8 +884,14 @@ impl Screen {
             let index = self.batches.len();
             self.batches.push(batch);
             self.batch_models.resize(self.batches.len(), None);
-            self.atmospheres
-                .extend(frame.atmospheres.iter().map(|shell| (index, shell.clone())));
+            self.atmospheres.extend(
+                frame
+                    .atmospheres
+                    .iter()
+                    // Modern shows rocks as airless: a black sky over them.
+                    .filter(|shell| !(112..=122).contains(&shell.model))
+                    .map(|shell| (index, shell.clone())),
+            );
             self.lights.extend(frame.light.map(|light| (index, light)));
             if std::mem::take(&mut self.emissive) {
                 self.glowing.push(index);
@@ -775,7 +952,10 @@ impl Screen {
         origin: [f64; 3],
     ) {
         let before = self.batches.len();
+        let ship = (crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&model);
+        let was_ship = std::mem::replace(&mut self.capture_ship, ship);
         self.draw_frame(viewer, frame);
+        self.capture_ship = was_ship;
         if self.batches.len() > before {
             let placement = crate::modern3d::Replacement {
                 model,
@@ -820,6 +1000,8 @@ impl Screen {
                     owners,
                     children,
                     geometry: None,
+                    cover: 0,
+                    banner: None,
                 },
             );
         }
@@ -828,14 +1010,12 @@ impl Screen {
     /// The modern engine's speed dust (presentation only: its own hash, never the game's random
     /// numbers). Motes are fixed in the ship's own frame all round it, in layers each
     /// [`DUST_SPREAD`] times as far apart as the last, as many as any speed needs. The speed
-    /// sets a visual pace (log2 of spacings streaming past a second): the true pace up to 16
-    /// spacings a second, then rising more slowly to 256 (beyond which a frame would skip most
-    /// of the field), so each higher speed and time step looks faster than the last. The layers
-    /// nearest that pace are blended, their weights summing to one, so the field keeps its
-    /// density as they hand over; the closest layer fades in from about 50 m/s. Faster, the
-    /// streaks also grow longer and brighter. Each mote is a streak from where it is
-    /// to where it was two to three frames' travel ago (at most eight spacings), so at speed the motes
-    /// stretch into lines rushing out from the way the ship is going. Paused, nothing moves.
+    /// sets a visual pace ([`dust_pace`]), so each higher speed and time step looks a little
+    /// faster than the last without turning into a storm. The layers nearest that pace are
+    /// blended, their weights summing to one, so the field keeps its density as they hand over;
+    /// the closest layer fades in from about 50 m/s. Each mote is a streak from where it is to
+    /// where it was a frame or so ago, never looking longer than [`DUST_LONGEST`]; faster dust is
+    /// fainter, and motes fade out as they reach the ship. Paused, nothing moves.
     fn speed_dust(&mut self, state: &Flight, views: &ViewState, camera: &Camera) {
         let now = std::time::Instant::now();
         let clock = self
@@ -868,11 +1048,7 @@ impl Screen {
         // The closest layer's pace (log2 of spacings a second), and the pace the dust shows.
         let octaves = DUST_SPREAD.log2();
         let pace0 = (speed / DUST_CELL).max(1.0e-9).log2();
-        let shown = if pace0 <= 4.0 {
-            pace0
-        } else {
-            (4.0 + (pace0 - 4.0) * 0.28).min(8.0)
-        };
+        let shown = dust_pace(pace0);
         // The layers nearest that pace, weighted by how near (summing to one).
         let nearest = ((pace0 - shown) / octaves).round().max(0.0) as usize;
         let layers: Vec<(usize, f64)> = (nearest.saturating_sub(1)..=nearest + 1)
@@ -883,9 +1059,10 @@ impl Screen {
             .collect();
         let total: f64 = layers.iter().map(|(_, w)| w).sum();
         let arrive = smooth(-1.0, 1.0, pace0);
-        // Faster dust glows more and trails farther.
-        let glow = 1.0 + 0.6 * smooth(5.0, 8.0, shown);
-        let frames = 2.0 + smooth(5.0, 8.0, shown);
+        // Faster dust trails a little farther and is fainter, so speed never fills the view.
+        let fast = smooth(2.5, 5.0, shown);
+        let strength = 1.8 - 0.55 * fast;
+        let frames = 1.0 + 0.8 * fast;
         for (layer, share) in layers {
             let weight = arrive * share / total.max(1.0e-9);
             if weight <= 0.02 {
@@ -896,7 +1073,7 @@ impl Screen {
             // Each streak is drawn at its own scale (a projection does not change with one).
             let scale = 1.0e5 / cell;
             let trail = if step > 0.0 {
-                (frames * step).min(8.0 * cell) / step
+                (frames * step).min(0.6 * cell) / step
             } else {
                 0.0
             };
@@ -915,17 +1092,24 @@ impl Screen {
                             (at[k] as f64 + part(16 * k as u32)) * cell - self.dust_travel[k]
                         });
                         let away = length(offset) / reach;
-                        let alpha =
-                            weight * glow * (1.0 - smooth(0.6, 1.0, away)) * (0.5 + 0.5 * part(48));
+                        // Mostly faint motes with a few brighter ones; none by the ship, where
+                        // one would sweep across the whole view.
+                        let alpha = weight
+                            * strength
+                            * (1.0 - smooth(0.75, 1.0, away))
+                            * smooth(0.06, 0.25, away)
+                            * (0.45 + 0.55 * part(48) * part(48));
                         if alpha <= 0.01 {
                             continue;
                         }
                         let head = camera.direction(offset);
-                        let tail =
-                            camera.direction(std::array::from_fn(|k| offset[k] + moved[k] * trail));
-                        if head[2] <= 0.0 && tail[2] <= 0.0 {
+                        if head[2] <= 0.0 {
                             continue;
                         }
+                        let tail = dust_tail(
+                            head,
+                            camera.direction(std::array::from_fn(|k| offset[k] + moved[k] * trail)),
+                        );
                         self.dust.push(crate::modern3d::DustStreak {
                             head: head.map(|c| (c * scale) as f32),
                             tail: tail.map(|c| (c * scale) as f32),
@@ -995,7 +1179,7 @@ impl Screen {
         mut vectors: crate::galaxy_map::MapVectors,
     ) {
         const FOOTER: usize = 120;
-        self.frame[..320 * VIEW_HEIGHT].fill(0x080e1a);
+        self.frame[..320 * VIEW_HEIGHT].fill(0x050506);
         self.batches = vectors.batches;
         self.end_scene(viewer, false);
         self.frame[320 * FOOTER..320 * VIEW_HEIGHT].fill(0x0d1927);
@@ -1074,7 +1258,7 @@ impl Screen {
 
     /// Planets and moons as shaded discs, the farthest first (a stand-in for the
     /// surface renderer: size, position and phase are right, the surface is not).
-    fn draw_modern_discs(&mut self, camera: &Camera, viewer: Option<&ModelViewer>) {
+    pub(super) fn draw_modern_discs(&mut self, camera: &Camera, viewer: Option<&ModelViewer>) {
         let mut order: Vec<(f64, Disc)> = self
             .discs
             .iter()
@@ -1271,23 +1455,25 @@ impl Screen {
                         // streamed tiles are too coarse up there to hold its coasts.
                         let real_globe_range = ffe_core::earth::applies(seed)
                             && distance(camera.position, disc.centre) * factor > radius * 1.12;
-                        let terrain =
-                            if terrain_candidates.contains(&(model, seed)) && !real_globe_range {
-                                let pose = Self::terrain_pose(disc, camera, factor * shrunk);
-                                let approach = self.terrain_approach.and_then(|(m, s, eye)| {
-                                    (m == model && s == seed).then_some(eye)
-                                });
-                                pose.and_then(|pose| {
-                                    self.terrain_streamer.as_mut()?.select(
-                                        &pose,
-                                        self.terrain_view_width as f64 * 0.8,
-                                        2.0,
-                                        approach,
-                                    )
-                                })
-                            } else {
-                                None
-                            };
+                        let terrain = if terrain_candidates.contains(&(model, seed))
+                            && !real_globe_range
+                            && !self.globe_only
+                        {
+                            let pose = Self::terrain_pose(disc, camera, factor * shrunk);
+                            let approach = self
+                                .terrain_approach
+                                .and_then(|(m, s, eye)| (m == model && s == seed).then_some(eye));
+                            pose.and_then(|pose| {
+                                self.terrain_streamer.as_mut()?.select(
+                                    &pose,
+                                    self.terrain_view_width as f64 * 0.8,
+                                    2.0,
+                                    approach,
+                                )
+                            })
+                        } else {
+                            None
+                        };
                         let indexed = indexed_giant || indexed_surface;
                         viewer.set_surface_frame((radial_terrain && !indexed).then(|| {
                             let mean_length = disc
@@ -1455,4 +1641,16 @@ impl Screen {
             }
         }
     }
+}
+
+/// A flat shape of a ship's undercarriage (models 186 and 187) with no face in
+/// space: Modern would paint it at the original's resolution, as grey discs beside
+/// the wheels FFED3D's ship meshes carry themselves.
+fn old_wheel(frame: &Frame, index: usize) -> bool {
+    frame.solids.get(index).is_none_or(Option::is_none)
+        && frame
+            .shape_owners
+            .get(index)
+            .and_then(|owner| frame.render_children.get(owner.checked_sub(1)?))
+            .is_some_and(|child| matches!(child.model, 186 | 187))
 }

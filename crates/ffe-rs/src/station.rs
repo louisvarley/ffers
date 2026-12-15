@@ -174,6 +174,7 @@ pub enum Action {
 }
 
 /// A row of a menu screen, in the original's order.
+#[derive(Clone, Copy)]
 pub struct Entry {
     pub title: &'static str,
     pub detail: Option<&'static str>,
@@ -213,6 +214,13 @@ pub fn upgrades_with(
 ) -> Vec<UpgradeRow> {
     ffe_core::equipment::outfitting_with(tech_level, loadout, lasers, scripted)
         .into_iter()
+        // Owner rule (2026-12-10): every ship auto-refuels, so the Auto
+        // Refueller is not sold. Its table record stays for saves and indices.
+        .filter(|row| {
+            ffe_core::equipment::get(row.index).is_none_or(|item| {
+                item.category != ffe_core::equipment::Category::General || item.code != 0x11
+            })
+        })
         .filter_map(|row| {
             ffe_core::equipment::get(row.index).map(|item| UpgradeRow {
                 index: row.index,
@@ -429,6 +437,23 @@ pub const SERVICES: [Entry; 4] = [
         title: "Stockmarket",
         detail: Some("(Direct trading on the local market)"),
         action: Action::Open(Screen::Market),
+    },
+];
+
+pub const MODERN_SERVICES: [Entry; 6] = [
+    SERVICES[0],
+    SERVICES[1],
+    SERVICES[2],
+    SERVICES[3],
+    Entry {
+        title: "Communications",
+        detail: Some("(Read received messages)"),
+        action: Action::Open(Screen::Comms),
+    },
+    Entry {
+        title: "Ship Library",
+        detail: Some("(Read journals and flight records)"),
+        action: Action::Open(Screen::Journal),
     },
 ];
 
@@ -1722,6 +1747,8 @@ mod tests {
                 .fitted
         );
         assert!(!rows.iter().any(|row| row.name == "XB13 Dummy Prox. Mine"));
+        // Owner rule: every ship auto-refuels, so it is never sold.
+        assert!(!rows.iter().any(|row| row.name == "Auto Refueller"));
         // A low-tech port offers only the tech <= 0x16 record.
         assert_eq!(upgrades(0x16, &Loadout::default(), &[0; 4]).len(), 1);
     }

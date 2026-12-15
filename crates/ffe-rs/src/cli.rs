@@ -7,7 +7,7 @@
 /// The usage line, shared by `--help` and the unknown-argument error.
 pub const USAGE: &str = "Usage: ffe-rs [--game <game files folder>] [--root <data folder>] [--ffed3d <FFED3D folder>] \
 [--videos <AVI folder>] [--start 0..5|sol] [--skip-intro] \
-[--intro first-encounters|elite-ii|none] [--elite-ii <folder>] [--accurate-earth on|off] [--dev] [--load SAVE.json] [--smoke-frames 1..300] \
+[--intro first-encounters|elite-ii|none] [--elite-ii <folder>] [--accurate-earth on|off] [--dev] [--debug [--debug-start SETTINGS]] [--load SAVE.json] [--smoke-frames 1..300] \
 [--capture DIR] [--capture-planet DIR] [--capture-traffic DIR] [--capture-start DIR] \
 [--capture-prefs DIR] [--capture-intro DIR] [--capture-display DIR] \
 [--capture-gameover DIR] [--capture-save DIR] [--record FILE] \
@@ -37,6 +37,8 @@ pub fn help_text() -> String {
          --accurate-earth on|off  Sol's Earth with the real continents and cities (default: on)\n  \
          --prepare-music    render the music pack (music.bin) in the root and exit\n  \
          --dev              developer inspection mode (also FFE_DEV=1)\n  \
+         --debug            debug mode, as `launcher.bat` starts the launcher\n  \
+         --debug-start S    with --debug: where a new game begins and with what\n  \
          --load FILE        resume a native save (JSON)\n  \
          --record/--replay  write or play back a per-frame input recording\n  \
          --capture-*        write evidence images for the named screen and exit\n  \

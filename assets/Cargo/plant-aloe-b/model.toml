@@ -1,0 +1,11 @@
+mesh = "model.obj"
+materials = "model.mtl"
+
+[material_maps.leaf]
+albedo = "leaf-albedo.jpg"
+
+[material_maps.stone]
+albedo = "stone-albedo.jpg"
+
+[material_maps.pot]
+albedo = "pot-albedo.jpg"

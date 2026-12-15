@@ -31,8 +31,8 @@ pub const SAMPLE_RATE: u32 = 22_050;
 /// `NUMCHANNELS` from `w32sound.cpp`.
 pub const VOICE_COUNT: usize = 16;
 /// Layer streams: sounds the game fades in and out by itself (the streaking hyperspace's
-/// ramp up, drone and ramp down).
-pub const LAYER_COUNT: usize = 3;
+/// ramp up, drone and ramp down, the Modern beam laser's loop and Modern's ambient beds).
+pub const LAYER_COUNT: usize = 9;
 /// How far a layer's gain moves towards its target each output frame: a fade set once a
 /// game frame glides over about 20 ms instead of stepping.
 const LAYER_GLIDE: f64 = 0.002;
@@ -300,14 +300,71 @@ pub const SAMPLE_TABLE: [SampleDesc; 40] = [
     },
 ];
 
-/// The descriptor for an original sample-table index.
 /// Modern's synthesized thunder, outside the original sample table.
 pub const THUNDER_SAMPLE: u8 = SAMPLE_TABLE.len() as u8;
+/// Modern's weapon sounds (`assets/Sounds/weapons`), after the thunder: the
+/// 1MW pulse laser, the 5MW pulse laser and the ECM burst.
+pub const PULSE_LOW_SAMPLE: u8 = THUNDER_SAMPLE + 1;
+pub const PULSE_HIGH_SAMPLE: u8 = THUNDER_SAMPLE + 2;
+pub const ECM_SAMPLE: u8 = THUNDER_SAMPLE + 3;
+/// The owner's other thunder claps (`assets/Sounds/thunder`), after the weapons.
+pub const THUNDER_SAMPLE_2: u8 = THUNDER_SAMPLE + 4;
+pub const THUNDER_SAMPLE_3: u8 = THUNDER_SAMPLE + 5;
+pub const THUNDER_SAMPLE_4: u8 = THUNDER_SAMPLE + 6;
+/// The four thunder claps, the synthesized one first.
+pub const THUNDER_SAMPLES: [u8; 4] = [
+    THUNDER_SAMPLE,
+    THUNDER_SAMPLE_2,
+    THUNDER_SAMPLE_3,
+    THUNDER_SAMPLE_4,
+];
+/// Modern's interface click (`assets/Sounds/interface`): the button and selection
+/// cues, in place of the original `bip` sample.
+pub const CLICK_SAMPLE: u8 = THUNDER_SAMPLE + 7;
+/// Modern's new-message click (`assets/Sounds/interface/message.wav`), in place of
+/// the original `bong` sample.
+pub const MESSAGE_SAMPLE: u8 = THUNDER_SAMPLE + 8;
+/// Modern's docking and landing power-down (`assets/Sounds/docking/power_down.wav`),
+/// in place of the original `airopen` sample of F1088's transition.
+pub const DOCKING_SAMPLE: u8 = THUNDER_SAMPLE + 9;
+/// Modern's undercarriage gear up and gear down (`assets/Sounds/undercarriage`), in
+/// place of the original `airopen` sample of F1056's motor.
+pub const GEAR_UP_SAMPLE: u8 = THUNDER_SAMPLE + 10;
+pub const GEAR_DOWN_SAMPLE: u8 = THUNDER_SAMPLE + 11;
+/// Modern's boost roar (`assets/Sounds/engine/boost.wav`), one shot when a held boost starts.
+pub const BOOST_SAMPLE: u8 = THUNDER_SAMPLE + 12;
+/// Fighter-style missile beeps: the incoming-missile warning and the tone that
+/// follows the player's own missile.
+pub const MISSILE_WARNING_SAMPLE: u8 = THUNDER_SAMPLE + 13;
+pub const MISSILE_TRACK_SAMPLE: u8 = THUNDER_SAMPLE + 14;
+/// The library names of the samples past the original table, from [`THUNDER_SAMPLE`] on.
+pub const MODERN_SAMPLE_NAMES: [&str; 15] = [
+    "modern-thunder",
+    "modern-pulse-low",
+    "modern-pulse-high",
+    "modern-ecm",
+    "modern-thunder-2",
+    "modern-thunder-3",
+    "modern-thunder-4",
+    "modern-click",
+    "modern-message",
+    "modern-docking",
+    "modern-gear-up",
+    "modern-gear-down",
+    "modern-boost",
+    "modern-missile-warning",
+    "modern-missile-track",
+];
 
+/// The descriptor for an original sample-table index, or for one of Modern's samples
+/// after it (any free voice, played once).
 pub fn sample_desc(code: u8) -> Option<SampleDesc> {
-    if code == THUNDER_SAMPLE {
+    if let Some(name) = usize::from(code)
+        .checked_sub(SAMPLE_TABLE.len())
+        .and_then(|index| MODERN_SAMPLE_NAMES.get(index))
+    {
         return Some(SampleDesc {
-            name: "modern-thunder",
+            name,
             loops: 1,
             pitch_mod: 0,
             voice: -1,
@@ -547,12 +604,13 @@ struct Stream {
     gain: f64,
 }
 
-/// A layer stream: a stream whose gain the caller moves (it glides to `target`) and that
-/// may repeat.
+/// A layer stream: a stream whose gain the caller moves (it glides to `target`), whose
+/// playback rate the caller may change, and that may repeat.
 #[derive(Debug)]
 struct Layer {
     pcm: Arc<Vec<i16>>,
-    position: usize,
+    position: f64,
+    step: f64,
     gain: f64,
     target: f64,
     looping: bool,
@@ -589,7 +647,8 @@ impl Mixer {
         let gain = gain.max(0.0);
         *layer = (!pcm.is_empty()).then_some(Layer {
             pcm,
-            position: 0,
+            position: 0.0,
+            step: 1.0,
             gain,
             target: gain,
             looping,
@@ -600,6 +659,15 @@ impl Mixer {
     pub fn set_layer_gain(&mut self, slot: usize, gain: f64) {
         if let Some(Some(layer)) = self.layers.get_mut(slot) {
             layer.target = gain.max(0.0);
+        }
+    }
+
+    /// Set how fast layer `slot` advances: 1 is the recording's own rate, 2 twice
+    /// as fast (an octave up), 0.5 half (an octave down). The Modern engine hum
+    /// follows the thrust this way.
+    pub fn set_layer_speed(&mut self, slot: usize, speed: f64) {
+        if let Some(Some(layer)) = self.layers.get_mut(slot) {
+            layer.step = speed.clamp(0.01, 16.0);
         }
     }
 
@@ -740,6 +808,16 @@ impl Mixer {
         self.layers = std::array::from_fn(|_| None);
     }
 
+    /// Stop every voice playing sample `code` (the Modern beds replace the
+    /// original station ambience, sample 0x10).
+    pub fn stop_sample(&mut self, code: u8) {
+        for voice in &mut self.voices {
+            if voice.as_ref().is_some_and(|voice| voice.code == code) {
+                *voice = None;
+            }
+        }
+    }
+
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|voice| voice.is_some()).count()
     }
@@ -809,13 +887,19 @@ impl Mixer {
                     continue;
                 };
                 layer.gain += (layer.target - layer.gain) * LAYER_GLIDE;
-                sum += f64::from(layer.pcm[layer.position]) * layer.gain;
-                layer.position += 1;
-                if layer.position >= layer.pcm.len() {
+                let length = layer.pcm.len();
+                let frame = (layer.position.floor() as usize).min(length - 1);
+                let fraction = layer.position - frame as f64;
+                let current = f64::from(layer.pcm[frame]);
+                let next = f64::from(layer.pcm[(frame + 1) % length]);
+                sum += (current + (next - current) * fraction) * layer.gain;
+                layer.position += layer.step;
+                while layer.position >= length as f64 {
                     if layer.looping {
-                        layer.position = 0;
+                        layer.position -= length as f64;
                     } else {
                         *entry = None;
+                        break;
                     }
                 }
             }
@@ -914,6 +998,16 @@ mod tests {
         assert_eq!(mixer.render(1)[0], (7.0 * gain) as i16);
         mixer.stop_stream();
         assert_eq!(mixer.render(1)[0], 0);
+    }
+
+    /// A layer's speed changes how fast it walks its PCM (the engine hum's
+    /// thrust pitch) and it still loops.
+    #[test]
+    fn a_layer_plays_at_its_speed_and_keeps_looping() {
+        let mut mixer = Mixer::new(EffectLibrary::new());
+        mixer.play_layer(0, Arc::new(vec![0, 100, 200, 300]), 1.0, true);
+        mixer.set_layer_speed(0, 2.0);
+        assert_eq!(mixer.render(6), vec![0, 200, 0, 200, 0, 200]);
     }
 
     #[test]

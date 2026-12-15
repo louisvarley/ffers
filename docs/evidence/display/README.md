@@ -54,8 +54,8 @@ fit; two different scenes are shown because the deterministic frame comes from
 
 ```text
 cargo build --release --locked -p ffe-rs
-target\release\ffe-rs.exe --root . --capture-display out\display
-target\release\ffe-rs.exe --root . --capture-prefs out\prefs
+target\release\ffers.exe --root . --capture-display out\display
+target\release\ffers.exe --root . --capture-prefs out\prefs
 ```
 
 The real-window captures need a desktop and a focused window; the repository

@@ -172,7 +172,21 @@ pub struct OriginalFlight {
     /// (`+0xbc`) is at least 0x1329, 1 for one of at least 0xaa5 and 0 below.
     /// Damage changes the limits later, not this byte.
     ai_modifier: i32,
+    /// Port addition (Modern only): the boost is held this frame (Tab). The
+    /// boost adds thrust up to a ceiling above the set speed and tightens the
+    /// turn.
+    boosting: bool,
 }
+
+/// Port addition: the boost's headroom above the set speed: half the set
+/// speed, at least this many units (about 2 km/s) and at most the far cap.
+pub const BOOST_EXTRA_MIN: i32 = 20_000;
+pub const BOOST_EXTRA_MAX: i32 = 250_000;
+/// How many extra F602 thrust integrations a boosted frame runs: the engine
+/// pushed past its set-speed cap.
+const BOOST_STEPS: usize = 4;
+/// Boost multiplier on the turn rates.
+pub const BOOST_TURN: f64 = 1.35;
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
@@ -238,8 +252,10 @@ impl OriginalFlight {
         };
         // F998's type-0 arm calls F997 after F994: reverse the right and
         // forward rows, preserving up. Without it the cockpit faces the nearby
-        // hangar wall instead of looking out across Hope's city.
-        if !matches!(start.start_type, 1..=3) {
+        // hangar wall instead of looking out across Hope's city. The docked and
+        // second arms keep the source's, and so does Ross 154's (type 1) after
+        // the owner asked for its original heading back (2026-12-12).
+        if matches!(start.start_type, 0 | 4 | 5) {
             if let Some(axes) = state.axes.as_mut() {
                 axes[0] = axes[0].map(|v| -v);
                 axes[2] = axes[2].map(|v| -v);
@@ -317,6 +333,7 @@ impl OriginalFlight {
                 0xaa5.. => 1,
                 _ => 0,
             },
+            boosting: false,
         };
         if let Some(resume) = flight.resume.as_ref().filter(|r| r.matches(flight)) {
             flown.restore(resume, stats);
@@ -839,6 +856,25 @@ impl OriginalFlight {
         }
     }
 
+    /// F573's turn back to the linear frame, inverted exactly. The transpose it
+    /// uses assumes unit rows; the original's integrated rows are a hair short,
+    /// so a rotating state turned out and straight back in loses their squared
+    /// scale (about 390 m at Hope's surface radius). F1677's absolute position
+    /// is cached across the switch in the original and carries no such loss;
+    /// this stands in for that cache.
+    fn exact_linear(rows: &[i32; 9], vector: [i64; 3]) -> Option<[i64; 3]> {
+        let matrix: [[f64; 3]; 3] = std::array::from_fn(|r| {
+            std::array::from_fn(|c| f64::from(rows[3 * r + c]) / 2_147_483_648.0)
+        });
+        let inverse = crate::model_viewer::invert(matrix)?;
+        Some(std::array::from_fn(|k| {
+            (0..3)
+                .map(|c| inverse[k][c] * vector[c] as f64)
+                .sum::<f64>()
+                .round() as i64
+        }))
+    }
+
     /// Leave the pad world: F573 turns the ship back into the linear frame and
     /// F1677 gives its absolute position, so ordinary free flight continues.
     pub fn end_pad_takeoff(&mut self) {
@@ -859,9 +895,14 @@ impl OriginalFlight {
         body.rotating = 1;
         // F1677's absolute position first: it already inverts a rotating frame,
         // so the one-frame hand-over to the system frame does not move the ship
-        // by a frame-rotation-sized step.
+        // by a frame-rotation-sized step. F573's transpose is only an exact
+        // inverse for unit rows, so take the position through the exact one;
+        // `to_linear` below still gives F573's velocity and orientation.
         world.body[1].stamp = world.stamp.wrapping_sub(1);
-        let absolute = world.absolute(1).unwrap_or(state.0);
+        let planet = world.body[2];
+        let absolute = Self::exact_linear(&planet.orientation, state.0)
+            .map(|linear| std::array::from_fn(|k| planet.position[k].wrapping_add(linear[k])))
+            .unwrap_or_else(|| world.absolute(1).unwrap_or(state.0));
         world.to_linear(1, 2);
         let body = world.body[1];
         self.player.motion.position = absolute;
@@ -1212,13 +1253,82 @@ impl OriginalFlight {
     /// One frame of `elapsed` seconds with `keys` held: F1037/F1038 then F1041,
     /// F601/F602 and F1512 over the elapsed time in the original's units.
     pub fn step(&mut self, elapsed: f64, keys: &Keys) -> Result<(), String> {
+        self.step_free(elapsed, keys, None)
+    }
+
+    /// Free flight in a celestial body's translating frame, with central gravity
+    /// but without the near-surface collision scan.
+    pub fn step_orbit(
+        &mut self,
+        elapsed: f64,
+        keys: &Keys,
+        centre: [i64; 3],
+        mu: f64,
+    ) -> Result<(), String> {
+        self.step_free(elapsed, keys, Some((centre, mu)))
+    }
+
+    fn step_free(
+        &mut self,
+        elapsed: f64,
+        keys: &Keys,
+        orbit: Option<([i64; 3], f64)>,
+    ) -> Result<(), String> {
         let (_, world_tics) = self.prepare(elapsed, keys);
         if let Some(guidance) = self.guidance {
             integrate_guidance(&mut self.player, guidance, world_tics, 0);
             Ok(())
         } else {
-            self.player
-                .step(&ThrusterKeys::default(), i64::from(world_tics))
+            if let Some((centre, mu)) = orbit {
+                let motion = &mut self.player.motion;
+                let relative = std::array::from_fn::<_, 3, _>(|i| {
+                    motion.position[i].wrapping_sub(centre[i]) as f64
+                });
+                let radius = relative.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+                let scale = -mu * f64::from(world_tics) / (TICS_PER_SECOND * radius.powi(3));
+                for (i, offset) in relative.into_iter().enumerate() {
+                    let delta = (offset * scale * 65_536.0).round() as i64;
+                    let total = delta.saturating_add(i64::from(motion.fraction[i]));
+                    motion.velocity[i] = motion.velocity[i].saturating_add(
+                        (total >> 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                    );
+                    motion.fraction[i] = total as u16;
+                }
+            }
+            // Port addition (Modern only): a held boost adds F601's thrust again
+            // (uncapped) up to a ceiling above the set speed, and tightens the
+            // turn. Let go, the original cap brakes the ship back to its own set
+            // speed. With no boost the step is exactly the original's.
+            if self.boosting && self.acceleration == crate::console::TIME_ACCELERATION[0] {
+                let set_speed = self.player.set_speed;
+                let extra = (set_speed.abs() / 2).clamp(BOOST_EXTRA_MIN, BOOST_EXTRA_MAX);
+                let ceiling = set_speed.saturating_add(extra);
+                let speed = ffe_core::model_math::length(self.player.motion.velocity);
+                if i32::try_from(speed).unwrap_or(i32::MAX) < ceiling {
+                    self.player.motion.rate = self.player.motion.rate.map(|rate| {
+                        (f64::from(rate) * BOOST_TURN)
+                            .round()
+                            .clamp(-32768.0, 32767.0) as i16
+                    });
+                    self.player.orient_and_thrust(&ThrusterKeys::default())?;
+                    self.player.motion.accelerate(world_tics);
+                    // The boost is the engine pushed past its request: the full
+                    // forward thrust word, integrated without F601's cap.
+                    let forward = self.player.limits.axes[2][0].max(0);
+                    self.player.motion.thrust = [0, 0, forward];
+                    for _ in 0..BOOST_STEPS {
+                        self.player.motion.accelerate_uncapped(world_tics);
+                    }
+                    self.player.motion.advance(i64::from(world_tics));
+                    Ok(())
+                } else {
+                    self.player
+                        .step(&ThrusterKeys::default(), i64::from(world_tics))
+                }
+            } else {
+                self.player
+                    .step(&ThrusterKeys::default(), i64::from(world_tics))
+            }
         }
     }
 
@@ -1408,6 +1518,12 @@ impl OriginalFlight {
                 std::array::from_fn(|k| dry.body[1].velocity[k] - motion.velocity[k]);
             (moved, turned)
         };
+        // F994 puts the starport and the ship in the planet's rotating frame
+        // together; with only the ship turned, the terrain flattened round the
+        // port lay a spin's width from where the ship was scanned.
+        if world.live[3] {
+            world.to_rotating(3, 2);
+        }
         world.to_rotating(1, 2);
         // F570's own switch waits while the delay runs, as after any switch.
         world.body[1].delay = 0x7f;
@@ -1495,6 +1611,22 @@ impl OriginalFlight {
 
     /// The key state F1037/F1038 and set speed for one frame; returns the input
     /// tics and the accelerated world tics.
+    /// Port addition (Modern only): hold Tab to boost. The set speed is raised
+    /// for the frame (F601 accelerates to it, and brakes back when let go) and
+    /// the turn tightens. Returns whether the boost started this frame.
+    pub fn set_boost(&mut self, held: bool) -> bool {
+        // The extra step is one frame's worth: only meaningful at real time.
+        let active = held && self.acceleration == crate::console::TIME_ACCELERATION[0];
+        let started = active && !self.boosting;
+        self.boosting = active;
+        started
+    }
+
+    /// Port addition: whether the boost is held and running.
+    pub fn boosting(&self) -> bool {
+        self.boosting
+    }
+
     fn prepare(&mut self, elapsed: f64, keys: &Keys) -> (u32, u32) {
         // F1099 left last frame's speed in `+0xd8`; F1014 reads it this frame.
         self.speed_word =
@@ -1695,6 +1827,118 @@ mod tests {
         assert_eq!(first_difference(true), None);
         // Without them (what a save was before) the next frame already differs.
         assert!(first_difference(false).is_some());
+    }
+
+    #[test]
+    fn a_held_boost_pushes_speed_and_drops_when_released() {
+        let template = Flight {
+            mode: Mode::Flight,
+            set_speed: Some(10_000),
+            ..Flight::default()
+        };
+        let mut plain = OriginalFlight::from_flight(&template, None);
+        let mut boosted = OriginalFlight::from_flight(&template, None);
+        let speed = |model: &OriginalFlight| {
+            model
+                .player()
+                .motion
+                .velocity
+                .iter()
+                .map(|v| f64::from(*v) * f64::from(*v))
+                .sum::<f64>()
+                .sqrt()
+        };
+        // Settle both at the set speed first, so a boost is above it.
+        for _ in 0..400 {
+            plain.step(0.02, &Keys::default()).unwrap();
+            boosted.step(0.02, &Keys::default()).unwrap();
+        }
+        let settled = speed(&plain);
+        assert!(boosted.set_boost(true), "the boost starts once");
+        assert!(!boosted.set_boost(true), "holding it is not a new start");
+        for _ in 0..20 {
+            plain.step(0.02, &Keys::default()).unwrap();
+            boosted.step(0.02, &Keys::default()).unwrap();
+        }
+        assert!(
+            speed(&boosted) > speed(&plain),
+            "boost {} vs plain {}",
+            speed(&boosted),
+            speed(&plain)
+        );
+        assert!(boosted.boosting());
+        // Let go: the original cap brakes it back towards the set speed.
+        let fast = speed(&boosted);
+        assert!(!boosted.set_boost(false), "releasing starts nothing");
+        for _ in 0..80 {
+            boosted.step(0.02, &Keys::default()).unwrap();
+        }
+        assert!(
+            speed(&boosted) < fast,
+            "released speed {} did not drop from {fast} (settled {settled})",
+            speed(&boosted)
+        );
+        assert!(!boosted.boosting());
+    }
+
+    /// The pad hand-over turns the ship out of the planet's rotating frame and
+    /// the first free-flight scan turns it back in. The original's rows are a
+    /// hair under unit length (Hope's are 0.999967), so the transpose pair
+    /// loses their squared scale, about 390 m at Hope's radius: the scan then
+    /// meets raw terrain. The exact inverse keeps the rotating position.
+    #[test]
+    fn the_pad_handover_keeps_the_rotating_position() {
+        // Hope's rows from the new game (Q31).
+        let rows = [
+            -785_147_928,
+            0,
+            -1_998_731_531,
+            0,
+            2_147_483_636,
+            0,
+            1_998_731_542,
+            0,
+            -785_147_932,
+        ];
+        let state = [4_462_777_913i64, 305_387_076, -3_893_023_328];
+        let miss = |v: [i64; 3]| -> f64 {
+            let d: [f64; 3] = std::array::from_fn(|k| (v[k] - state[k]) as f64);
+            d.iter().map(|c| c * c).sum::<f64>().sqrt()
+        };
+        let mut world = Bodies {
+            stamp: 1,
+            ..Bodies::default()
+        };
+        world.body[2].orientation = rows;
+        world.live[2] = true;
+        world.body[1].parent = 2;
+        world.body[1].index = 1;
+        let line = |world: &mut Bodies, start: [i64; 3]| -> [i64; 3] {
+            world.stamp = world.stamp.wrapping_add(1);
+            world.body[1].position = start;
+            world.to_rotating(1, 2);
+            world.body[1].position
+        };
+        let exact = line(
+            &mut world,
+            OriginalFlight::exact_linear(&rows, state).unwrap(),
+        );
+        // What F573's transpose does: out and straight back in.
+        world.stamp = world.stamp.wrapping_add(1);
+        world.body[1].position = state;
+        world.to_linear(1, 2);
+        let start = world.body[1].position;
+        let transpose = line(&mut world, start);
+        assert!(
+            miss(exact) < 1_000.0,
+            "the exact hand-over is {:.0} mm off",
+            miss(exact)
+        );
+        assert!(
+            miss(transpose) > 100_000.0,
+            "the transpose hand-over is only {:.0} mm off",
+            miss(transpose)
+        );
     }
 
     #[test]

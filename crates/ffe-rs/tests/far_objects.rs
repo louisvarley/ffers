@@ -62,6 +62,7 @@ fn gateways_far_planets_are_glints_from_hope() {
             let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             Disc {
                 system_type: Some(b.system_type),
+                polluted: b.polluted,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: b.radius as f64 / UNIT,
                 light: b.position.map(|v| (v as f64) / length.sqrt().max(1.0)),

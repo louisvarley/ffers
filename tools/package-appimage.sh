@@ -23,9 +23,9 @@ appdir="$dist/$name.AppDir"
 rm -rf "$appdir" "$dist/$name.AppImage"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/ffers/docs"
 
-cp target/release/ffe-launcher target/release/ffe-rs "$appdir/usr/bin/"
-# The converted city models (ffe-tools pack-cities); not in the repository.
-if [ -f cities.bin ]; then cp cities.bin "$appdir/usr/bin/"; else echo "warning: no cities.bin in this package" >&2; fi
+cp target/release/ffelauncher target/release/ffers "$appdir/usr/bin/"
+# The art this project adds (assets), packed as asset.bin beside the game.
+cargo run --release --locked -q -p ffe-tools -- pack-assets --assets assets --out "$appdir/usr/bin/asset.bin"
 doc="$appdir/usr/share/doc/ffers"
 cp LICENSE README.md recomplauncher.json "$doc/"
 cp docs/CONTROLS.md docs/LEGAL.md docs/THIRD_PARTY.md docs/LGPL.md "$doc/docs/"
@@ -40,7 +40,7 @@ cat > "$appdir/ffers.desktop" <<'EOF'
 Type=Application
 Name=Frontier: First Encounters (ffe-rs)
 Comment=A native Rust reimplementation of Frontier: First Encounters
-Exec=ffe-launcher
+Exec=ffelauncher
 Icon=ffers
 Categories=Game;
 Terminal=false
@@ -52,11 +52,11 @@ cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 case "${1:-}" in
-    --*) exec "$HERE/usr/bin/ffe-rs" "$@" ;;
-    *) exec "$HERE/usr/bin/ffe-launcher" "$@" ;;
+    --*) exec "$HERE/usr/bin/ffers" "$@" ;;
+    *) exec "$HERE/usr/bin/ffelauncher" "$@" ;;
 esac
 EOF
-chmod +x "$appdir/AppRun" "$appdir/usr/bin/ffe-launcher" "$appdir/usr/bin/ffe-rs"
+chmod +x "$appdir/AppRun" "$appdir/usr/bin/ffelauncher" "$appdir/usr/bin/ffers"
 
 # Nothing the player supplies or the game generates may ship.
 if find "$appdir" -type f \( -iname '*.hmp' -o -iname '*.bmp' -o -iname '*.avi' -o -iname '*.raw' \

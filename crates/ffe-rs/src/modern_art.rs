@@ -1,5 +1,5 @@
 //! Upscaled model and planet textures for the modern engine's GPU 3-D view, read from the
-//! owner's images (`assets.bin`, or the `assets` folder: [`crate::art_source`]) and, from the
+//! owner's images (`asset.bin`, or the `assets` folder: [`crate::art_source`]) and, from the
 //! folder, read again whenever a file changes.
 //!
 //! The original colours a texture per face: its bitmap holds colour indices, and each face looks

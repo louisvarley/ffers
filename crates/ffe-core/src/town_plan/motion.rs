@@ -27,14 +27,14 @@ pub struct Vehicle {
     pub offset: f64,
     /// Metres a second.
     pub speed: f64,
-    /// How high it rides above the road, metres.
+    /// How high its lane is above the ground under it, metres.
     pub height: f64,
     pub kind: VehicleKind,
     pub paint: u8,
 }
 
-/// A closed way vehicles drive round: out along one side of the roads and back
-/// along the other.
+/// A closed sky lane vehicles fly round: a ring, or out along one side of a
+/// spoke and back along the other.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Circuit {
     points: Vec<Point>,

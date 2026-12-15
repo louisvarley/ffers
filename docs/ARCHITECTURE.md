@@ -345,7 +345,7 @@ validate importer offsets. The conversion/startup behavior below remains planned
 4. Convert to a temp file, validate the manifest and per-file hashes, atomically rename to `data.bin`.
 5. `--force` rebuilds; `--check` only verifies; `--jobs` parallelises.
 
-At startup, `ffe-rs.exe`:
+At startup, `ffers.exe`:
 
 - If `data.bin` exists and is current (manifest source hashes match the detected `game/` or the recorded source is explicitly accepted), load it.
 - If `data.bin` is missing/outdated and `./game/` exists next to the exe, run the same `ffe-convert` path with progress output, then start.

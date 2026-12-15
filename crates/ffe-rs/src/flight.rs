@@ -98,10 +98,20 @@ pub struct Flight {
     /// the ship model's animation global 1.
     #[serde(default)]
     pub gear: u16,
+    /// Nothing damages the ship: the debug console's `god`. Never saved.
+    #[serde(skip)]
+    pub invulnerable: bool,
     /// The laser installation and its heat, energy and refire words. Saves from
     /// before combat load no lasers.
     #[serde(default)]
     pub combat: crate::combat::Combat,
+    /// The Modern engine's own weapons reserve (the NRG bar) and the drive's
+    /// capacity it was filled for. Classic never reads it: F929's shared fuel
+    /// pool stays the only energy there. Never saved.
+    #[serde(skip)]
+    pub nrg: u32,
+    #[serde(skip)]
+    pub nrg_filled_for: u32,
     /// The player's shield words (`ship+0xe0` current, `+0xe2` maximum). The
     /// maximum is `0x40` per fitted shield generator (`F413`); `[0, 0]` means
     /// no shield state, as on a new-game ship without a generator. `F1099` does
@@ -208,6 +218,7 @@ impl Default for Flight {
     fn default() -> Self {
         Self {
             mode: Mode::Docked,
+            invulnerable: false,
             set_speed: None,
             position: [0.0, 0.0, -60.0],
             velocity: [0.0; 3],
@@ -225,6 +236,8 @@ impl Default for Flight {
             hold: Vec::new(),
             gear: 0,
             combat: crate::combat::Combat::default(),
+            nrg: 0,
+            nrg_filled_for: 0,
             shields: [0; 2],
             hull: [0; 2],
             loadout: ffe_core::equipment::Loadout::default(),
@@ -757,6 +770,96 @@ impl Flight {
         }
     }
 
+    /// The fuel aboard in F929's energy units: the internal tank (`+0x11e`)
+    /// plus the hydrogen (or military fuel) in the hold that this drive can
+    /// burn, one tonne each being [`crate::damage::ENERGY_PER_TONNE`].
+    pub fn total_fuel(&self) -> u32 {
+        let tonnes = self.hold.get(self.fuel_slot()).copied().unwrap_or(0);
+        self.combat
+            .energy
+            .saturating_add(u32::from(tonnes).saturating_mul(crate::damage::ENERGY_PER_TONNE))
+    }
+
+    /// The Modern fuel bar's value in F270's 0..0xffff gauge units: the total
+    /// fuel against the drive's tank ([`FUEL_TANK`]), so the bar is full while
+    /// the tank and hold cover a full tank and then drains with the last one.
+    pub fn fuel_gauge(&self) -> u32 {
+        let tank = FUEL_TANK
+            .get(usize::from(self.combat.drive))
+            .copied()
+            .unwrap_or(0);
+        ffe_core::laser::energy_gauge(self.total_fuel().min(tank), self.combat.drive)
+    }
+
+    /// The Modern reserve's capacity: the drive's tank ([`FUEL_TANK`]), so a
+    /// bigger ship carries more, with one tonne as the floor without a drive.
+    pub fn nrg_max(&self) -> u32 {
+        let tank = FUEL_TANK
+            .get(usize::from(self.combat.drive))
+            .copied()
+            .unwrap_or(0);
+        if tank == 0 {
+            0x2000_0000
+        } else {
+            tank
+        }
+    }
+
+    /// The Modern reserve as it stands (filled to capacity when the drive has
+    /// changed since it was last used).
+    pub fn nrg_level(&self) -> u32 {
+        if self.nrg_filled_for == self.nrg_max() {
+            self.nrg.min(self.nrg_max())
+        } else {
+            self.nrg_max()
+        }
+    }
+
+    /// One frame of the Modern reserve's recharge: `seconds` of game time, a
+    /// full reserve in about two. Returns the level after it.
+    pub fn recharge_nrg(&mut self, seconds: u32) -> u32 {
+        let max = self.nrg_max();
+        if self.nrg_filled_for != max {
+            self.nrg_filled_for = max;
+            self.nrg = max;
+        }
+        self.nrg = self
+            .nrg
+            .saturating_add(max.saturating_mul(seconds).saturating_div(2))
+            .min(max);
+        self.nrg
+    }
+
+    /// Spend `cost` from the Modern reserve (a laser shot). Returns whether the
+    /// reserve covered it.
+    pub fn spend_nrg(&mut self, cost: u32) -> bool {
+        self.recharge_nrg(0);
+        let covered = self.nrg >= cost;
+        self.nrg = self.nrg.saturating_sub(cost);
+        covered
+    }
+
+    /// The Modern NRG bar in F270's 0..0xffff units, at the drive's scale.
+    pub fn nrg_gauge(&self) -> u32 {
+        ffe_core::laser::energy_gauge(self.nrg_level(), self.combat.drive)
+    }
+
+    /// The owner's low-fuel warning: true once when the total fuel falls to one
+    /// tonne or less, and again only after it rises above one tonne. The
+    /// empty-tank warning stays F929's own.
+    pub fn low_fuel_warning(&mut self) -> bool {
+        let total = self.total_fuel();
+        if total > crate::damage::ENERGY_PER_TONNE {
+            self.damage.low_fuel = false;
+            return false;
+        }
+        if total == 0 || self.damage.low_fuel {
+            return false;
+        }
+        self.damage.low_fuel = true;
+        true
+    }
+
     /// Burn one tonne of fuel from the hold. Returns false when the slot is
     /// empty (F929's `+0x15a`/`+0x15c` test).
     pub fn burn_fuel(&mut self) -> bool {
@@ -823,10 +926,11 @@ impl Flight {
     /// While the pool holds more than the cost it is paid and the six thrust
     /// limits are restored from their stored copy (`DATA_008935`: the engine
     /// works again). Otherwise the pool is emptied and the cost is not carried
-    /// over: with the Auto Refueller (`+0xc8` bit 1) and fuel in the hold one
-    /// tonne becomes `0x20000000` energy (hydrogen frees its tonne; military
-    /// fuel leaves a tonne of waste), the limits staying as they were. Without
-    /// either, the engine fails (the limits are zeroed) and, unless the latch
+    /// over: every ship auto-refuels (owner rule, 2026-12-10: the Auto
+    /// Refueller is not sold), so with fuel in the hold one tonne becomes
+    /// `0x20000000` energy (hydrogen frees its tonne; military fuel leaves a
+    /// tonne of waste), the limits staying as they were. With no fuel, the
+    /// engine fails (the limits are zeroed) and, unless the latch
     /// (`DATA_008860` bit 0) is already set, the latch is set and the result
     /// asks for the "Internal Fuel Tank Empty" warning (0x9907).
     pub fn charge_energy(&mut self, cost: u32) -> bool {
@@ -836,7 +940,7 @@ impl Flight {
             return false;
         }
         self.combat.energy = 0;
-        if self.loadout.auto_refueller() && self.burn_fuel() {
+        if self.burn_fuel() {
             self.combat.energy = self
                 .combat
                 .energy
@@ -927,19 +1031,30 @@ impl Flight {
         mode: u8,
         stats: &crate::ships::ShipStats,
         thrust: i32,
+        modern: bool,
     ) -> (Vec<SystemEvent>, bool) {
         if seconds == 0 {
             return (Vec::new(), false);
         }
         self.hull_display = self.hull_display.saturating_sub(seconds & 0xffff);
         self.hull_heat = crate::damage::cool(self.hull_heat, seconds, self.heat_shielded());
-        let failures = self.service_events(seconds);
+        let mut failures = self.service_events(seconds);
         let events = crate::combat::f938_events(seconds, mode);
         self.ensure_thrusters(stats);
         self.combat.cooling_booster = self.loadout.cooling_booster();
         self.combat.tick(0, events);
         self.recharge(events, stats.mass.saturating_mul(4));
-        let warning = events != 0 && self.spend_thrust_energy(events, stats.mass, thrust);
+        // The Modern model keeps hydrogen for hyperspace: ordinary thrust draws
+        // nothing, and the ship's own reserve recharges for the weapons instead.
+        let warning = if modern {
+            self.recharge_nrg(seconds);
+            false
+        } else {
+            events != 0 && self.spend_thrust_energy(events, stats.mass, thrust)
+        };
+        if self.low_fuel_warning() {
+            failures.push(crate::damage::SystemEvent::LowFuel);
+        }
         (failures, warning)
     }
 
@@ -1028,6 +1143,9 @@ impl Flight {
     }
 
     fn apply_hit(&mut self, damage: u32) -> ffe_core::laser::Damage {
+        if self.invulnerable {
+            return ffe_core::laser::Damage::Shields;
+        }
         // F953's message 11 (event 1) reaches F1102, which shows the hull line
         // for 30 seconds whenever the player's own ship is hit.
         self.hull_display = crate::hud::HULL_DISPLAY_SECONDS;
@@ -1100,6 +1218,29 @@ mod tests {
         // A second of thrust at a Turner's mass is paid from the pool.
         assert!(!flight.spend_thrust_energy(1, 300, 12_000));
         assert!(!flight.damage.engine_failed);
+    }
+
+    /// The Modern model's own reserve: filled for the drive, spent by shots,
+    /// recharged over time, and bigger for a bigger drive. Classic keeps F929.
+    #[test]
+    fn the_modern_reserve_scales_with_the_drive_and_refills() {
+        let mut flight = Flight::free_flight();
+        flight.combat.drive = 2;
+        let max = flight.nrg_max();
+        assert_eq!(max, FUEL_TANK[2]);
+        // First use fills it, then a full drain leaves it empty for a moment.
+        assert_eq!(flight.recharge_nrg(0), max);
+        assert!(flight.spend_nrg(max));
+        assert_eq!(flight.nrg_level(), 0);
+        assert!(flight.recharge_nrg(1) > 0);
+        // A bigger drive (a bigger ship) holds more.
+        flight.combat.drive = 5;
+        assert!(flight.nrg_max() > max);
+        assert_eq!(flight.nrg_level(), flight.nrg_max());
+        // A shot costs the reserve, never the fuel pool.
+        let fuel = flight.combat.energy;
+        flight.spend_nrg(crate::damage::ENERGY_PER_TONNE / 8);
+        assert_eq!(flight.combat.energy, fuel);
     }
 
     #[test]

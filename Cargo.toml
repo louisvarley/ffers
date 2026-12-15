@@ -8,12 +8,13 @@ members = [
     "crates/ffe-audio",
     "crates/ffe-render",
     "crates/ffe-launcher",
+    "crates/ffe-present",
 ]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.97.1"
 publish = false
 license = "MIT"
 

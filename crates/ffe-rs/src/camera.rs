@@ -131,6 +131,37 @@ pub fn turret_aims_when_paused(enabled: bool, paused: bool) -> bool {
 }
 
 #[cfg(test)]
+mod external_tests {
+    use super::*;
+
+    #[test]
+    fn the_modern_external_distance_sits_further_back() {
+        let state = Flight::free_flight();
+        let eye = |distance: i32| {
+            let views = ViewState {
+                mode: ViewMode::External,
+                external: ExternalCamera {
+                    distance,
+                    ..ExternalCamera::default()
+                },
+                ..ViewState::default()
+            };
+            Camera::new(&state, &views, None, 256.0).position
+        };
+        let offset = |at: [f64; 3]| {
+            (0..3)
+                .map(|i| (at[i] - state.position[i]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        };
+        let near = offset(eye(DEFAULT_DISTANCE));
+        let far = offset(eye(MODERN_DISTANCE));
+        assert!(near > 0.0);
+        assert!((far / near - 2.0).abs() < 1e-9, "{far} {near}");
+    }
+}
+
+#[cfg(test)]
 mod enhancement_tests {
     use super::*;
 
@@ -167,6 +198,11 @@ impl Default for ExternalCamera {
 
 /// `0xff400000`.
 pub const DEFAULT_DISTANCE: i32 = -0x00c0_0000;
+
+/// The Modern external view's distance: twice the original's, far enough back
+/// that the ship reads as a third-person view while its reticle stays usable.
+/// Classic keeps [`DEFAULT_DISTANCE`].
+pub const MODERN_DISTANCE: i32 = -0x0180_0000;
 
 /// One frame of external-view keys: for each held key, the number of 50 Hz ticks
 /// it has been held (`DATA_KeyAccumTable`).

@@ -50,6 +50,7 @@ Never allowed:
 - `game/` or any copy of the original game files.
 - `legacy/Elite 3/`, `legacy/Elite3/`, `legacy/ffed3d/`, `legacy/ffed3d-master/` (no licence).
 - `data.bin` (contains converted original content).
+- `frontier-intro.bin` (the Frontier: Elite II intro copied from the player's own copy).
 - `upscaled.bin` (derived art; local only pending explicit rights review).
 - `jjffe-master/`, `ffed3d-master/`, and root `Frontier-First-Encounters*`
   release/patch directories.
@@ -128,7 +129,7 @@ The project is provided for preservation, research and personal use. It comes wi
 
 ## 8. Trademarks and attribution
 
-“Frontier: First Encounters”, “Elite”, “Frontier” and related marks belong to their owners. This project is unofficial and is not endorsed by Frontier Developments, David Braben, John Jordan, the FFED3D authors or the Anisotropic mod authors. Attribution to the original creators and the reverse-engineering community is given in `README.md` and `docs/archive/PHASE0_INVENTORY.md`; it does not imply endorsement.
+“Frontier: First Encounters”, “Elite”, “Frontier” and related marks belong to their owners. This project is unofficial and is not endorsed by Frontier Developments, David Braben, John Jordan, the FFED3D authors or the Anisotropic mod authors. Attribution to the original creators and the reverse-engineering community is given in `README.md`; it does not imply endorsement.
 
 ## 9. Reporting concerns
 

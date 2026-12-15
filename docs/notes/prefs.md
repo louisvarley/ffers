@@ -77,6 +77,27 @@ commander line green (17); `0x2c` is a red square with a dark red body, `0x2d`
 its grey twin (primary bitmap table ids 44 and 45, both imported in the cache as
 `base:bitmap/primary/044`/`045`).
 
+## Modern engine
+
+With Modern graphics (`Graphics::Modern`) the page is drawn by
+`ffe_rs::glass_dash::menu` at the window's resolution through
+`ModernPanel::draw_panel`. It is the original page, not a dashboard: the same
+320x200 geometry, two columns, red/grey `0x2c`/`0x2d` square icons, green
+commander line, red headings and white labels, with the same rows, marks,
+labels and `prefs::Action`s (plus the port's own pages). Load and Save keep
+their original place in the right column, and the Modern-only settings stay
+under `Advanced Options` (control scheme, live Classic/Modern graphics,
+`Display Options`) and `Docking Options`.
+
+Only the finish is modern: crisp anti-aliased type, a deep star field with
+soft nebulae, a faint scan-line texture, icon glow, hover and keyboard
+feedback, and a console strip along the bottom where the original's cockpit
+sat. The music pool keeps its red/grey squares beside the sound switches.
+Clicks are picked in the original logical 320x200 units (`Menu::click`), the
+same unit `display::logical_point` gives the classic page, so picking follows
+the chosen fit; keyboard navigation is unchanged (`prefs::key`). Classic keeps
+the original page exactly. The Load/Save/Delete pickers keep their own page.
+
 ## Hot areas and actions
 
 `DATA_004907` (ffedat.asm 4040) points at one list per page; each entry is
@@ -178,7 +199,7 @@ tables.
   `docs/evidence/start-flow/`.
 - Pages 0-4 use the original labels, order, coordinates, colours, defaults and
   hot areas; the on/off icons are the original primary bitmaps.
-- Applied: space colour, background stars, lock external view to ship, reverse
+- Applied: space colour (Classic; Modern draws its own space, EXP-093), background stars, lock external view to ship, reverse
   left-right/up-down, the space-dust/cloud switch (`DATA_009018`, F1035's
   spawn gate), and Modern vs Classic controls (port page 5). Everything else
   keeps the original label, default and icon but is greyed and inert, with a

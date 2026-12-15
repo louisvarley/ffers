@@ -5,6 +5,13 @@ Researched from `jjffe-master/ffe.asm` (the gameplay reference), `ffedat.asm`,
 `FIRSTENC.EXE` string table. Implemented in `crates/ffe-core/src/laser.rs`,
 `crates/ffe-rs/src/combat.rs`, `screen.rs` and `main.rs`.
 
+- HUD and aiming: [crosshair and sights](#1-crosshair-and-sights).
+- Laser behavior: [firing and projectiles](#2-firing-and-projectiles),
+  [Rust implementation](#5-what-the-port-implements), [checks](#6-evidence).
+- Missiles and lock-on: [implementation](#82-what-the-port-implements),
+  [checks](#83-evidence).
+- Modern pirate encounters: [behavior and approval](#modern-pirate-encounters).
+
 ## 1. Crosshair and sights
 
 ### 1.1 Fixed gunsight (`FUNC_001111`, `ffe.asm:81954`)
@@ -132,10 +139,12 @@ while its heat stays under 0xf000.
 `F929` (`ffe.asm:69365`) removes the energy from `+0x11e`; on empty it may use
 fuel/cargo or fail the drive, with message 0x9907. The new game has
 `0x20000000` (1 t), so firing is effectively energy-unlimited in normal play.
-The port now models the empty-pool recovery in `Flight::{burn_fuel,
-refuel_energy}`: the Auto Refueller burns one tonne of hydrogen (military fuel
-from drive class 10 up) for `0x20000000` energy; without fuel the warning
-latches and the thrust limits stay zero. F938's thrust cost
+The port models the empty-pool recovery in `Flight::{burn_fuel,
+charge_energy}`: every ship auto-refuels (owner rule 2026-12-10, SIM-011 in
+`docs/DEVIATIONS.md`), burning one tonne of hydrogen (military fuel from drive
+class 10 up) for `0x20000000` energy; without fuel the warning latches and the
+thrust limits stay zero. A separate "WARNING: Low fuel." is posted once when
+the total fuel - tank plus hold - falls to one tonne. F938's thrust cost
 (`mass * (|x|+|y|+|z|) >> 9 * tics`) is charged each flight frame.
 
 `F730` (`ffe.asm:48263`) decrements `+0xe8` by the low word of `DATA_009155`;
@@ -264,6 +273,31 @@ derives the lamp from `Navigator::combat_mode` (an alive hostile in Attack/Pass
 with the player as its implicit target and `in_combat` set), so it is lit for
 the whole fight, not only on the entry frame.
 
+### Modern pirate encounters
+
+In Modern flight, a pirate intercept interrupts cruise before the first firing
+run and keeps time at 1× until the threat clears. A hostile that has the player
+as its target commits on sight inside 100 km (`DOGFIGHT_COMMIT_RANGE`) and keeps
+closing; it gives up only past 150 km, so the alert does not flap. Pirates close
+within laser range, break away and turn back for another pass. Formation
+escorts stagger their runs. The dogfight controller holds an orbit of about
+450 m (`DOGFIGHT_ORBIT_RANGE`): it matches the player's velocity and circles on
+station instead of driving through, and only breaks away after a hit run or an
+overshoot. Turn authority is best in the "blue zone", the speed band at
+`BLUE_ZONE_LOW..BLUE_ZONE_HIGH` of combat speed, and the ship holds that band on
+station. Pirates can boost (a short uncapped thrust with tighter turning) to
+close, to swing round after a pass, or to open the range; the boost has a
+cooldown. The player has the same boost on **Tab** in Modern free flight. A
+locked ship inside a 12-degree cone within 3 km pulls the player's shot onto it
+(the Modern gimbal, `combat::gimbal_aim`; the original's laser is fixed and
+Classic fires straight). The pirate's skill tier follows the player's Elite
+rating, the higher military rank word and the system's patrol byte
+(`npc::threat_tier`): a higher tier turns tighter, holds a closer orbit, lands
+more hits per pass and breaks off for less time. The HUD names the attacker,
+marks its direction and laser range, and shows the closing or opening speed.
+Tap **T** to target the highlighted ship.
+**Shift+T** retains its existing targeting function.
+
 ## 4. The new-game ship and its laser (F998)
 
 `FUNC_000998` (`ffe.asm:74028`) dispatches on `DATA_008881`: type 1 is the
@@ -349,7 +383,7 @@ laser by invention.
   front/rear/external view matrix, bitmap-98 motion, F1100 text at the target
   and at `(50,50)`, the three gauge bars and the target hull/shield text.
   Set `FFE_SHOT_DIR` to keep the frames (`shots/combat-*.ppm` in local runs).
-- **Live game frame:** `ffe-rs.exe --root <repo> --skip-intro --capture-planet <dir>`
+- **Live game frame:** `ffers.exe --root <repo> --skip-intro --capture-planet <dir>`
   flies the new-game Eagle (front view, one `0x88` front laser) to a planet.
   Frame `planet-1400.ppm` (saved locally as `shots/combat-live-crosshair.ppm`)
   matches all 256 opaque pixels of bitmap 97 at (129,48) exactly, so the
@@ -369,7 +403,7 @@ laser by invention.
   and `effects-kill-after.ppm` (the model-0x9b explosion plus debris and its
   expiry), and a check that model 155 draws 0 shapes for global 4 = `0xffff`
   but at least 12 for `0x4000`, while model 158 draws six.
-- **Live effect frames:** `ffe-rs.exe --root <repo> --skip-intro
+- **Live effect frames:** `ffers.exe --root <repo> --skip-intro
   --capture-traffic <dir>` now holds the pirate still and places the camera
   2 km behind it; `traffic-00`, `-10`, `-11`, `-20`, `-21`, `-40` and `-79`
   show the shield flash, the green model-155/debris explosion and the clean
@@ -639,9 +673,9 @@ is the single F942 test.
   pixels at the foot of the view when the muzzle is behind the camera
   (`docs/KNOWN_ISSUES.md`, "Still different"); with the gun ahead of the eye they
   agree to 1-3 pixels. The Saker's front ray is pixel-exact.
-- F929's empty-energy recovery from fuel/cargo (`0x9907`) is ported (the Auto
-  Refueller burns the hold's hydrogen/military fuel); the new game's 1 t pool
-  is effectively unlimited while fuel remains.
+- F929's empty-energy recovery from fuel/cargo (`0x9907`) is ported (every ship
+  burns the hold's hydrogen/military fuel per the owner rule); the new game's
+  1 t pool is effectively unlimited while fuel remains.
 - F952's subsystem damage is ported for equipment, the drive and the six
   thrusters; F952's outer `F922(cargo space) < DATA_008889` cargo split still
   has no score word, and the target readout's exact colour/arrow forms remain

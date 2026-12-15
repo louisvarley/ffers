@@ -265,6 +265,13 @@ impl ShipList {
             .map(|(_, name)| name.as_str())
     }
 
+    /// The `index`th ship's model and name, in the list's own order.
+    pub fn at(&self, index: usize) -> Option<(u32, &str)> {
+        self.ships
+            .get(index)
+            .map(|(model, name)| (*model, name.as_str()))
+    }
+
     /// The ship `step` places after `current` in table order, wrapping; the first
     /// ship when `current` is not in the list.
     pub fn step(&self, current: u32, step: i32) -> Option<u32> {

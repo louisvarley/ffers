@@ -127,6 +127,41 @@ fn setup(cache: &ffe_content::VerifiedCache) -> (Navigator, ModelViewer, Screen,
 
 #[test]
 #[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
+fn improved_dogfight_names_the_attacker_and_gives_the_player_time_to_react() {
+    let cache = cache();
+    let (mut nav, viewer, _, state) = setup(&cache);
+    let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
+    let player = state.position.map(|v| (v * unit).round() as i64);
+    let radius = i64::from(viewer.model_radius(NEW_GAME_SHIP).unwrap());
+    nav.ships
+        .retain(|ship| ship.role == Role::Pirate && ship.state == State::Attack);
+    let ship = nav.ships.first_mut().expect("scripted pirate");
+    ship.position = [player[0], player[1], player[2] - 1_800_000];
+    let (id, name) = (ship.id, ship.name.clone());
+    nav.pursuit.dogfights = true;
+    nav.pursuit.time_shift = ffe_core::npc::TIME_SHIFTS[2];
+    let alert = nav.tick_ships(2.0, 99_400, player, radius);
+    assert!(alert.iter().any(
+        |event| matches!(event, ShipEvent::UnderAttack { name: attacker } if *attacker == name)
+    ));
+    assert!(!alert
+        .iter()
+        .any(|event| matches!(event, ShipEvent::Hit { .. })));
+    assert_eq!(nav.dogfight_threat(player).map(|ship| ship.id), Some(id));
+    assert!(nav.lock_ship(id).is_some());
+    assert!(nav.combat_mode());
+
+    nav.pursuit.time_shift = 0;
+    for _ in 0..225 {
+        let events = nav.tick_ships(0.02, 994, player, radius);
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, ShipEvent::UnderAttack { .. } | ShipEvent::Hit { .. })));
+    }
+}
+
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
 fn a_pirate_fires_and_the_player_takes_f953_damage() {
     let cache = cache();
     let (mut nav, viewer, mut screen, mut state) = setup(&cache);

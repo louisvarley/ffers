@@ -10,6 +10,113 @@ fn cache() -> ffe_content::VerifiedCache {
         .unwrap()
 }
 
+/// Warmed, headless station rendering at 1080p, including the live adverts.
+/// FFE_WORLD_CACHE supplies the original content and FFE_SHOT_DIR keeps the stills.
+#[test]
+#[ignore = "Local-only: needs original content and a GPU"]
+fn modern_orbital_interior() {
+    use ffe_rs::enhancements::station_interiors::Channel;
+    use std::time::Instant;
+
+    let cache = cache();
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let nav = Navigator::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    screen.capture = true;
+    screen.station_interiors = true;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut gpu = ffe_rs::modern3d::Gpu3d::new();
+    gpu.set_art_source(ffe_rs::art_source::ArtSource::Folder(root.join("assets")));
+    assert!(gpu.set_ffed3d_dir(&root.join("ffed3d")));
+    assert!(gpu.available());
+    println!("{}", gpu.describe());
+
+    let width = 1920;
+    let height = 1080;
+    // The docked cockpit view uses the flight draw path; Docked draws the service pages.
+    let state = Flight {
+        mode: Mode::Flight,
+        ..Flight::default()
+    };
+    let ports: Vec<_> = nav
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| body.kind == Kind::Station && !matches!(body.model, 0x45 | 0x4f))
+        .take(2)
+        .collect();
+    assert!(
+        !ports.is_empty(),
+        "starting system has no human orbital station"
+    );
+    for (index, port) in ports {
+        let channel = Channel::tune(&nav, &cache, index, [0, 0], None, Vec::new()).unwrap();
+        let style = channel.style();
+        screen.station_channel = Some(channel);
+        screen.lift = Some(LiftView {
+            objects: ffe_core::lift::objects(ffe_core::traffic::state::DOCKED, 0).unwrap(),
+            seed: port.seed,
+            starport: false,
+            world: false,
+            tics: ffe_core::model_animation::START_TICS,
+        });
+        let mut times = Vec::new();
+        for frame in 0..150 {
+            screen.lift.as_mut().unwrap().tics += 1657;
+            let start = Instant::now();
+            screen.draw(&state, ViewState::default(), Some(&viewer), false, "");
+            let world = screen.world().unwrap();
+            if frame == 0 {
+                assert!(world.facility_parts.values().any(|parts| matches!(
+                    parts.geometry,
+                    Some(ffe_rs::modern_station::Geometry::Interior { .. })
+                )));
+            }
+            gpu.draw_unread(world, width, height).unwrap();
+            if frame >= 30 {
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        let within_budget = times.partition_point(|ms| *ms <= 1000.0 / 30.0);
+        println!(
+            "{} ({:?}, wear {}): median {:.1} ms, p95 {:.1} ms, worst {:.1} ms, {within_budget}/{} frames <= 33.3 ms",
+            port.name,
+            style.shape,
+            style.wear,
+            times[60],
+            times[113],
+            times[119],
+            times.len(),
+        );
+        if let Some(dir) = std::env::var_os("FFE_SHOT_DIR") {
+            let mut pixels = vec![0; width * height];
+            gpu.render(
+                &screen.logical_pixels()[..320 * 200],
+                screen.world().unwrap(),
+                &mut pixels,
+                width,
+                ffe_rs::display::Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+            )
+            .unwrap();
+            let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+            for pixel in pixels {
+                ppm.extend([(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8]);
+            }
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("station-{index}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+    }
+}
+
 fn save(screen: &Screen, name: &str) {
     if let Some(dir) = std::env::var_os("FFE_SHOT_DIR") {
         let mut ppm = b"P6\n320 200\n255\n".to_vec();

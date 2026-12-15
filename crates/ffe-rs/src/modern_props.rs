@@ -3,8 +3,7 @@
 //! small machines that move through it,
 //! coloured from one palette or textured. Everything standing in a square of
 //! ground with one texture is one mesh. The owner's bought models
-//! (`Cities/props.bin`, baked by `tools/bake-props.py`) are used where the art
-//! has them; the simple shapes here stand in where it has not.
+//! are loaded from original asset folders when present; the simple shapes here stand in where it has not.
 
 use crate::modern_floor::{Chunk, Shown, CHUNK};
 use ffe_core::planet::Tier;
@@ -19,6 +18,12 @@ use std::sync::{Arc, OnceLock};
 
 /// Colour map slots from here name a palette of this module.
 pub const PROP_SLOT: u32 = 2_000;
+/// The colour map slot of the plants picture the scenery trees of a town wear.
+pub const TREE_SLOT: u32 = PROP_SLOT + 1_000;
+/// The colour map slot of the skin the scattered rocks wear.
+pub const ROCK_SLOT: u32 = PROP_SLOT + 1_001;
+pub const TERMINAL_SLOT: u32 = PROP_SLOT + 1_002;
+pub const LANDMARK_SLOT: u32 = PROP_SLOT + 1_003;
 
 /// The colours of the palette; the last few give light after dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +78,7 @@ impl Paint {
     ];
 
     /// The middle of the paint's square of the palette.
-    fn uv(self) -> [f32; 2] {
+    pub(crate) fn uv(self) -> [f32; 2] {
         let index = self as usize;
         [
             (index % 8) as f32 / 8.0 + 0.0625,
@@ -89,13 +94,55 @@ const LIT: u8 = 160;
 /// The colour map of a slot: the palette, whose alpha is [`LIT`] where the
 /// colour gives light, or a bought model's texture from `art`.
 pub fn texture(slot: u32, art: Option<&crate::art_source::ArtSource>) -> ffe_render::ColourMap {
-    if let Some(index) = slot.checked_sub(PROP_SLOT + 1) {
+    texture_at(slot, art, 4096)
+}
+
+pub(crate) fn has_authored_texture(slot: u32) -> bool {
+    PROP_MAPS.get().is_some_and(|maps| maps.contains_key(&slot))
+}
+
+pub(crate) fn texture_at(
+    slot: u32,
+    art: Option<&crate::art_source::ArtSource>,
+    tier: u32,
+) -> ffe_render::ColourMap {
+    if let Some(materials) = PROP_MAPS.get().and_then(|maps| maps.get(&slot)) {
+        return materials.atlas(slot, art, tier);
+    }
+    if slot == TERMINAL_SLOT {
+        let (width, height, rgba) = port_file("terminal/terminal-colour.png")
+            .and_then(|png| crate::ffed3d::decode_png(png).ok())
+            .unwrap_or((1, 1, vec![255; 4]));
+        return ffe_render::ColourMap {
+            id: (18 << 40) | u64::from(slot),
+            width,
+            height,
+            rgba: rgba.into(),
+        };
+    }
+    if slot == TREE_SLOT {
         let (width, height, rgba) = art
-            .and_then(|art| art.read(&format!("Cities/prop-{index:02}.png")))
+            .and_then(|art| art.read("Scenery/textures/plants/albedo.png"))
             .and_then(|png| crate::ffed3d::decode_png(&png).ok())
             .unwrap_or((1, 1, vec![255; 4]));
         return ffe_render::ColourMap {
-            id: (19 << 40) | u64::from(slot),
+            id: (20 << 40) | u64::from(slot),
+            width,
+            height,
+            rgba: rgba.into(),
+        };
+    }
+    if slot == ROCK_SLOT {
+        let (width, height, mut rgba) = art
+            .and_then(|art| art.read("Scenery/textures/rocks/albedo.png"))
+            .and_then(|png| crate::ffed3d::decode_png(&png).ok())
+            .unwrap_or((1, 1, vec![255; 4]));
+        // A prop's alpha marks what gives light; no rock does.
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        return ffe_render::ColourMap {
+            id: (20 << 40) | u64::from(slot),
             width,
             height,
             rgba: rgba.into(),
@@ -118,10 +165,6 @@ pub fn texture(slot: u32, art: Option<&crate::art_source::ArtSource>) -> ffe_ren
         rgba: rgba.into(),
     }
 }
-
-/// The most triangles and textures a baked model file may claim.
-const MOST_TRIANGLES: usize = 20_000;
-const MOST_TEXTURES: u32 = 64;
 
 /// A bought model, about its own origin: x right, y up, z forward, metres.
 struct Model {
@@ -148,86 +191,693 @@ impl Model {
     }
 }
 
+static PROP_MAPS: OnceLock<BTreeMap<u32, PropMaterials>> = OnceLock::new();
 static MODELS: OnceLock<BTreeMap<String, Model>> = OnceLock::new();
+/// The scenery's tree meshes, which a town plants when the art has them.
+static TREES: OnceLock<Vec<Arc<StaticMesh>>> = OnceLock::new();
+/// The files of the port models, read from `Ports/` in the art. Keyed by their path under `Ports/`.
+static PORT_FILES: OnceLock<BTreeMap<&'static str, Vec<u8>>> = OnceLock::new();
+/// Every file under `Ports/` that the Modern engine reads.
+const PORT_FILE_PATHS: [&str; 7] = [
+    "terminal/model.x",
+    "terminal/terminal-colour.png",
+    "building-107/model.x",
+    "eiffel/model.x",
+    "westminster/model.x",
+    "ivan-bell-tower/model.x",
+    "scifi-building/model.x",
+];
 
-/// The models of a baked file: "FFEPROP1", a count, then each model's name,
-/// textures and corners (see `tools/bake-props.py`).
-fn decode(mut data: &[u8]) -> Option<BTreeMap<String, Model>> {
-    fn take<'a>(data: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
-        let (head, rest) = data.split_at_checked(count)?;
-        *data = rest;
-        Some(head)
-    }
-    fn word(data: &mut &[u8]) -> Option<u32> {
-        Some(u32::from_le_bytes(take(data, 4)?.try_into().ok()?))
-    }
-    if take(&mut data, 8)? != b"FFEPROP1" {
-        return None;
-    }
-    let count = word(&mut data)?;
-    let mut models = BTreeMap::new();
-    for _ in 0..count.min(256) {
-        let length = usize::from(take(&mut data, 1)?[0]);
-        let name = std::str::from_utf8(take(&mut data, length)?).ok()?;
-        let [first, variants, triangles] = [word(&mut data)?, word(&mut data)?, word(&mut data)?];
-        if first > MOST_TEXTURES
-            || !(1..=MOST_TEXTURES).contains(&variants)
-            || triangles as usize > MOST_TRIANGLES
-        {
-            return None;
-        }
-        let corners = take(&mut data, triangles as usize * 3 * 32)?
-            .chunks_exact(32)
-            .map(|corner| {
-                let at =
-                    |k: usize| f32::from_le_bytes([0, 1, 2, 3].map(|byte| corner[k * 4 + byte]));
-                let values: [f32; 8] = std::array::from_fn(at);
-                values
-                    .iter()
-                    .all(|value| value.is_finite())
-                    .then(|| MeshVertex {
-                        position: [values[0], values[1], values[2]],
-                        normal: [values[3], values[4], values[5]],
-                        colour: [1.0; 4],
-                        landscape: ffe_render::CITY_PROP,
-                        uv: [values[6], values[7]],
-                        canopy: 0.0,
-                        terrain_y: 0.0,
-                        relief: [0.0; 3],
-                    })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        if corners.is_empty() {
-            return None;
-        }
-        models.insert(
-            name.to_owned(),
-            Model {
-                slot: PROP_SLOT + first,
-                variants,
-                corners,
-            },
-        );
-    }
-    data.is_empty().then_some(models)
+/// A file under `Ports/` (such as `"eiffel/model.x"`), if the art had it at install.
+pub(crate) fn port_file(path: &str) -> Option<&'static [u8]> {
+    PORT_FILES.get()?.get(path).map(Vec::as_slice)
+}
+
+/// Tests use the shipped `assets/` as the art, as `install` would with the game's folder.
+#[cfg(test)]
+pub(crate) fn load_port_files_for_tests() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let _ = PORT_FILES.set(read_port_files(&crate::art_source::ArtSource::Folder(root)));
+}
+
+/// Every port file the art has, by its path under `Ports/`.
+fn read_port_files(art: &crate::art_source::ArtSource) -> BTreeMap<&'static str, Vec<u8>> {
+    PORT_FILE_PATHS
+        .iter()
+        .filter_map(|&path| Some((path, art.read(&format!("Ports/{path}"))?)))
+        .collect()
 }
 
 /// Read the bought models from `art`, if it has them. The first read stands.
 /// Says what was found.
 pub fn install(art: &crate::art_source::ArtSource) -> Option<String> {
-    let data = art.read("Cities/props.bin")?;
-    let Some(models) = decode(&data) else {
-        return Some("Cities/props.bin: not a baked prop file".to_owned());
-    };
+    crate::modern_scatter::install(art);
+    let _ = PORT_FILES.set(read_port_files(art));
+    // The trees of the scenery (FFED3D's own) stand in the towns too, in place of plain cones.
+    if let Some((meshes, _)) = crate::modern_flora::Scenery::load(art).trees() {
+        let _ = TREES.set(meshes.to_vec());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    art.object_folders("Props", &mut names);
+    let mut models = BTreeMap::new();
+    let mut maps = BTreeMap::new();
+    let mut errors = Vec::new();
+    for name in names {
+        let original = match name.as_str() {
+            "lamp-road" | "lamp-post" | "lamp-kloworks" => {
+                let height = match name.as_str() {
+                    "lamp-road" => 8.4,
+                    "lamp-post" => 5.2,
+                    _ => 6.6,
+                };
+                load_original_lamp(art, &name, height)
+                    .map(|result| result.map(|model| (model, None)))
+            }
+            _ => Some(load_original_prop(
+                art,
+                &name,
+                PROP_SLOT + 1 + maps.len() as u32,
+                false,
+            )),
+        };
+        match original {
+            Some(Ok((model, texture))) => {
+                if let Some(path) = texture {
+                    maps.insert(model.slot, path);
+                }
+                if model.slot != PROP_SLOT {
+                    match load_original_prop(art, &name, PROP_SLOT + 1 + maps.len() as u32, true) {
+                        Ok((low, Some(texture))) => {
+                            maps.insert(low.slot, texture);
+                            models.insert(format!("{name}/low"), low);
+                        }
+                        Err(error) => errors.push(error),
+                        _ => {}
+                    }
+                }
+                models.insert(name, model);
+            }
+            Some(Err(error)) => errors.push(error),
+            None => {}
+        }
+    }
+    let _ = PROP_MAPS.set(maps);
+    if !errors.is_empty() {
+        eprintln!("Prop sources: {}", errors.join("; "));
+    }
+    if models.is_empty() {
+        return None;
+    }
     let count = models.len();
     MODELS
         .set(models)
         .ok()
-        .map(|()| format!("{count} vehicle, drone and street models"))
+        .map(|()| format!("{count} vehicle, drone and street meshes"))
+}
+
+struct PropMaterial {
+    colour: [u8; 3],
+    albedo: Option<String>,
+    ao: Option<String>,
+    emissive: Option<String>,
+    lit: bool,
+}
+
+struct PropMaterials {
+    cells: Vec<PropMaterial>,
+    shared_maps: ffe_content::model_art::Skin,
+}
+
+impl PropMaterials {
+    fn grid(&self) -> u32 {
+        let count = self.cells.len() as u32;
+        let root = count.isqrt();
+        (root + u32::from(root * root < count)).max(1)
+    }
+
+    fn uv(&self, index: usize, uv: [f32; 2]) -> [f32; 2] {
+        let grid = self.grid();
+        let index = index as u32;
+        let margin = (grid as f32 / 1024.0).clamp(0.005, 0.25);
+        let u = uv[0].clamp(0.0, 1.0) * (1.0 - 2.0 * margin) + margin;
+        let v = uv[1].clamp(0.0, 1.0) * (1.0 - 2.0 * margin) + margin;
+        [
+            ((index % grid) as f32 + u) / grid as f32,
+            ((index / grid) as f32 + v) / grid as f32,
+        ]
+    }
+
+    fn atlas(
+        &self,
+        slot: u32,
+        source: Option<&crate::art_source::ArtSource>,
+        tier: u32,
+    ) -> ffe_render::ColourMap {
+        let grid = self.grid();
+        let has_textures = !self.shared_maps.maps.is_empty()
+            || self
+                .cells
+                .iter()
+                .any(|cell| cell.albedo.is_some() || cell.ao.is_some() || cell.emissive.is_some());
+        let side = if has_textures {
+            tier
+        } else {
+            64.max(grid.next_power_of_two())
+        };
+        let cell_side = side.div_ceil(grid);
+        let mut rgba = vec![255; side as usize * side as usize * 4];
+        let read_tile = |path: &str| {
+            // A generated smaller copy that is still big enough spares decoding the full file.
+            let path = &source?.smallest_copy(path, cell_side);
+            let (width, height, rgba) =
+                crate::object_mesh::decode_map(path, &source?.read(path)?).ok()?;
+            Some(ffe_render::resample_rgba(
+                &ffe_render::ColourMap {
+                    id: 0,
+                    width,
+                    height,
+                    rgba: rgba.into(),
+                },
+                cell_side,
+            ))
+        };
+        let shared = self
+            .shared_maps
+            .map_path("albedo", tier)
+            .and_then(read_tile);
+        let shared_ao = self.shared_maps.map_path("ao", tier).and_then(read_tile);
+        let shared_emissive = self
+            .shared_maps
+            .map_path("emissive", tier)
+            .and_then(read_tile);
+        for (index, material) in self.cells.iter().enumerate() {
+            let ao = material.ao.as_deref().and_then(read_tile);
+            let ao = ao.as_ref().or(shared_ao.as_ref());
+            let emissive = material.emissive.as_deref().and_then(read_tile);
+            let emissive = emissive.as_ref().or(shared_emissive.as_ref());
+            let tile = material.albedo.as_deref().and_then(read_tile);
+            let tile = tile.as_ref().or(shared.as_ref());
+            let swatch = [
+                material.colour[0],
+                material.colour[1],
+                material.colour[2],
+                255,
+            ];
+            let [column, row] = [index as u32 % grid, index as u32 / grid];
+            let [x0, y0, x1, y1] =
+                [column, row, column + 1, row + 1].map(|edge| (edge * side).div_ceil(grid));
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let output = ((y * side + x) * 4) as usize;
+                    let input = (((y - y0) * cell_side + x - x0) * 4) as usize;
+                    rgba[output..output + 4].copy_from_slice(
+                        tile.map_or(swatch.as_slice(), |rgba| &rgba[input..input + 4]),
+                    );
+                    let glows = emissive
+                        .is_some_and(|map| map[input..input + 3].iter().any(|&value| value > 16));
+                    for channel in 0..3 {
+                        let colour = &mut rgba[output + channel];
+                        if let Some(ao) = ao {
+                            *colour = (u16::from(*colour) * u16::from(ao[input]) / 255) as u8;
+                        }
+                        if glows {
+                            *colour = (*colour).max(emissive.unwrap()[input + channel]);
+                        }
+                    }
+                    rgba[output + 3] = if material.lit || glows { LIT } else { 255 };
+                }
+            }
+        }
+        let flags = if side > ffe_render::MAP_SIZE {
+            ffe_render::LARGE_MAP
+        } else {
+            0
+        };
+        let flags = if side > ffe_render::LARGE_MAP_SIZE {
+            flags | ffe_render::SHIP_PREVIEW_MAP
+        } else {
+            flags
+        };
+        ffe_render::ColourMap {
+            id: (19 << 40) | (u64::from(tier) << 16) | u64::from(slot) | flags,
+            width: side,
+            height: side,
+            rgba: rgba.into(),
+        }
+    }
+}
+
+fn load_original_prop(
+    source: &crate::art_source::ArtSource,
+    name: &str,
+    slot: u32,
+    low_detail: bool,
+) -> Result<(Model, Option<PropMaterials>), String> {
+    let folder = format!("Props/{name}");
+    let read = |path: &str| source.read(path).ok_or_else(|| format!("{path}: missing"));
+    let path = format!("{folder}/model.toml");
+    let art = ffe_content::model_art::ObjectArt::read(&read(&path)?)
+        .map_err(|error| format!("{path}: {error}"))?;
+    let [width, depth, bottom] = art
+        .placement
+        .ok_or_else(|| format!("{path}: missing placement"))?;
+    let root = art
+        .library
+        .as_ref()
+        .map_or_else(|| folder.clone(), |name| format!("Props/_sources/{name}"));
+    let local_mesh = format!("{folder}/{}", art.mesh);
+    let override_mesh = if low_detail {
+        let Some(low_mesh) = &art.low_mesh else {
+            return Ok((
+                Model {
+                    slot,
+                    variants: 1,
+                    corners: Vec::new(),
+                },
+                None,
+            ));
+        };
+        Some(low_mesh)
+    } else {
+        art.runtime_mesh.as_ref()
+    };
+    let mesh = if let Some(mesh) = override_mesh {
+        format!("{folder}/{mesh}")
+    } else if source.exists(&local_mesh) {
+        local_mesh
+    } else {
+        format!("{root}/{}", art.mesh)
+    };
+    let mtl_path = if override_mesh.is_none() {
+        art.materials.as_ref().map(|mtl| format!("{root}/{mtl}"))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| format!("{}.mtl", mesh.trim_end_matches(".obj")));
+    let mtl = source.read(&mtl_path).unwrap_or_default();
+    let diffuse = crate::object_mesh::diffuse(&mtl);
+    let mut material_paths = BTreeMap::new();
+    let mut current = "";
+    let mtl = String::from_utf8_lossy(&mtl);
+    for line in mtl.lines() {
+        if let Some(name) = line.strip_prefix("newmtl ") {
+            current = name.trim();
+        } else if let Some(path) = line.strip_prefix("map_Kd ") {
+            let basename = path
+                .trim()
+                .rsplit(['/', '\\'])
+                .find(|part| !part.is_empty());
+            let declared = art
+                .source_textures
+                .iter()
+                .find(|candidate| candidate.rsplit('/').next() == basename);
+            let relative = format!(
+                "{}/{}",
+                mtl_path.rsplit_once('/').unwrap().0,
+                path.trim().replace('\\', "/")
+            );
+            if let Some(path) = declared {
+                material_paths.insert(current, format!("{root}/{path}"));
+            } else if let Some(file) = path.trim().strip_prefix("../_sources/packed/") {
+                if !file.contains(['/', char::from(92)]) {
+                    material_paths.insert(current, format!("Props/_sources/packed/{file}"));
+                }
+            } else if !path.contains("..") && !path.contains(':') && source.exists(&relative) {
+                material_paths.insert(current, relative);
+            }
+        }
+    }
+    let selectors = if name == "pad" {
+        &art.objects[..art.objects.len().min(1)]
+    } else {
+        art.objects.as_slice()
+    };
+    let mut names = Vec::new();
+    let (faces, low, high) = crate::object_mesh::read(&read(&mesh)?, |object, material| {
+        if override_mesh.is_none()
+            && (art.object.as_deref().is_some_and(|wanted| object != wanted)
+                || (!selectors.is_empty() && !selectors.iter().any(|wanted| object == wanted)))
+        {
+            return None;
+        }
+        let index = names
+            .iter()
+            .position(|known| known == material)
+            .unwrap_or_else(|| {
+                names.push(material.to_owned());
+                names.len() - 1
+            });
+        Some(index)
+    })
+    .ok_or_else(|| format!("{mesh}: no valid geometry for {name}"))?;
+    let scale = width.max(depth) / (high[0] - low[0]).max(high[2] - low[2]).max(1e-6);
+    let shared = art.maps.get("albedo").or_else(|| {
+        let mut albedos = art.source_textures.iter().filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+            name.contains("basecolor") || name.contains("base_color")
+        });
+        let first = albedos.next()?;
+        albedos.next().is_none().then_some(first)
+    });
+    let mut tiers = art.texture_tiers.clone();
+    let defaults = tiers.entry("4096".into()).or_default();
+    for (role, path) in &art.maps {
+        defaults.entry(role.clone()).or_insert_with(|| path.clone());
+    }
+    if let Some(path) = shared {
+        defaults
+            .entry("albedo".into())
+            .or_insert_with(|| path.clone());
+    }
+    tiers.retain(|_, maps| !maps.is_empty());
+    for maps in tiers.values_mut() {
+        for path in maps.values_mut() {
+            *path = format!("{root}/{path}");
+        }
+    }
+    let materials = PropMaterials {
+        cells: names
+            .iter()
+            .map(|name| PropMaterial {
+                colour: diffuse.get(name).copied().unwrap_or([138, 142, 150]),
+                albedo: art
+                    .material_maps
+                    .get(name)
+                    .and_then(|maps| maps.get("albedo"))
+                    .map(|path| format!("{root}/{path}"))
+                    .or_else(|| material_paths.remove(name.as_str())),
+                ao: art
+                    .material_maps
+                    .get(name)
+                    .and_then(|maps| maps.get("ao"))
+                    .map(|path| format!("{root}/{path}")),
+                emissive: art
+                    .material_maps
+                    .get(name)
+                    .and_then(|maps| maps.get("emissive"))
+                    .map(|path| format!("{root}/{path}")),
+                lit: name.to_ascii_lowercase().contains("light"),
+            })
+            .collect(),
+        shared_maps: ffe_content::model_art::Skin { maps: tiers },
+    };
+    let corners = faces
+        .into_iter()
+        .flat_map(|[a, b, c]| [a, c, b])
+        .map(|corner| {
+            let [x, y, z] = corner.at;
+            let [nx, ny, nz] = corner.normal;
+            MeshVertex {
+                position: [x * scale, y * scale + bottom, -z * scale],
+                normal: [nx, ny, -nz],
+                colour: [1.0; 4],
+                landscape: ffe_render::CITY_PROP,
+                uv: materials.uv(corner.material, corner.uv),
+                canopy: 0.0,
+                terrain_y: 0.0,
+                relief: [0.0; 3],
+            }
+        })
+        .collect();
+    Ok((
+        Model {
+            slot,
+            variants: 1,
+            corners,
+        },
+        Some(materials),
+    ))
+}
+
+fn load_original_lamp(
+    art: &crate::art_source::ArtSource,
+    name: &str,
+    height: f64,
+) -> Option<Result<Model, String>> {
+    let folder = format!("Props/{name}");
+    let manifest_path = format!("{folder}/model.toml");
+    let manifest = art.read(&manifest_path)?;
+    Some(
+        ffe_content::model_art::ObjectArt::read(&manifest)
+            .map_err(|error| format!("{manifest_path}: {error}"))
+            .and_then(|model| {
+                let path = format!("{folder}/{}", model.mesh);
+                let mesh = art.read(&path).ok_or_else(|| format!("{path}: missing"))?;
+                original_lamp(&mesh, model.object.as_deref(), height)
+                    .ok_or_else(|| format!("{path}: invalid street-light geometry"))
+            }),
+    )
+}
+
+/// The existing palette supplies the paint variants
+/// and marks the source's light material for nighttime lighting.
+fn original_lamp(source: &[u8], object: Option<&str>, height: f64) -> Option<Model> {
+    let mut positions = Vec::<[f64; 3]>::new();
+    let mut triangles = Vec::new();
+    let mut selected = object.is_none();
+    let mut light_object = false;
+    let mut paint = Paint::DarkSteel;
+    for line in std::str::from_utf8(source).ok()?.lines() {
+        let mut fields = line.split_whitespace();
+        match fields.next() {
+            Some("v") => {
+                let point = [
+                    fields.next()?.parse::<f64>().ok()?,
+                    fields.next()?.parse::<f64>().ok()?,
+                    fields.next()?.parse::<f64>().ok()?,
+                ];
+                if !point.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
+                positions.push(point);
+            }
+            Some("o") => {
+                let name = fields.next()?;
+                selected = object.is_none_or(|object| object == name);
+                light_object = name.starts_with("Light_low");
+                paint = if light_object {
+                    Paint::Warm
+                } else {
+                    Paint::DarkSteel
+                };
+            }
+            Some("usemtl") => {
+                paint = if fields.next()?.starts_with("Light") || light_object {
+                    Paint::Warm
+                } else {
+                    Paint::DarkSteel
+                };
+            }
+            Some("f") if selected => {
+                let polygon = fields
+                    .map(|field| {
+                        let index = field.split('/').next()?.parse::<usize>().ok()?;
+                        positions.get(index.checked_sub(1)?).copied()
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                if polygon.len() < 3 {
+                    return None;
+                }
+                for edge in polygon[1..].windows(2) {
+                    triangles.push(([polygon[0], edge[0], edge[1]], paint));
+                }
+            }
+            _ => {}
+        }
+    }
+    fn place(triangles: Vec<([[f64; 3]; 3], Paint)>, height: f64) -> Option<Model> {
+        let mut top = f64::NEG_INFINITY;
+        let mut bottom = f64::INFINITY;
+        for (points, _) in &triangles {
+            for point in points {
+                top = top.max(point[1]);
+                bottom = bottom.min(point[1]);
+            }
+        }
+        let range = top - bottom;
+        if !range.is_finite() || range <= 0.0 {
+            return None;
+        }
+        let (mut x, mut z, mut feet) = (0.0, 0.0, 0u32);
+        for (points, _) in &triangles {
+            for point in points {
+                if point[1] - bottom < range * 0.01 {
+                    x += point[0];
+                    z += point[2];
+                    feet += 1;
+                }
+            }
+        }
+        if feet == 0 {
+            return None;
+        }
+        let (x, z, scale) = (x / f64::from(feet), z / f64::from(feet), height / range);
+        let mut shape = Shape::default();
+        for ([a, b, c], paint) in triangles {
+            let points = [a, c, b].map(|p| {
+                [
+                    (p[0] - x) * scale,
+                    (p[1] - bottom) * scale,
+                    (z - p[2]) * scale,
+                ]
+            });
+            shape.triangle(points, paint);
+        }
+        Some(Model {
+            slot: PROP_SLOT,
+            variants: 1,
+            corners: shape.vertices,
+        })
+    }
+    place(triangles, height)
 }
 
 fn model(name: &str) -> Option<&'static Model> {
     MODELS.get()?.get(name)
+}
+
+fn street_fixture(seed: u32) -> Option<(&'static str, &'static Model, Paint)> {
+    let local = || model("lamp-kloworks").map(|model| ("lamp-kloworks", model));
+    let (name, metal) = match crate::modern_world::pcg(seed ^ 0x1590_f713) % 5 {
+        0 => ("lamp-road", Paint::DarkSteel),
+        1 => ("lamp-road", Paint::White),
+        2 => ("lamp-post", Paint::DarkSteel),
+        3 => ("lamp-post", Paint::Black),
+        _ => return local().map(|(name, model)| (name, model, Paint::DarkSteel)),
+    };
+    model(name)
+        .map(|model| (name, model))
+        .or_else(local)
+        .map(|(name, model)| (name, model, metal))
+}
+
+/// How many millimetres a street lamp's model unit (a metre) becomes: the lamp
+/// stands 6.6 m tall.
+fn street_lamp_scale(fixture: &Model) -> f32 {
+    6_600.0 / fixture.heights()[1].max(1.0) as f32
+}
+
+pub(crate) fn port_street_lamp(
+    seed: u32,
+) -> Option<impl Iterator<Item = ([f32; 3], [f32; 3], bool)>> {
+    let (_, fixture, metal) = street_fixture(seed)?;
+    let scale = street_lamp_scale(fixture);
+    Some(fixture.corners.iter().map(move |corner| {
+        let (paint, rgb, lit) = Paint::ALL
+            .iter()
+            .find(|(paint, _, _)| paint.uv() == corner.uv)
+            .copied()
+            .unwrap_or(Paint::ALL[1]);
+        let rgb = if paint == Paint::DarkSteel {
+            Paint::ALL[metal as usize].1
+        } else {
+            rgb
+        };
+        (
+            corner.position.map(|v| v * scale),
+            rgb.map(|c| f32::from(c) / 255.0),
+            lit,
+        )
+    }))
+}
+
+/// The port's street lamp as one retained mesh, shared by every lamp of its kind and
+/// paint: its colour map slot, the mesh in metres about the lamp's foot, and how many
+/// millimetres a metre of it becomes. Its lens glows after dark as a town's lamps do.
+pub(crate) fn port_street_lamp_mesh(seed: u32) -> Option<(u32, Arc<StaticMesh>, f32)> {
+    type Shared = (u32, Arc<StaticMesh>, f32);
+    static MESHES: std::sync::Mutex<BTreeMap<(&str, u8), Shared>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let (name, fixture, metal) = street_fixture(seed)?;
+    let mut meshes = MESHES.lock().ok()?;
+    if let Some(shared) = meshes.get(&(name, metal as u8)) {
+        return Some(shared.clone());
+    }
+    let mut shape = Shape::default();
+    let swap = (metal != Paint::DarkSteel).then_some((Paint::DarkSteel, metal));
+    shape.place(fixture, [0.0; 3], 0.0, swap);
+    let shared = (
+        fixture.painted(0),
+        shape.mesh()?,
+        street_lamp_scale(fixture),
+    );
+    meshes.insert((name, metal as u8), shared.clone());
+    Some(shared)
+}
+
+/// The names of the installed bought models, for tools that look at them.
+pub fn model_names() -> Vec<String> {
+    MODELS
+        .get()
+        .map(|models| {
+            models
+                .keys()
+                .filter(|name| !name.ends_with("/low"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// An installed bought model as one mesh at its own origin, and the colour map slot of its
+/// first texture. For tools that look at them.
+pub fn model_mesh(name: &str) -> Option<(u32, Arc<StaticMesh>)> {
+    let model = model(name)?;
+    let mut shape = Shape::default();
+    shape.place(model, [0.0; 3], 0.0, None);
+    Some((model.painted(0), shape.mesh()?))
+}
+
+/// Reuse the same authored mesh across facilities and frames.
+pub(crate) fn shared_model_mesh(name: &'static str) -> Option<(u32, Arc<StaticMesh>)> {
+    type Shared = (u32, Arc<StaticMesh>);
+    static MESHES: std::sync::Mutex<BTreeMap<&str, Shared>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut meshes = MESHES.lock().ok()?;
+    if let Some(mesh) = meshes.get(name) {
+        return Some(mesh.clone());
+    }
+    let mesh = model_mesh(name)?;
+    meshes.insert(name, mesh.clone());
+    Some(mesh)
+}
+
+/// Beds and paths for the square at the centre of a biodome.
+pub(crate) fn biodome_park() -> Option<(u32, Arc<StaticMesh>)> {
+    static PARK: std::sync::OnceLock<Option<Arc<StaticMesh>>> = std::sync::OnceLock::new();
+    let mesh = PARK
+        .get_or_init(|| {
+            let mut shape = Shape::default();
+            shape.block(
+                [0., 0.18, 0.],
+                [14., 0.18, 14.],
+                0.,
+                Paint::Steel,
+                Paint::DarkSteel,
+            );
+            for x in [-7.0, 7.0] {
+                for z in [-7.0, 7.0] {
+                    shape.block(
+                        [x, 0.6, z],
+                        [4.8, 0.3, 4.8],
+                        0.,
+                        Paint::Leaf,
+                        Paint::DarkSteel,
+                    );
+                    shape.block(
+                        [x, 2.0, z],
+                        [0.25, 1.1, 0.25],
+                        0.,
+                        Paint::Trunk,
+                        Paint::Trunk,
+                    );
+                    shape.cone([x, 2.3, z], 2.2, 4.8, Paint::DarkLeaf);
+                }
+            }
+            shape.mesh()
+        })
+        .as_ref()?;
+    Some((PROP_SLOT, mesh.clone()))
 }
 
 /// A mesh being built: x east (or to a machine's right), y up, z north (or
@@ -320,6 +970,30 @@ impl Shape {
         }
     }
 
+    /// An eight-sided upright pipe standing on `base`, open at both ends.
+    fn pipe(&mut self, base: [f64; 3], radius: f64, height: f64, paint: Paint) {
+        const SIDES: usize = 8;
+        let rim = |k: usize, up: f64| {
+            let angle = std::f64::consts::TAU * k as f64 / SIDES as f64;
+            [
+                base[0] + angle.cos() * radius,
+                base[1] + up,
+                base[2] + angle.sin() * radius,
+            ]
+        };
+        for k in 0..SIDES {
+            self.quad(
+                [
+                    rim(k + 1, 0.0),
+                    rim(k, 0.0),
+                    rim(k, height),
+                    rim(k + 1, height),
+                ],
+                paint,
+            );
+        }
+    }
+
     /// A pointed crown or cone of `sides` about the vertical at `base`.
     fn cone(&mut self, base: [f64; 3], radius: f64, height: f64, paint: Paint) {
         const SIDES: usize = 6;
@@ -373,6 +1047,20 @@ impl Shape {
         }));
     }
 
+    /// The shape as meshes of at most [`MESH_VERTICES`] corners each, so that a square full of
+    /// big models never makes a buffer larger than the GPU allows. Whole triangles stay together.
+    pub fn meshes(self) -> Vec<Arc<StaticMesh>> {
+        let mut out = Vec::new();
+        let mut vertices = self.vertices;
+        while vertices.len() > MESH_VERTICES {
+            let rest = vertices.split_off(MESH_VERTICES);
+            out.extend(Shape { vertices }.mesh());
+            vertices = rest;
+        }
+        out.extend(Shape { vertices }.mesh());
+        out
+    }
+
     pub fn mesh(self) -> Option<Arc<StaticMesh>> {
         if self.vertices.is_empty() {
             return None;
@@ -391,8 +1079,14 @@ impl Shape {
     }
 }
 
+/// The most corners in one retained mesh (a multiple of three): about 36 MB of vertices.
+const MESH_VERTICES: usize = 499_998;
+
 /// The body colours vehicles come in.
 const LIVERY: [Paint; 4] = [Paint::White, Paint::Blue, Paint::Red, Paint::Black];
+/// How much of the bought car's own paint is kept, by livery: its pure white and
+/// red look like plastic beside everything round them.
+const CAR_TINT: [f32; 4] = [0.66, 0.82, 0.44, 1.0];
 const VEHICLES: [VehicleKind; 5] = [
     VehicleKind::Car,
     VehicleKind::Van,
@@ -565,147 +1259,144 @@ fn drone_shape(kind: DroneKind) -> Shape {
     shape
 }
 
-/// The pools of two headlamps on the road, `below` the machine's middle.
-fn beams(shape: &mut Shape, front: f64, below: f64) {
-    for x in [-0.7, 0.7] {
-        let at = |across: f64, ahead: f64| [x + across, -below, front + ahead];
-        shape.quad(
-            [at(-0.3, 1.2), at(-0.9, 8.5), at(0.9, 8.5), at(0.3, 1.2)],
-            Paint::Beam,
-        );
-    }
-}
-
 /// A machine's mesh and the colour map slot it is drawn with.
 pub type Part = (Arc<StaticMesh>, u32);
 
-/// The lamps of the bought car, and their light on the road, after dark.
-fn car_lamps(ride_low: bool) -> Option<Arc<StaticMesh>> {
-    static MESHES: OnceLock<[Option<Arc<StaticMesh>>; 2]> = OnceLock::new();
-    MESHES.get_or_init(|| {
-        [false, true].map(|on_road| {
-            let mut shape = Shape::default();
-            for x in [-0.72, 0.72] {
-                // Just proud of the nose and the tail.
-                part(
-                    &mut shape,
-                    [x, -0.12, 2.46],
-                    [0.18, 0.08, 0.07],
-                    Paint::Warm,
-                );
-                part(
-                    &mut shape,
-                    [x, -0.15, -2.46],
-                    [0.18, 0.06, 0.05],
-                    Paint::Stop,
-                );
-            }
-            if on_road {
-                beams(&mut shape, 2.5, 0.95);
-            }
-            shape.mesh()
-        })
-    })[usize::from(ride_low)]
+/// How much of a vehicle's shape is drawn, by how far off it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    Near,
+    Middle,
+    Far,
+}
+
+/// The lamps of the bought car after dark.
+fn car_lamps() -> Option<Arc<StaticMesh>> {
+    static MESH: OnceLock<Option<Arc<StaticMesh>>> = OnceLock::new();
+    MESH.get_or_init(|| {
+        let mut shape = Shape::default();
+        for x in [-0.72, 0.72] {
+            // Just proud of the nose and the tail.
+            part(
+                &mut shape,
+                [x, -0.12, 2.46],
+                [0.18, 0.08, 0.07],
+                Paint::Warm,
+            );
+            part(
+                &mut shape,
+                [x, -0.15, -2.46],
+                [0.18, 0.06, 0.05],
+                Paint::Stop,
+            );
+        }
+        shape.mesh()
+    })
     .clone()
 }
 
-/// A vehicle too far off for its shape to show: a body in its livery, with
-/// points for its lamps after dark.
-fn far_vehicle(paint: u8, dark: bool) -> Option<Part> {
+/// A craft at a middle distance: a slim hull coming to a nose, with a canopy.
+fn hull(paint: u8) -> Option<Part> {
     static MESHES: OnceLock<Vec<Option<Arc<StaticMesh>>>> = OnceLock::new();
     let meshes = MESHES.get_or_init(|| {
-        [false, true]
+        LIVERY
             .iter()
-            .flat_map(|&dark| {
-                LIVERY.map(|livery| {
-                    let mut shape = Shape::default();
-                    part(&mut shape, [0.0, 0.0, 0.0], [1.0, 0.45, 2.4], livery);
-                    if dark {
-                        part(
-                            &mut shape,
-                            [0.0, 0.0, 2.45],
-                            [0.75, 0.12, 0.08],
-                            Paint::Warm,
-                        );
-                        part(
-                            &mut shape,
-                            [0.0, 0.0, -2.45],
-                            [0.75, 0.1, 0.08],
-                            Paint::Stop,
-                        );
-                    }
-                    shape.mesh()
-                })
+            .map(|&livery| {
+                let mut shape = Shape::default();
+                let nose = [0.0, -0.05, 2.8];
+                let tail = [0.0, 0.05, -2.4];
+                let (left, right) = ([-1.05, -0.05, -0.6], [1.05, -0.05, -0.6]);
+                let (top, keel) = ([0.0, 0.5, -0.5], [0.0, -0.4, -0.4]);
+                for side in [left, right] {
+                    shape.triangle([nose, side, top], livery);
+                    shape.triangle([top, side, tail], livery);
+                    shape.triangle([nose, keel, side], Paint::DarkSteel);
+                    shape.triangle([side, keel, tail], Paint::DarkSteel);
+                }
+                part(&mut shape, [0.0, 0.42, 0.1], [0.4, 0.12, 0.6], Paint::Glass);
+                shape.mesh()
             })
             .collect()
     });
-    meshes[usize::from(dark) * LIVERY.len() + usize::from(paint) % LIVERY.len()]
+    meshes[usize::from(paint) % LIVERY.len()]
         .clone()
         .map(|mesh| (mesh, PROP_SLOT))
 }
 
-/// What draws a vehicle of `kind` in one of its liveries, with its headlamps,
-/// and their light on the road, when `dark`. `ride` is how high it hovers; a
-/// `far` one is drawn simply.
-pub fn vehicle(
-    kind: VehicleKind,
-    paint: u8,
-    dark: bool,
-    ride: f64,
-    far: bool,
-) -> [Option<Part>; 2] {
-    // The long freighters keep their shape: it is cheap, and tells them apart.
-    if far && kind != VehicleKind::Freight {
-        return [far_vehicle(paint, dark), None];
-    }
-    static BOUGHT: OnceLock<Option<Arc<StaticMesh>>> = OnceLock::new();
-    // Only machines near the road light it.
-    let low = ride < 4.0;
+/// A craft's lamps seen from far off after dark: white ahead and a short red
+/// trail behind.
+fn streak() -> Option<Part> {
+    static MESH: OnceLock<Option<Arc<StaticMesh>>> = OnceLock::new();
+    MESH.get_or_init(|| {
+        let mut shape = Shape::default();
+        part(&mut shape, [0.0, 0.0, 2.2], [0.55, 0.3, 0.6], Paint::Warm);
+        part(&mut shape, [0.0, 0.0, -3.6], [0.28, 0.16, 2.6], Paint::Stop);
+        shape.mesh()
+    })
+    .clone()
+    .map(|mesh| (mesh, PROP_SLOT))
+}
+
+/// What draws a vehicle of `kind` in one of its liveries, with its lamps when
+/// `dark`.
+pub fn vehicle(kind: VehicleKind, paint: u8, dark: bool, detail: Detail) -> [Option<Part>; 2] {
+    static BOUGHT: OnceLock<Vec<Option<Arc<StaticMesh>>>> = OnceLock::new();
+    static BOUGHT_LOW: OnceLock<Vec<Option<Arc<StaticMesh>>>> = OnceLock::new();
     if kind == VehicleKind::Car {
-        if let Some(car) = model("car") {
-            let mesh = BOUGHT.get_or_init(|| {
-                Shape {
-                    vertices: car.corners.clone(),
-                }
-                .mesh()
+        let (car, cache) = if matches!(detail, Detail::Near) {
+            (model("car"), &BOUGHT)
+        } else {
+            (model("car/low"), &BOUGHT_LOW)
+        };
+        if let Some(car) = car {
+            let meshes = cache.get_or_init(|| {
+                CAR_TINT
+                    .iter()
+                    .map(|&tint| {
+                        let vertices = car
+                            .corners
+                            .iter()
+                            .map(|corner| {
+                                let [r, g, b, a] = corner.colour;
+                                MeshVertex {
+                                    colour: [r * tint, g * tint, b * tint, a],
+                                    ..*corner
+                                }
+                            })
+                            .collect();
+                        Shape { vertices }.mesh()
+                    })
+                    .collect()
             });
+            let mesh = &meshes[usize::from(paint) % meshes.len()];
             return [
                 mesh.clone().map(|mesh| (mesh, car.painted(paint))),
-                car_lamps(low)
-                    .filter(|_| dark)
-                    .map(|mesh| (mesh, PROP_SLOT)),
+                car_lamps().filter(|_| dark).map(|mesh| (mesh, PROP_SLOT)),
             ];
         }
     }
+    // The long freighters keep their shape as far as it shows: it is cheap, and
+    // tells them apart.
+    match detail {
+        Detail::Far if dark => return [streak(), None],
+        Detail::Far => return [hull(paint), None],
+        Detail::Middle if kind != VehicleKind::Freight => {
+            return [hull(paint), streak().filter(|_| dark)];
+        }
+        _ => {}
+    }
     static MESHES: OnceLock<Vec<Option<Arc<StaticMesh>>>> = OnceLock::new();
     let meshes = MESHES.get_or_init(|| {
-        [false, true]
+        VEHICLES
             .iter()
-            .flat_map(|&dark| {
-                VEHICLES.iter().flat_map(move |&kind| {
-                    LIVERY.map(|paint| {
-                        let mut shape = vehicle_shape(kind, paint);
-                        if dark {
-                            let front = if kind == VehicleKind::Freight {
-                                5.6
-                            } else {
-                                2.5
-                            };
-                            beams(&mut shape, front, 0.95);
-                        }
-                        shape.mesh()
-                    })
-                })
-            })
+            .flat_map(|&kind| LIVERY.map(|paint| vehicle_shape(kind, paint).mesh()))
             .collect()
     });
-    let dark = usize::from(dark && low);
     let Some(kind) = VEHICLES.iter().position(|&k| k == kind) else {
         return [None, None];
     };
     let own = kind * LIVERY.len() + usize::from(paint) % LIVERY.len();
-    let mesh = meshes[dark * VEHICLES.len() * LIVERY.len() + own].clone();
-    [mesh.map(|mesh| (mesh, PROP_SLOT)), None]
+    [meshes[own].clone().map(|mesh| (mesh, PROP_SLOT)), None]
 }
 
 /// A drone of `kind`: the bought security drone and sphere where the art has
@@ -814,14 +1505,18 @@ fn square(
     )
 }
 
-fn lamp(shape: &mut Shape, [x, z]: [f64; 2], ground: f64, lamp: &Lamp, cool: bool) {
-    // The arm reaches out over a main road; a slim post lines the lesser ways.
-    if let Some(model) = model(if lamp.tall { "lamp-road" } else { "lamp-post" }) {
-        let swap = cool.then_some((Paint::Warm, Paint::Cool));
-        shape.place(model, [x, ground, z], lamp.yaw, swap);
+fn lamp(shape: &mut Shape, [x, z]: [f64; 2], ground: f64, lamp: &Lamp, cool: bool, seed: u32) {
+    let height = if lamp.tall { 8.6 } else { 6.2 };
+    if let Some((_, model, metal)) = street_fixture(seed) {
+        let swap = if metal != Paint::DarkSteel {
+            Some((Paint::DarkSteel, metal))
+        } else {
+            cool.then_some((Paint::Warm, Paint::Cool))
+        };
+        let scale = height / model.heights()[1].max(1.0);
+        shape.place_scaled(model, [x, ground, z], lamp.yaw, [scale; 3], swap);
         return;
     }
-    let height = if lamp.tall { 8.6 } else { 6.2 };
     let (sin, cos) = lamp.yaw.sin_cos();
     shape.block(
         [x, ground + height * 0.5, z],
@@ -928,49 +1623,35 @@ fn bought_container(
     }
 }
 
-/// A stack of bought containers too far off for their ribs to show: one box
-/// wearing a panel of their texture.
-fn far_container(
-    shape: &mut Shape,
-    model: &Model,
-    [x, z]: [f64; 2],
-    ground: f64,
-    item: &Container,
-) {
-    let [low, high] = model.heights();
-    let reach = |axis: usize| {
-        model
-            .corners
-            .iter()
-            .map(|v| f64::from(v.position[axis]).abs())
-            .fold(0.0, f64::max)
-    };
-    let tall = (high - low) * f64::from(item.stack);
-    let first = shape.vertices.len();
-    // The model's length is along its z, and along `yaw` on the ground.
-    shape.block(
-        [x, ground + tall * 0.5, z],
-        [reach(2), tall * 0.5, reach(0)],
-        item.yaw,
-        Paint::Steel,
-        Paint::Steel,
-    );
-    // The texture holds two panels side by side: the first on every face.
-    const FACE: [[f32; 2]; 6] = [
-        [0.02, 0.98],
-        [0.48, 0.98],
-        [0.48, 0.02],
-        [0.02, 0.98],
-        [0.48, 0.02],
-        [0.02, 0.02],
-    ];
-    for (vertex, uv) in shape.vertices[first..].iter_mut().zip(FACE.iter().cycle()) {
-        vertex.uv = *uv;
-    }
+/// The scenery tree a planted one is, when the art has them.
+fn tree_mesh(tree: &Tree) -> Option<&'static Arc<StaticMesh>> {
+    let meshes = TREES.get()?;
+    meshes.get(usize::from(tree.kind) % meshes.len().max(1))
 }
 
 fn tree(shape: &mut Shape, [x, z]: [f64; 2], ground: f64, tree: &Tree) {
     let height = tree.height;
+    if let Some(mesh) = tree_mesh(tree) {
+        // Turned about its trunk by where it stands, and sunk a little into the ground.
+        let yaw = (x * 12.9898 + z * 78.233).sin() * 43_758.545_3;
+        let (sin, cos) = ((yaw - yaw.floor()) * std::f64::consts::TAU).sin_cos();
+        let (sin, cos) = (sin as f32, cos as f32);
+        let size = height as f32;
+        shape.vertices.extend(mesh.vertices.iter().map(|corner| {
+            let [px, py, pz] = corner.position;
+            let [nx, ny, nz] = corner.normal;
+            ffe_render::MeshVertex {
+                position: [
+                    x as f32 + (px * cos - pz * sin) * size,
+                    ground as f32 + py * size,
+                    z as f32 + (px * sin + pz * cos) * size,
+                ],
+                normal: [nx * cos - nz * sin, ny, nx * sin + nz * cos],
+                ..*corner
+            }
+        }));
+        return;
+    }
     shape.block(
         [x, ground + height * 0.2, z],
         [0.16, height * 0.2, 0.16],
@@ -1009,7 +1690,7 @@ fn tree(shape: &mut Shape, [x, z]: [f64; 2], ground: f64, tree: &Tree) {
     }
 }
 
-/// The baked model of a fitting; its plain distant shape is "<name>-far".
+/// The name of the fitting model in the prop catalog.
 fn fitting_model(item: &Fitting) -> String {
     let name = match item.kind {
         FittingKind::SphereTank => "tank-sphere",
@@ -1024,6 +1705,8 @@ fn fitting_model(item: &Fitting) -> String {
         FittingKind::Dome => "dome",
         FittingKind::BioZone => "biozone",
         FittingKind::Solar => "solar",
+        FittingKind::SolarLong => "solar-long",
+        FittingKind::LandingZone => "pad",
         FittingKind::RadarMast => "mast-radar",
         FittingKind::CommsMast => "mast-comms",
         FittingKind::Dish => "dish",
@@ -1031,10 +1714,46 @@ fn fitting_model(item: &Fitting) -> String {
         FittingKind::Factory => "factory",
         FittingKind::Slum => "slum",
         FittingKind::Gateway => "gateway",
+        // Drawn from plain shapes, with its rotor apart: see `turbine_tower`.
+        FittingKind::WindTurbine => "wind-turbine",
+        FittingKind::Industrial => "industrial",
+        FittingKind::Relay => "relay",
+        FittingKind::Billboard => "billboard",
+        FittingKind::Tech => "tech",
+        FittingKind::Hq => "hq",
+        FittingKind::Office => "office",
         FittingKind::Home => return format!("home-{}", item.paint % HOME_MODELS),
         FittingKind::Cabin => return format!("cabin-{}", item.paint % CABIN_MODELS),
     };
     name.to_owned()
+}
+
+/// One licensed building variation for technology sites in the city.
+fn technology_variant() -> Option<&'static Model> {
+    static TECH: OnceLock<Option<Model>> = OnceLock::new();
+    TECH.get_or_init(|| {
+        let art = crate::modern_station::retained_mesh(port_file("scifi-building/model.x")?)?;
+        let [low, high] = art.bounds;
+        let centre = [(low[0] + high[0]) * 0.5, low[1], (low[2] + high[2]) * 0.5];
+        let size = FittingKind::Tech.size();
+        let scale = (0..3)
+            .map(|k| size[k] as f32 / (high[k] - low[k]).max(0.01))
+            .fold(1.0, f32::min);
+        let corners = art
+            .vertices
+            .iter()
+            .map(|vertex| MeshVertex {
+                position: std::array::from_fn(|k| (vertex.position[k] - centre[k]) * scale),
+                ..*vertex
+            })
+            .collect();
+        Some(Model {
+            slot: PROP_SLOT,
+            variants: 1,
+            corners,
+        })
+    })
+    .as_ref()
 }
 
 /// A tank or colony piece, near and far: the bought model where the art has
@@ -1044,8 +1763,16 @@ fn fitting(squares: &mut Squares, item: &Fitting, ground: f64) {
     let name = name.as_str();
     // Its foot is a little in the ground, so no light shows under it.
     let foot = ground - 0.15;
-    let Some(near) = model(name) else {
-        let [wide, tall, deep] = item.kind.size();
+    let [east, north] = item.at.map(|v| (v * 4.0).round() as i32 as u32);
+    let variant = item.kind == FittingKind::Tech
+        && crate::modern_world::pcg(east.rotate_left(16) ^ north) & 3 == 0;
+    let alternate = variant.then(technology_variant).flatten();
+    let Some(near) = alternate.or_else(|| model(name)) else {
+        let [wide, mut tall, deep] = item.kind.size();
+        // With no art a landing zone is only its deck, not a block that high.
+        if item.kind == FittingKind::LandingZone {
+            tall = 0.4;
+        }
         let (shape, [x, z]) = square(squares, Kind::Works, Shown::Always, PROP_SLOT, item.at);
         shape.block(
             [x, foot + tall * 0.5, z],
@@ -1058,17 +1785,209 @@ fn fitting(squares: &mut Squares, item: &Fitting, ground: f64) {
     };
     // Drums are specks far off and are left out; what has no plainer shape
     // keeps its own.
-    let far =
-        model(&format!("{name}-far")).or_else(|| (item.kind != FittingKind::Drums).then_some(near));
-    let shapes = [(Shown::Near, Some(near)), (Shown::Far, far)];
+    let far = alternate
+        .or_else(|| model(&format!("{name}/low")))
+        .or_else(|| (item.kind != FittingKind::Drums).then_some(near));
+    let shapes = if far.is_some_and(|far| std::ptr::eq(near, far)) {
+        [(Shown::Always, Some(near)), (Shown::Far, None)]
+    } else {
+        [(Shown::Near, Some(near)), (Shown::Far, far)]
+    };
     for (shown, model) in shapes
         .into_iter()
         .filter_map(|(shown, model)| model.map(|model| (shown, model)))
     {
-        let slot = model.painted(item.paint);
+        // Each billboard shows its own advert, chosen by where it stands.
+        let paint = if item.kind == FittingKind::Billboard {
+            (item.at[0] * 7.3 + item.at[1] * 3.1).abs() as u32 as u8
+        } else {
+            item.paint
+        };
+        let slot = model.painted(paint);
         let (shape, [x, z]) = square(squares, Kind::Works, shown, slot, item.at);
         shape.place(model, [x, foot, z], item.yaw, None);
     }
+}
+
+/// How tall a refinery's flare stack stands, metres: clear of its tanks.
+pub const FLARE_HEIGHT: f64 = 24.0;
+/// Tanks this near one another are one works, with one flare.
+const WORKS_REACH: f64 = 60.0;
+
+/// Where the flare stacks of a settlement's refineries stand, metres east and
+/// north: one to each group of process tanks, at a corner of the first one's
+/// own ground. Polluted towns have open works alongside sealed housing.
+pub fn flares(
+    parts: &[ffe_core::settlement::Part],
+    fittings: &[Fitting],
+    polluted: bool,
+) -> Vec<[f64; 2]> {
+    let domes: Vec<_> = parts
+        .iter()
+        .filter(|part| {
+            part.shape == ffe_core::settlement::Shape::Dome
+                && part.material == ffe_core::settlement::Material::Glass
+        })
+        .map(|part| (part.at, part.size[0] * 0.5))
+        .collect();
+    if !polluted && !domes.is_empty() {
+        return Vec::new();
+    }
+    let mut works: Vec<[f64; 2]> = Vec::new();
+    let mut stacks = Vec::new();
+    for item in fittings {
+        if item.kind != FittingKind::ProcessTank
+            || works
+                .iter()
+                .any(|at| (at[0] - item.at[0]).hypot(at[1] - item.at[1]) < WORKS_REACH)
+        {
+            continue;
+        }
+        let (sin, cos) = item.yaw.sin_cos();
+        let [x, z] = [4.2, 4.2];
+        let at = [
+            item.at[0] + x * cos - z * sin,
+            item.at[1] + x * sin + z * cos,
+        ];
+        if !crate::modern_floor::indoors(&domes, at) {
+            works.push(item.at);
+            stacks.push(at);
+        }
+    }
+    stacks
+}
+
+/// How high a wind turbine's rotor turns above its foot, and how far in front
+/// of the tower, metres.
+pub const TURBINE_HUB: f64 = 55.0;
+pub const TURBINE_REACH: f64 = 3.9;
+/// A blade's length from the hub's middle, metres.
+const BLADE: f64 = 27.0;
+
+/// The standing part of a wind turbine: a tapering white tower and the nacelle
+/// on top of it, with a beacon for what flies by.
+fn turbine_tower(squares: &mut Squares, item: &Fitting, ground: f64) {
+    let (sin, cos) = item.yaw.sin_cos();
+    for shown in [Shown::Near, Shown::Far] {
+        let (shape, [x, z]) = square(squares, Kind::Works, shown, PROP_SLOT, item.at);
+        let foot = ground - 0.2;
+        for (k, radius) in [2.0, 1.7, 1.4, 1.15].into_iter().enumerate() {
+            let tall = TURBINE_HUB * 0.25;
+            shape.pipe([x, foot + k as f64 * tall, z], radius, tall, Paint::White);
+        }
+        let top = foot + TURBINE_HUB;
+        // The nacelle lies along the model's depth, towards the wind.
+        let ahead = |far: f64, up: f64| [x - far * sin, top + up, z + far * cos];
+        shape.block(
+            ahead(0.0, 0.0),
+            [1.35, 1.35, 3.1],
+            item.yaw,
+            Paint::White,
+            Paint::Steel,
+        );
+        shape.block(
+            ahead(-1.0, 1.55),
+            [0.25, 0.25, 0.25],
+            item.yaw,
+            Paint::Beacon,
+            Paint::Beacon,
+        );
+    }
+}
+
+/// A wind turbine's three blades about its hub, in the x-y plane.
+pub fn rotor() -> Option<Part> {
+    static MESH: OnceLock<Option<Arc<StaticMesh>>> = OnceLock::new();
+    MESH.get_or_init(|| {
+        let mut shape = Shape::default();
+        part(&mut shape, [0.0; 3], [0.95, 0.95, 0.8], Paint::White);
+        for blade in 0..3 {
+            let (sin, cos) = (f64::from(blade) * std::f64::consts::TAU / 3.0).sin_cos();
+            // `out` along the blade, `across` its width.
+            let at = |out: f64, across: f64, z: f64| {
+                [out * cos - across * sin, out * sin + across * cos, z]
+            };
+            let outline = [
+                (0.8, -0.5),
+                (5.0, -0.9),
+                (BLADE, -0.25),
+                (BLADE, 0.2),
+                (5.0, 2.0),
+                (0.8, 0.6),
+            ];
+            // A face to each side, a little apart so they do not fight for
+            // the same depth.
+            let [a, b, c, d, e, f] = outline.map(|(out, across)| at(out, across, 0.4));
+            shape.quad([a, b, e, f], Paint::White);
+            shape.quad([b, c, d, e], Paint::White);
+            let [a, b, c, d, e, f] = outline.map(|(out, across)| at(out, across, 0.05));
+            shape.quad([f, e, b, a], Paint::White);
+            shape.quad([e, d, c, b], Paint::White);
+        }
+        shape.mesh()
+    })
+    .clone()
+    .map(|mesh| (mesh, PROP_SLOT))
+}
+
+/// A flare stack: a thin steel pipe with a dark burner at its head.
+fn flare_stack(squares: &mut Squares, at: [f64; 2], ground: f64) {
+    for shown in [Shown::Near, Shown::Far] {
+        let (shape, [x, z]) = square(squares, Kind::Works, shown, PROP_SLOT, at);
+        shape.pipe(
+            [x, ground - 0.15, z],
+            0.45,
+            FLARE_HEIGHT - 1.4,
+            Paint::Steel,
+        );
+        shape.pipe([x, ground + FLARE_HEIGHT - 1.6, z], 0.75, 1.6, Paint::Black);
+    }
+}
+
+/// Where a works' stacks let out their smoke: the tops of the factory model's
+/// tallest parts, turned and set where the works stands. Metres east, up from
+/// its foot and north in the settlement's frame.
+pub fn stacks(item: &Fitting) -> Vec<[f64; 3]> {
+    if item.kind != FittingKind::Factory {
+        return Vec::new();
+    }
+    // One plume to each run of roofline 7 metres across, the three tallest.
+    static TOPS: OnceLock<Vec<[f32; 3]>> = OnceLock::new();
+    let tops = TOPS.get_or_init(|| {
+        let Some(model) = model("factory") else {
+            return Vec::new();
+        };
+        let height = |corner: &MeshVertex| corner.position[1];
+        let top = model.corners.iter().map(height).fold(f32::MIN, f32::max);
+        let low = model.corners.iter().map(height).fold(f32::MAX, f32::min);
+        let cut = top - (top - low) * 0.06;
+        let mut found: Vec<[f32; 3]> = Vec::new();
+        for corner in model.corners.iter().filter(|corner| height(corner) >= cut) {
+            let [x, _, z] = corner.position;
+            match found.iter_mut().find(|f| (f[0] - x).hypot(f[2] - z) < 7.0) {
+                Some(near) => {
+                    if corner.position[1] > near[1] {
+                        *near = corner.position;
+                    }
+                }
+                None => found.push(corner.position),
+            }
+        }
+        found.sort_by(|a, b| b[1].total_cmp(&a[1]));
+        found.truncate(3);
+        found
+    });
+    let (sin, cos) = item.yaw.sin_cos();
+    tops.iter()
+        .map(|&[x, y, z]| {
+            let (x, z) = (f64::from(x), f64::from(z));
+            [
+                item.at[0] + x * cos - z * sin,
+                f64::from(y),
+                item.at[1] + x * sin + z * cos,
+            ]
+        })
+        .collect()
 }
 
 /// A house or tenement of the bought models standing where the planner laid a
@@ -1081,20 +2000,19 @@ pub struct Dwelling {
     yaw: f64,
     scale: [f64; 3],
     paint: u8,
-    /// Whether it has the detailed model as well as the plain one.
+    /// Whether it has the full model for close up as well as the plain one for afar.
     detailed: bool,
 }
 
-/// The houses with a detailed model each: the nearest to the town's middle (and
-/// so to a port's field), where the player is. The rest keep the plain one.
-const DETAILED_HOMES: usize = 110;
-const DETAILED_TENEMENTS: usize = 14;
-/// The most dwellings drawn as models; more distant lots stay plain.
-const MOST_DWELLINGS: usize = 1_800;
 /// How a house's lot compares with the model: the smallest and largest stretch.
-const HOME_STRETCH: [f64; 2] = [0.62, 1.12];
+const HOME_STRETCH: [f64; 2] = [0.85, 1.25];
+/// A lot narrower than this both ways takes a pod, since a house shrunk to it
+/// would have storeys too low to stand in.
+const SMALL_LOT: f64 = 8.5;
+/// The small houses, at their authored sizes.
+const PODS: u64 = 2;
 
-/// The width, height and depth of a baked model.
+/// The width, height and depth of an authored model.
 fn extent(model: &Model) -> [f64; 3] {
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -1154,13 +2072,23 @@ pub fn dwellings(
         return Vec::new();
     };
     let _ = (home, slum);
+    // Under a dome there is only room for small homes, at their true size.
+    let domes: Vec<([f64; 2], f64)> = parts
+        .iter()
+        .filter(|part| {
+            part.shape == Form::Dome && part.material == ffe_core::settlement::Material::Glass
+        })
+        .map(|part| (part.at, part.size[0] * 0.5))
+        .collect();
     let mut found: Vec<Dwelling> = Vec::new();
     let mut kept = Vec::with_capacity(parts.len());
     for part in parts.drain(..) {
         let [width, height, depth] = part.size;
         let hash = lot_hash(part.at);
         let wall = matches!(part.material, Material::Wall(_));
-        let house = part.shape == Form::Gable
+        // A glazed ridge is a greenhouse, not a house.
+        let house = (part.shape == Form::Gable
+            && part.material != ffe_core::settlement::Material::Glass)
             || (part.shape == Form::Block && wall && height <= 9.0 && width <= 16.0);
         let flats = part.shape == Form::Block
             && wall
@@ -1169,7 +2097,23 @@ pub fn dwellings(
             && depth <= 19.0
             && height >= 13.0
             && (rundown || hash % 100 < 30);
-        let name = if flats {
+        // The planner's towers are the tall glass offices of the bought model,
+        // most of them (the rest stay as they were, for variety).
+        let office = matches!(part.shape, Form::Tower | Form::Spire)
+            && !frontier
+            && hash % 100 < 70
+            && model("office").is_some();
+        let sealed = crate::modern_floor::indoors(&domes, part.at);
+        // A dome's blocks are tall narrow houses, not plain boxes.
+        let townhouse = sealed && part.shape == Form::Block && height > 8.0;
+        let pod = (house && (sealed || (!frontier && width.max(depth) < SMALL_LOT))) && !townhouse;
+        let name = if townhouse {
+            "townhouse".to_owned()
+        } else if pod {
+            format!("pod-{}", hash % PODS)
+        } else if office {
+            "office".to_owned()
+        } else if flats {
             "slum".to_owned()
         } else if house && frontier {
             format!("cabin-{}", hash % u64::from(CABIN_MODELS))
@@ -1186,7 +2130,16 @@ pub fn dwellings(
         let [wide, tall, deep] = extent(base);
         let stretch = |lot: f64, own: f64| (lot / own).clamp(HOME_STRETCH[0], HOME_STRETCH[1]);
         let mut scale = [stretch(width, wide), 1.0, stretch(depth, deep)];
-        scale[1] = if flats {
+        // Small homes keep their own proportions, near their own size.
+        if pod || townhouse {
+            let fit = ((width / wide + depth / deep) * 0.5).clamp(0.82, 1.05);
+            scale = [fit; 3];
+        }
+        scale[1] = if pod || townhouse {
+            scale[1]
+        } else if office {
+            (height / tall).clamp(0.7, 1.6)
+        } else if flats {
             (height / tall).clamp(0.6, 1.25)
         } else {
             (scale[0] + scale[2]) * 0.5
@@ -1205,24 +2158,10 @@ pub fn dwellings(
             yaw,
             scale,
             paint: (hash >> 8) as u8,
-            detailed: false,
+            // Every house has the full model for when the player is close and the simplified
+            // one beyond `Shown::DETAIL`; only the one in range is drawn.
+            detailed: true,
         });
-    }
-    // The middle of the town first: that is where the detailed ones go.
-    let range = |d: &Dwelling| d.part.at[0].hypot(d.part.at[1]);
-    found.sort_by(|a, b| range(a).total_cmp(&range(b)));
-    for dwelling in found.drain(MOST_DWELLINGS.min(found.len())..) {
-        kept.push(dwelling.part);
-    }
-    let (mut houses, mut flats) = (0, 0);
-    for dwelling in &mut found {
-        let (count, most) = if dwelling.name == "slum" {
-            (&mut flats, DETAILED_TENEMENTS)
-        } else {
-            (&mut houses, DETAILED_HOMES)
-        };
-        dwelling.detailed = *count < most;
-        *count += 1;
     }
     *parts = kept;
     found
@@ -1242,8 +2181,8 @@ pub fn build_dwellings(
         let Some(near) = model(&item.name) else {
             continue;
         };
-        let far = model(&format!("{}-far", item.name)).unwrap_or(near);
-        let shapes = if item.detailed {
+        let far = model(&format!("{}/low", item.name)).unwrap_or(near);
+        let shapes = if item.detailed && !std::ptr::eq(near, far) {
             vec![(Shown::Near, near), (Shown::Far, far)]
         } else {
             vec![(Shown::Always, far)]
@@ -1256,13 +2195,13 @@ pub fn build_dwellings(
     }
     squares
         .into_iter()
-        .filter_map(|((kind, shown, slot, east, north), shape)| {
-            Some(Chunk {
+        .flat_map(|((kind, shown, slot, east, north), shape)| {
+            shape.meshes().into_iter().map(move |mesh| Chunk {
                 middle: [east, north].map(|v| (f64::from(v) + 0.5) * CHUNK),
                 far: kind.far(),
                 shown,
                 slot,
-                mesh: shape.mesh()?,
+                mesh,
             })
         })
         .collect()
@@ -1273,30 +2212,18 @@ pub fn build(
     lamps: &[Lamp],
     containers: &[Container],
     fittings: &[Fitting],
+    flares: &[[f64; 2]],
     trees: &[Tree],
     cool_lights: bool,
+    seed: u32,
     ground: impl Fn([f64; 2]) -> Option<f64>,
 ) -> Vec<Chunk> {
     let mut squares = Squares::new();
     for item in lamps {
         if let Some(height) = ground(item.at) {
             let lamps = Kind::Lamps;
-            // The streets of the most advanced places have the road pack's own lamp.
-            if let Some(pack) = cool_lights
-                .then(|| model("road-lamp"))
-                .flatten()
-                .filter(|_| !item.tall)
-            {
-                let slot = pack.painted(0);
-                let far = model("road-lamp-far").unwrap_or(pack);
-                for (shown, model) in [(Shown::Near, pack), (Shown::Far, far)] {
-                    let (shape, [x, z]) = square(&mut squares, lamps, shown, slot, item.at);
-                    shape.place(model, [x, height - 0.05, z], item.yaw, None);
-                }
-                continue;
-            }
             let (shape, at) = square(&mut squares, lamps, Shown::Near, PROP_SLOT, item.at);
-            lamp(shape, at, height, item, cool_lights);
+            lamp(shape, at, height, item, cool_lights, seed);
             let (shape, at) = square(&mut squares, lamps, Shown::Far, PROP_SLOT, item.at);
             far_lamp(shape, at, height, item, cool_lights);
         }
@@ -1304,12 +2231,23 @@ pub fn build(
     for item in containers {
         if let Some(height) = ground(item.at) {
             let boxes = Kind::Containers;
-            if let Some(model) = model("container") {
-                let slot = model.painted(item.paint);
-                let (shape, at) = square(&mut squares, boxes, Shown::Near, slot, item.at);
-                bought_container(shape, model, at, height, item);
-                let (shape, at) = square(&mut squares, boxes, Shown::Far, slot, item.at);
-                far_container(shape, model, at, height, item);
+            let name = if model("container-cyber").is_some() {
+                "container-cyber"
+            } else {
+                "container"
+            };
+            if let Some(high) = model(name) {
+                if let Some(low) = model(&format!("{name}/low")) {
+                    for (shown, model) in [(Shown::Near, high), (Shown::Far, low)] {
+                        let slot = model.painted(item.paint);
+                        let (shape, at) = square(&mut squares, boxes, shown, slot, item.at);
+                        bought_container(shape, model, at, height, item);
+                    }
+                } else {
+                    let slot = high.painted(item.paint);
+                    let (shape, at) = square(&mut squares, boxes, Shown::Always, slot, item.at);
+                    bought_container(shape, high, at, height, item);
+                }
             } else {
                 // The plain ones are cheap enough at any distance.
                 let (shape, at) = square(&mut squares, boxes, Shown::Always, PROP_SLOT, item.at);
@@ -1319,25 +2257,39 @@ pub fn build(
     }
     for item in fittings {
         if let Some(height) = ground(item.at) {
-            fitting(&mut squares, item, height);
+            if item.kind == FittingKind::WindTurbine {
+                turbine_tower(&mut squares, item, height);
+            } else {
+                fitting(&mut squares, item, height);
+            }
+        }
+    }
+    for &at in flares {
+        if let Some(height) = ground(at) {
+            flare_stack(&mut squares, at, height);
         }
     }
     for item in trees {
         if let Some(height) = ground(item.at) {
             let trees = Kind::Trees;
-            let (shape, at) = square(&mut squares, trees, Shown::Always, PROP_SLOT, item.at);
+            let slot = if tree_mesh(item).is_some() {
+                TREE_SLOT
+            } else {
+                PROP_SLOT
+            };
+            let (shape, at) = square(&mut squares, trees, Shown::Always, slot, item.at);
             tree(shape, at, height - 0.2, item);
         }
     }
     squares
         .into_iter()
-        .filter_map(|((kind, shown, slot, east, north), shape)| {
-            Some(Chunk {
+        .flat_map(|((kind, shown, slot, east, north), shape)| {
+            shape.meshes().into_iter().map(move |mesh| Chunk {
                 middle: [east, north].map(|v| (f64::from(v) + 0.5) * CHUNK),
                 far: kind.far(),
                 shown,
                 slot,
-                mesh: shape.mesh()?,
+                mesh,
             })
         })
         .collect()
@@ -1346,6 +2298,153 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_models_load_from_the_shipped_assets() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let art = crate::art_source::ArtSource::Folder(root);
+        let files = read_port_files(&art);
+        for path in PORT_FILE_PATHS {
+            assert!(files.contains_key(path), "Ports/{path} is missing");
+        }
+        for path in PORT_FILE_PATHS.iter().filter(|p| p.ends_with("model.x")) {
+            let mesh = crate::modern_station::retained_mesh(&files[path]);
+            assert!(mesh.is_some(), "Ports/{path} does not parse as a mesh");
+        }
+    }
+
+    #[test]
+    fn a_prop_can_supply_its_own_distant_obj() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Props/test");
+        std::fs::create_dir_all(folder.join("lod")).unwrap();
+        let manifest = "mesh = \"mesh.obj\"\nplacement = [1.0, 1.0, 0.0]\n";
+        std::fs::write(
+            folder.join("model.toml"),
+            format!("{manifest}low_mesh = \"lod/low.obj\""),
+        )
+        .unwrap();
+        let vertices = "v 0 0 0\nv 1 0 0\nv 0 1 1\nv 1 1 1\n";
+        std::fs::write(
+            folder.join("mesh.obj"),
+            format!("{vertices}f 1 2 3\nf 2 4 3\n"),
+        )
+        .unwrap();
+        std::fs::write(folder.join("lod/low.obj"), format!("{vertices}f 1 2 3\n")).unwrap();
+        let art = crate::art_source::ArtSource::Folder(root.path().to_path_buf());
+        let (high, _) = load_original_prop(&art, "test", PROP_SLOT + 1, false).unwrap();
+        let (low, _) = load_original_prop(&art, "test", PROP_SLOT + 2, true).unwrap();
+        assert_eq!(high.corners.len(), 6);
+        assert_eq!(low.corners.len(), 3);
+        assert_eq!(high.corners[0].position, low.corners[0].position);
+    }
+
+    #[test]
+    #[ignore = "requires the local original prop folders"]
+    fn every_prop_loads_from_asset_folders() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let source = std::env::var_os("FFERS_TEST_PROP_ASSET_BIN").map_or_else(
+            || crate::art_source::ArtSource::Folder(root),
+            |path| {
+                let path = std::path::PathBuf::from(path);
+                let pack = Arc::new(ffe_content::art_pack::IndexedPack::open(&path).unwrap());
+                crate::art_source::ArtSource::Indexed { path, pack }
+            },
+        );
+        let mut names = std::collections::BTreeSet::new();
+        source.object_folders("Props", &mut names);
+        assert_eq!(names.len(), 53);
+        for name in names {
+            let height = match name.as_str() {
+                "lamp-road" => Some(8.4),
+                "lamp-post" => Some(5.2),
+                "lamp-kloworks" => Some(6.6),
+                _ => None,
+            };
+            if let Some(height) = height {
+                let model = load_original_lamp(&source, &name, height).unwrap().unwrap();
+                assert!(!model.corners.is_empty(), "{name}");
+                assert!(model
+                    .corners
+                    .iter()
+                    .any(|corner| corner.uv == Paint::Warm.uv()));
+                continue;
+            }
+            let (model, material) = load_original_prop(&source, &name, PROP_SLOT + 1, false)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(!model.corners.is_empty(), "{name}");
+            assert!(material.is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the locally supplied original street-light OBJ"]
+    fn original_street_lights_keep_every_polygon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let loose = crate::art_source::ArtSource::Folder(root);
+        let indexed = std::env::var_os("FFERS_TEST_PROP_ASSET_BIN").map(|path| {
+            let path = std::path::PathBuf::from(path);
+            let pack = Arc::new(ffe_content::art_pack::IndexedPack::open(&path).unwrap());
+            crate::art_source::ArtSource::Indexed { path, pack }
+        });
+        for (name, object, height) in [
+            ("lamp-road", "Street_Light_1_(grey)_Plane.002", 8.4),
+            ("lamp-post", "Street_Light_2_(grey)_Plane.013", 5.2),
+        ] {
+            let model = load_original_lamp(&loose, name, height).unwrap().unwrap();
+            let path = format!("Props/{name}/model.obj");
+            let bytes = loose.read(&path).unwrap();
+            let mut selected = false;
+            let mut expected = 0;
+            for line in std::str::from_utf8(&bytes).unwrap().lines() {
+                if let Some(name) = line.strip_prefix("o ") {
+                    selected = name.trim() == object;
+                } else if selected {
+                    if let Some(face) = line.strip_prefix("f ") {
+                        expected += face.split_whitespace().count() - 2;
+                    }
+                }
+            }
+            assert_eq!(model.corners.len(), expected * 3);
+            assert!((model.heights()[1] - height).abs() < 1.0e-6);
+            assert!(model
+                .corners
+                .iter()
+                .any(|corner| corner.uv == Paint::Warm.uv()));
+            if let Some(indexed) = &indexed {
+                let packed = load_original_lamp(indexed, name, height).unwrap().unwrap();
+                assert_eq!(packed.corners.len(), model.corners.len());
+                assert_eq!(indexed.read(&path).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn each_tank_farm_has_one_flare_on_its_own_ground() {
+        let tank = |x: f64, kind: FittingKind| Fitting {
+            at: [x, 0.0],
+            yaw: 0.0,
+            kind,
+            paint: 0,
+        };
+        let fittings = [
+            tank(0.0, FittingKind::ProcessTank),
+            tank(10.0, FittingKind::ProcessTank),
+            tank(300.0, FittingKind::SphereTank),
+            tank(500.0, FittingKind::ProcessTank),
+        ];
+        assert_eq!(flares(&[], &fittings, false), [[4.2, 4.2], [504.2, 4.2]]);
+        // Under glass nothing burns.
+        let dome = ffe_core::settlement::Part {
+            shape: ffe_core::settlement::Shape::Dome,
+            material: ffe_core::settlement::Material::Glass,
+            at: [0.0, 0.0],
+            size: [60.0, 25.0, 60.0],
+            yaw: 0.0,
+        };
+        assert!(flares(&[dome], &fittings, false).is_empty());
+        assert_eq!(flares(&[dome], &fittings, true), [[504.2, 4.2]]);
+    }
 
     #[test]
     fn standing_things_are_one_mesh_a_square_on_their_ground() {
@@ -1362,7 +2461,7 @@ mod tests {
             stack: 2,
             paint: 1,
         }];
-        let chunks = build(&lamps, &containers, &[], &[], false, |_| Some(3.0));
+        let chunks = build(&lamps, &containers, &[], &[], &[], false, 0, |_| Some(3.0));
         // Lamps in the first and second squares, near and far, and the plain
         // containers in the first.
         assert_eq!(chunks.len(), 5);
@@ -1377,7 +2476,7 @@ mod tests {
             .rgba
             .chunks_exact(4)
             .any(|texel| texel[3] == LIT));
-        assert!(build(&lamps, &containers, &[], &[], false, |_| None).is_empty());
+        assert!(build(&lamps, &containers, &[], &[], &[], false, 0, |_| None).is_empty());
         // Without the art a tank is a block of its size, on the ground.
         let tank = Fitting {
             at: [20.0, 20.0],
@@ -1385,10 +2484,24 @@ mod tests {
             kind: FittingKind::LargeTank,
             paint: 0,
         };
-        let chunks = build(&[], &[], &[tank], &[], false, |_| Some(3.0));
+        let chunks = build(&[], &[], &[tank], &[], &[], false, 0, |_| Some(3.0));
         assert_eq!(chunks.len(), 1);
         let [low, high] = chunks[0].mesh.bounds;
         assert!(low[1] > 2.8 && high[1] > 18.0);
+    }
+
+    #[test]
+    fn only_a_works_with_its_model_has_stacks() {
+        let works = |kind| Fitting {
+            at: [10.0, 20.0],
+            yaw: 0.3,
+            kind,
+            paint: 0,
+        };
+        // Without the art there is no model to find a stack on; and no other
+        // kind of fitting smokes.
+        assert!(stacks(&works(FittingKind::Factory)).is_empty());
+        assert!(stacks(&works(FittingKind::Generator)).is_empty());
     }
 
     #[test]
@@ -1405,30 +2518,5 @@ mod tests {
         assert!(made.is_empty());
         assert_eq!(parts.len(), 2);
         assert!(build_dwellings(&made, |_| Some(0.0)).is_empty());
-    }
-
-    #[test]
-    fn a_baked_file_is_read_whole_or_not_at_all() {
-        let mut data = b"FFEPROP1".to_vec();
-        data.extend(1_u32.to_le_bytes());
-        data.push(3);
-        data.extend(b"car");
-        for word in [1_u32, 4, 1] {
-            data.extend(word.to_le_bytes());
-        }
-        for value in [0.5_f32; 24] {
-            data.extend(value.to_le_bytes());
-        }
-        let models = decode(&data).unwrap();
-        let car = &models["car"];
-        assert_eq!(
-            (car.slot, car.variants, car.corners.len()),
-            (PROP_SLOT + 1, 4, 3)
-        );
-        assert_eq!(car.painted(5), PROP_SLOT + 2);
-        assert_eq!(car.heights(), [0.5, 0.5]);
-        assert!(decode(&data[..data.len() - 1]).is_none());
-        data.push(0);
-        assert!(decode(&data).is_none());
     }
 }

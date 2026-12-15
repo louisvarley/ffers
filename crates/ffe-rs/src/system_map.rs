@@ -713,6 +713,8 @@ mod tests {
             name: name.to_owned(),
             kind,
             system_type: 0,
+            polluted: false,
+            outpost: false,
             position,
             velocity: [0; 3],
             radius: 70_000_000_000,

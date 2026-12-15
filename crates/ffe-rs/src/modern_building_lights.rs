@@ -8,6 +8,7 @@ type Point = [f32; 3];
 #[derive(Default)]
 pub struct BuildingLights {
     windows: Vec<Window>,
+    entrance: Option<[Point; 2]>,
     roof: Option<Point>,
     ground: f32,
     window_area: f32,
@@ -57,6 +58,15 @@ fn beacon_flash(time: f32, phase_offset: f32) -> f32 {
 }
 
 impl BuildingLights {
+    /// A pair of exterior fixtures at an entrance, in model-local metres.
+    #[allow(dead_code)] // No building places these yet.
+    pub(crate) fn entrance(positions: [Point; 2]) -> Self {
+        Self {
+            entrance: Some(positions),
+            ..Self::default()
+        }
+    }
+
     /// Layout is cached in metres along the model axes. The exterior model's Y
     /// axis is vertical, as it is for the landing pad and landscaping.
     pub fn new(
@@ -197,6 +207,33 @@ impl BuildingLights {
             let v = rotate(p);
             std::array::from_fn(|k| origin[k] + v[k] * 1000.0)
         };
+        if let Some(entrance) = self.entrance {
+            let colour = [1.75, 1.35, 0.94].map(|channel| channel * (0.19 + 0.81 * night));
+            for position in entrance.map(point) {
+                let distance = dot(position, position).sqrt();
+                if distance < 150_000.0 && night > 0.0 {
+                    lamps.push(LocalLight {
+                        position,
+                        radius: 28_000.0,
+                        colour: colour.map(|channel| channel * night),
+                        direction: Some(rotate([0.0, -1.0, 0.0])),
+                    });
+                }
+                if position[2] >= 64.0 && distance < 4_000_000.0 {
+                    let size = (190_000.0 / distance).clamp(0.8, 5.0);
+                    batch.sprites.push(Sprite {
+                        position,
+                        size,
+                        colour,
+                        halo_size: size * 2.2,
+                        halo: colour.map(|channel| channel * night * 0.28),
+                        depth_test_at_source: true,
+                        ..Sprite::default()
+                    });
+                }
+            }
+            return;
+        }
         if let Some(roof) = self.roof {
             let position = point(roof);
             let distance = dot(position, position).sqrt();

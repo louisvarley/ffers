@@ -130,12 +130,13 @@ impl Screen {
 
     /// The jump itself, `elapsed` of `whole` real seconds in.
     pub(super) fn draw_modern_jump(&mut self, elapsed: f64, whole: f64) {
+        // Modern leaves from its own space, not the space colour, which only places the
+        // moment's timing here.
         let moment = streaks::moment(elapsed, whole, self.sky, self.departure_scene.is_some());
-        let unit = |colour: [f32; 3]| colour.map(|c| (c / 255.0).clamp(0.0, 1.0));
-        // Space brightens with the speed.
-        let space = unit(std::array::from_fn(|c| {
-            moment.space[c] + (moment.bright[c] - moment.space[c]) * moment.rush * moment.scale
-        }));
+        // Space brightens a little with the speed, to a grey.
+        let lit = moment.rush * moment.scale;
+        let space: [f32; 3] =
+            std::array::from_fn(|c| ffe_render::DEEP_SPACE[c] + [0.050, 0.052, 0.060][c] * lit);
         let mut world = match self.departure_scene.as_deref() {
             Some(departure) if moment.keep > 0.001 => {
                 let mut world: World = departure.clone();
@@ -203,13 +204,11 @@ impl Screen {
     /// After the jump: the new system comes out of space's colour as the field thins and
     /// the flash clears.
     pub(super) fn draw_modern_arrival(&mut self, since: f64, whole: f64) {
-        let space = self.surface_sky.unwrap_or(self.sky);
         let (Some(arrival), Some(world)) = (streaks::arrival(since, whole), self.world.as_mut())
         else {
             return;
         };
-        let space =
-            [(space >> 16) as u8, (space >> 8) as u8, space as u8].map(|c| f32::from(c) / 255.0);
+        let space = ffe_render::DEEP_SPACE;
         let sky_stars = world.sky.as_ref().is_some_and(|sky| sky.stars);
         let keep = if sky_stars {
             let left = arrival.left as f32;

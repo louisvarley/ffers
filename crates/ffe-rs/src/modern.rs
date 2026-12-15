@@ -17,14 +17,14 @@
 //! correction smoothly instead of repeating every fifth row).
 //!
 //! Second technique: **replacement backdrops.** A higher-resolution image of a cabin backdrop
-//! (the owner's `Textures/CABIN<n>.png` from `assets.bin`, else FFED3D's)
+//! (the owner's `assets/Textures/CABIN<n>.png`, else FFED3D's)
 //! replaces that cabin wherever the finished frame still shows the original cabin's pixels.
 //! The engine recognises the cabin by comparing the frame with the original art, so text,
 //! menus, models and the console drawn over it stay on top and the game is not consulted.
 //!
 //! Third technique: **a replacement font.** The screen records each glyph it draws (code,
 //! position, colour, clip rows) and the pixels it overwrote ([`TextLayer`]). With a
-//! higher-resolution atlas of the main font (`images/font/main.png` in `assets.bin`, the
+//! higher-resolution atlas of the main font (`images/font/main.png` in `assets`, the
 //! owner's upscale of the `export-images` atlas), the engine takes the original glyphs out of
 //! the frame before upscaling it and draws each glyph still on screen from the atlas instead,
 //! in its colour, at the window's resolution.
@@ -33,8 +33,8 @@
 //! window's resolution, in place of the atlas. Each glyph keeps the original's place: its
 //! capitals are the original's seven rows tall on the original's baseline, and the font is
 //! condensed evenly so its letters take the original's advances on average, each centred in
-//! its own. h⁻¹ and s⁻¹ are the letter and a small raised "-1"; the game's arrows and box stay
-//! the original's.
+//! its own. h⁻¹ and s⁻¹ are the letter and a small raised "-1", and the arrows are smooth
+//! shapes; the game's box stays the original's.
 
 use crate::display::{linear_row, mix, Rect};
 use crate::indexed::{LOGICAL_HEIGHT, LOGICAL_WIDTH};
@@ -321,10 +321,13 @@ pub struct TextGlyph {
 
 /// The text the screen drew into the logical frame since the presenter last took it:
 /// every glyph, and each pixel it wrote as (frame index, previous value, glyph value).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLayer {
     pub glyphs: Vec<TextGlyph>,
     pub pixels: Vec<(u32, u32, u32)>,
+    pub cockpit_font: bool,
+    pub diagram: Vec<([i32; 4], ffe_render::ColourMap)>,
+    pub projection: Vec<crate::glass_dash::ProjectionText>,
 }
 
 impl TextLayer {
@@ -333,7 +336,7 @@ impl TextLayer {
     pub const LIMIT: usize = 4096;
 
     pub fn is_empty(&self) -> bool {
-        self.glyphs.is_empty()
+        self.glyphs.is_empty() && self.projection.is_empty() && self.diagram.is_empty()
     }
 }
 
@@ -391,8 +394,8 @@ impl HdFont {
 }
 
 /// The character a main-font code stands for, or `None` for the game's own symbols (h⁻¹ and
-/// s⁻¹ for km/h and m/s, which the real font builds from a letter and "-1"; the four arrows and
-/// the box, which only the original draws).
+/// s⁻¹ for km/h and m/s, which the real font builds from a letter and "-1"; the four arrows,
+/// drawn as shapes ([`arrow`]), and the box, which only the original draws).
 /// The font is ASCII with European letters in some slots (the export's atlas shows them).
 pub fn character(code: u8) -> Option<char> {
     Some(match code {
@@ -421,6 +424,21 @@ pub fn character(code: u8) -> Option<char> {
         32..=122 => char::from(code),
         _ => return None,
     })
+}
+
+/// The main font's code for `letter`: the first code [`character`] maps it to.
+pub fn code(letter: char) -> Option<u8> {
+    (0..=u8::MAX).find(|&code| character(code) == Some(letter))
+}
+
+/// The text of an 8-bit string in the game's font encoding: each byte through
+/// [`character`], and a byte with no character (an arrow, the box) kept as its
+/// Latin-1 value so its original code survives.
+pub fn text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&code| character(code).unwrap_or_else(|| char::from(code)))
+        .collect()
 }
 
 /// The original's capitals stand on row 7 of the glyph and are seven rows tall; the real font's
@@ -470,6 +488,9 @@ impl TrueFont {
     /// Whether the font draws `code`: its character, or for h⁻¹ and s⁻¹ the letter and "-1".
     fn draws(&self, code: u8) -> bool {
         let has = |c: char| c == ' ' || self.font.lookup_glyph_index(c) != 0;
+        if arrow(code).is_some() {
+            return true;
+        }
         match unit(code) {
             Some(letter) => [letter, '-', '1'].into_iter().all(has),
             None => character(code).is_some_and(has),
@@ -490,6 +511,10 @@ impl TrueFont {
         let sx = rect.width as f32 / LOGICAL_WIDTH as f32;
         let sy = rect.height as f32 / LOGICAL_HEIGHT as f32;
         let pen = rect.x as f32 + glyph.x as f32 * sx;
+        if let Some(direction) = arrow(glyph.code) {
+            draw_arrow(direction, glyph, target, width, rect, layer);
+            return;
+        }
         let mut put = |c: char, scale: f32, left: Option<f32>, raise: f32| {
             self.put(c, scale, left, raise, glyph, target, width, rect, layer)
         };
@@ -583,6 +608,87 @@ impl TrueFont {
     }
 }
 
+/// Where the original's arrow glyphs (125 to 128) point, as a unit vector on the
+/// screen: left, right, down to the left and down to the right.
+fn arrow(code: u8) -> Option<[f32; 2]> {
+    const SLANT: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    match code {
+        125 => Some([-1.0, 0.0]),
+        126 => Some([1.0, 0.0]),
+        127 => Some([-SLANT, SLANT]),
+        128 => Some([SLANT, SLANT]),
+        _ => None,
+    }
+}
+
+/// An arrow glyph drawn at the window's resolution, as tall as the capitals beside it
+/// and centred in the glyph's advance.
+fn draw_arrow(
+    [dx, dy]: [f32; 2],
+    glyph: &TextGlyph,
+    target: &mut [u32],
+    width: usize,
+    rect: Rect,
+    layer: bool,
+) {
+    // The outline pointing right in a square of side one.
+    const SHAPE: [[f32; 2]; 7] = [
+        [-0.5, -0.17],
+        [0.0, -0.17],
+        [0.0, -0.45],
+        [0.5, 0.0],
+        [0.0, 0.45],
+        [0.0, 0.17],
+        [-0.5, 0.17],
+    ];
+    const SAMPLES: u32 = 4;
+    let sx = rect.width as f32 / LOGICAL_WIDTH as f32;
+    let sy = rect.height as f32 / LOGICAL_HEIGHT as f32;
+    let size = CAP_HEIGHT * sy * 1.1;
+    let centre = [
+        rect.x as f32 + (glyph.x as f32 + f32::from(glyph.advance) * 0.5) * sx,
+        rect.y as f32 + (glyph.y as f32 + BASELINE_ROW) * sy - CAP_HEIGHT * sy * 0.5,
+    ];
+    let clip_top = (rect.y as f32 + glyph.top.max(0) as f32 * sy).floor();
+    let clip_bottom = (rect.y as f32 + glyph.bottom.min(200) as f32 * sy)
+        .ceil()
+        .min((rect.y + rect.height) as f32);
+    let reach = size * 0.75;
+    let across = (centre[0] - reach).max(rect.x as f32) as usize
+        ..((centre[0] + reach).ceil() as usize).min(rect.x + rect.width);
+    for y in (centre[1] - reach).max(clip_top) as usize
+        ..(centre[1] + reach).min(clip_bottom).ceil() as usize
+    {
+        for x in across.clone() {
+            let covered = (0..SAMPLES * SAMPLES)
+                .filter(|i| {
+                    let px = x as f32 + ((i % SAMPLES) as f32 + 0.5) / SAMPLES as f32 - centre[0];
+                    let py = y as f32 + ((i / SAMPLES) as f32 + 0.5) / SAMPLES as f32 - centre[1];
+                    // Turned back to the outline's own axes.
+                    let p = [(px * dx + py * dy) / size, (py * dx - px * dy) / size];
+                    let mut inside = false;
+                    for k in 0..SHAPE.len() {
+                        let (a, b) = (SHAPE[k], SHAPE[(k + 1) % SHAPE.len()]);
+                        if (a[1] > p[1]) != (b[1] > p[1])
+                            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+                        {
+                            inside = !inside;
+                        }
+                    }
+                    inside
+                })
+                .count() as u32;
+            if covered == 0 {
+                continue;
+            }
+            if let Some(pixel) = target.get_mut(y * width + x) {
+                let coverage = covered * 65536 / (SAMPLES * SAMPLES);
+                *pixel = crate::display::layer_mix(*pixel, glyph.colour, coverage, layer);
+            }
+        }
+    }
+}
+
 /// The letter of the original's h⁻¹ (123) and s⁻¹ (124) unit glyphs.
 fn unit(code: u8) -> Option<char> {
     match code {
@@ -659,6 +765,7 @@ pub struct ModernRenderer {
     font: Option<HdFont>,
     /// A real font, drawn in place of the atlas for the characters it has.
     true_font: Option<TrueFont>,
+    cockpit_font: Option<TrueFont>,
     /// This frame's text ([`Self::set_text`]) and the glyphs the frame still shows.
     text: TextLayer,
     shown: Vec<usize>,
@@ -774,6 +881,7 @@ impl ModernRenderer {
     /// (`font`, a [`FONTS`] Windows file name; Agency FB without one), then the rest. Says which,
     /// or why none.
     pub fn load_true_font(&mut self, art: &Path, advances: &[u8], font: Option<&str>) -> String {
+        self.cockpit_font = TrueFont::new(epaint_default_fonts::UBUNTU_LIGHT, advances).ok();
         let mut problems = Vec::new();
         for path in font_candidates(art, font) {
             let Ok(bytes) = std::fs::read(&path) else {
@@ -788,11 +896,6 @@ impl ModernRenderer {
             }
         }
         format!("Modern graphics: no real font ({})", problems.join("; "))
-    }
-
-    /// Whether the modern engine redraws `code` itself.
-    fn redraws(&self, code: u8) -> bool {
-        self.true_font.as_ref().is_some_and(|font| font.draws(code)) || self.font.is_some()
     }
 
     /// The text the screen drew this frame ([`crate::screen::Screen::take_text`]).
@@ -813,22 +916,26 @@ impl ModernRenderer {
     /// Decide which recorded glyphs the frame still shows and take them out of a copy.
     pub(crate) fn prepare_text(&mut self, logical: &[u32]) {
         self.shown.clear();
-        if (self.font.is_none() && self.true_font.is_none()) || self.text.is_empty() {
+        if self.text.cockpit_font && self.cockpit_font.is_none() {
+            self.cockpit_font = TrueFont::new(epaint_default_fonts::UBUNTU_LIGHT, &[5; 96]).ok();
+        }
+        let outline = if self.text.cockpit_font {
+            self.cockpit_font.as_ref().or(self.true_font.as_ref())
+        } else {
+            self.true_font.as_ref()
+        };
+        if (self.font.is_none() && outline.is_none()) || self.text.is_empty() {
             return;
         }
         let text = &self.text;
         for (index, glyph) in text.glyphs.iter().enumerate() {
             if glyph.pixels.is_empty() {
-                if self
-                    .true_font
-                    .as_ref()
-                    .is_some_and(|font| font.draws(glyph.code))
-                {
+                if outline.is_some_and(|font| font.draws(glyph.code)) {
                     self.shown.push(index);
                 }
                 continue;
             }
-            if !self.redraws(glyph.code) {
+            if !outline.is_some_and(|font| font.draws(glyph.code)) && self.font.is_none() {
                 continue;
             }
             let pixels = &text.pixels[glyph.pixels.clone()];
@@ -876,15 +983,42 @@ impl ModernRenderer {
         if rect.width == 0 || rect.height == 0 {
             return;
         }
+        // Keep the diagram layout in logical coordinates and sample the PNG at display resolution.
+        for ([x, y, w, h], art) in &text.diagram {
+            let scale_x = rect.width as f64 / LOGICAL_WIDTH as f64;
+            let scale_y = rect.height as f64 / LOGICAL_HEIGHT as f64;
+            let left = (f64::from(*x) * scale_x).round() as isize;
+            let top = (f64::from(*y) * scale_y).round() as isize;
+            let right = (f64::from(x + w) * scale_x).round() as isize;
+            let bottom = (f64::from(y + h) * scale_y).round() as isize;
+            for dy in top.max(0)..bottom.min(rect.height as isize) {
+                let sy = ((dy - top) * art.height as isize / (bottom - top)) as usize;
+                for dx in left.max(0)..right.min(rect.width as isize) {
+                    let sx = ((dx - left) * art.width as isize / (right - left)) as usize;
+                    let i = 4 * (sy * art.width as usize + sx);
+                    let colour =
+                        u32::from_be_bytes([0, art.rgba[i], art.rgba[i + 1], art.rgba[i + 2]]);
+                    let pixel = &mut target[(rect.y + dy as usize) * width + rect.x + dx as usize];
+                    *pixel = crate::display::layer_mix(
+                        *pixel,
+                        colour,
+                        u32::from(art.rgba[i + 3]) * 65536 / 255,
+                        layer,
+                    );
+                }
+            }
+        }
+        crate::glass_dash::draw_projection_text(&text.projection, target, width, rect, layer);
         let sx = rect.width as f64 / LOGICAL_WIDTH as f64;
         let sy = rect.height as f64 / LOGICAL_HEIGHT as f64;
+        let mut outline = if text.cockpit_font {
+            self.cockpit_font.as_mut().or(self.true_font.as_mut())
+        } else {
+            self.true_font.as_mut()
+        };
         for index in shown {
             let glyph = &text.glyphs[index];
-            if let Some(font) = self
-                .true_font
-                .as_mut()
-                .filter(|font| font.draws(glyph.code))
-            {
+            if let Some(font) = outline.as_deref_mut().filter(|font| font.draws(glyph.code)) {
                 font.draw(glyph, target, width, rect, layer);
                 continue;
             }
@@ -1098,6 +1232,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_arrow_glyphs_are_drawn_smoothly() {
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: LOGICAL_WIDTH * 6,
+            height: LOGICAL_HEIGHT * 6,
+        };
+        for code in 125..=128 {
+            let glyph = TextGlyph {
+                code,
+                x: 20,
+                y: 20,
+                advance: 8,
+                colour: 0x00ff_ffff,
+                top: 0,
+                bottom: 200,
+                pixels: 0..0,
+            };
+            let mut target = vec![0u32; rect.width * rect.height];
+            draw_arrow(
+                arrow(code).unwrap(),
+                &glyph,
+                &mut target,
+                rect.width,
+                rect,
+                false,
+            );
+            let solid = target.iter().filter(|p| **p == 0x00ff_ffff).count();
+            let soft = target
+                .iter()
+                .filter(|p| **p != 0 && **p != 0x00ff_ffff)
+                .count();
+            assert!(solid > 200 && soft > 20, "{code}: {solid} {soft}");
+        }
+    }
+
+    #[test]
     fn flat_areas_and_single_pixels_are_unchanged() {
         // A flat image stays flat; a lone pixel becomes a 2x2 block (no neighbours agree).
         let mut image = vec![1u32; 9];
@@ -1236,6 +1407,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_font_codes_round_trip_and_8_bit_text_decodes_to_unicode() {
+        for byte in 0..=u8::MAX {
+            if let Some(letter) = character(byte) {
+                assert_eq!(
+                    character(code(letter).unwrap()),
+                    Some(letter),
+                    "byte {byte}"
+                );
+            }
+        }
+        assert_eq!(code('é'), Some(131));
+        assert_eq!(text(b"du Pr\x83s"), "du Prés");
+        // A code with no character (an arrow slot) keeps its original byte.
+        assert_eq!(text(&[0x7b]), "{");
+    }
+
     /// With a real font on this machine (Windows' Bahnschrift or Segoe UI), a glyph is drawn in
     /// its colour inside the original's place: its advance across, its rows down, clipped to
     /// its clip rows. Skipped where neither font is installed.
@@ -1250,7 +1438,7 @@ mod tests {
         };
         let advances = vec![5u8; 116];
         let mut font = TrueFont::new(&bytes, &advances).unwrap();
-        assert!(font.draws(b'H') && font.draws(123) && !font.draws(125));
+        assert!(font.draws(b'H') && font.draws(123) && font.draws(125) && !font.draws(129));
         let rect = Rect {
             x: 0,
             y: 0,
@@ -1290,6 +1478,36 @@ mod tests {
     }
 
     #[test]
+    fn diagram_preserves_detail_inside_one_logical_pixel() {
+        let mut renderer = ModernRenderer::new();
+        renderer.set_text(TextLayer {
+            diagram: vec![(
+                [1, 1, 1, 1],
+                ffe_render::ColourMap {
+                    width: 2,
+                    height: 1,
+                    rgba: vec![255, 0, 0, 255, 0, 255, 0, 255].into(),
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        });
+        let mut target = vec![0; 640 * 400];
+        renderer.finish_text(
+            &mut target,
+            640,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 400,
+            },
+            true,
+        );
+        assert_eq!(&target[1282..1284], &[0xffff0000, 0xff00ff00]);
+    }
+
+    #[test]
     fn a_replacement_font_redraws_glyphs_and_removes_the_originals() {
         // A 2x atlas whose every cell is solid white.
         let atlas = vec![0xffff_ffff; 320 * 176];
@@ -1311,6 +1529,9 @@ mod tests {
                 pixels: 0..1,
             }],
             pixels: vec![((50 * LOGICAL_WIDTH + 100) as u32, 0x000000, 0xff0000)],
+            cockpit_font: false,
+            diagram: Vec::new(),
+            projection: Vec::new(),
         });
         let rect = Rect {
             x: 0,

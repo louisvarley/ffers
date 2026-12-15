@@ -520,23 +520,30 @@ impl<'a> Terrain<'a> {
 
     /// F1816: empty both arenas. The nodes keep no history (the original's keep
     /// their old bytes; nothing reads a field before writing it).
+    ///
+    /// The arenas are filled again in place: they run to 3 MB on the real
+    /// Earth, and this is called for every height asked of the ground.
     pub fn reset(&mut self) {
-        self.nodes = vec![Node::default(); LOCAL_NODES + self.node_limit() as usize];
-        self.free_nodes = (0..self.node_limit() as usize)
-            .rev()
-            .map(|i| LOCAL_NODES + i)
-            .collect();
+        let nodes = self.node_limit() as usize;
+        self.nodes.clear();
+        self.nodes.resize(LOCAL_NODES + nodes, Node::default());
+        self.free_nodes.clear();
+        self.free_nodes
+            .extend((0..nodes).rev().map(|i| LOCAL_NODES + i));
         self.nodes_out = 0;
-        self.edges = vec![
+        let edges = self.edge_limit() as usize;
+        self.edges.clear();
+        self.edges.resize(
+            edges,
             Edge {
                 head: NIL,
                 first: NIL,
                 mid: NIL,
-                second: NIL
-            };
-            self.edge_limit() as usize
-        ];
-        self.free_edges = (0..self.edge_limit() as usize).rev().collect();
+                second: NIL,
+            },
+        );
+        self.free_edges.clear();
+        self.free_edges.extend((0..edges).rev());
         self.edges_out = 0;
     }
 

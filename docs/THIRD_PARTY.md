@@ -5,7 +5,7 @@ linked into `ffe-rs` and `ffe-launcher` for Windows x64, with their SPDX licence
 expression from each crate's manifest. Full licence and notice texts for a package come
 from `python tools/third-party.py --texts FILE` (run by `tools/package.ps1`).
 
-245 third-party crates.
+263 third-party crates.
 
 ## Acknowledged by the owner
 
@@ -21,11 +21,30 @@ from `python tools/third-party.py --texts FILE` (run by `tools/package.ps1`).
 |---|---|---|
 | GeneralUser GS v2.0.3 SoundFont (32 MB) | `crates/ffe-audio/assets/soundfont/GeneralUser-GS.sf2`, compiled into the executable with `include_bytes!` (`crates/ffe-audio/src/render.rs`); licence text beside it | Free for use in software projects and to modify or repackage. The author states he cannot be certain where every sample came from, though none came from commercial banks; see the licence file. Ship that file with the package. |
 | Real Earth map (land mask and heights) | `crates/ffe-core/assets/earth.bin`, compiled into the executable | Natural Earth land (public domain) and AWS/Mapzen terrain tiles (SRTM, GEBCO, ETOPO1 and others); see `docs/DATA_SOURCES.md`. |
-| Factory hall, slum tower and housing collection (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner (2026-12-06); the owner has said the models in `cities.bin` are licensed, but these three packs' terms are not checked here. |
-| Sci-fi platform road pack: bridge towers and lamp (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner, who has confirmed (2026-12-06) that they are licensed to use it. |
+| Factory hall, slum tower and housing collection (converted meshes and textures) | `assets/Cities`, shipped in `asset.bin` | Bought by the owner (2026-12-06); the owner has said the models in `asset.bin` are licensed, but these three packs' terms are not checked here. |
+| Sci-fi platform road pack: bridge towers and lamp (converted meshes and textures) | `assets/Cities`, shipped in `asset.bin` | Bought by the owner, who has confirmed (2026-12-06) that they are licensed to use it. |
+| Station interiors' boxes, containers, doors, screen surround, vent, floor panel and trim sheet (converted meshes and textures), and the town billboard | `assets/Cargo` (built by `tools/import-interior-art.py`) and `assets/Cities`, shipped in `asset.bin` | Bought by the owner; sources in `../ffers-art-source`. Licence terms and required credits are not recorded here: confirm them before a release. |
+| Double aloe plant (simplified mesh and textures) | `assets/Cargo/plant-aloe-a` and `-b` | By [cgaxis on RenderHub](https://www.renderhub.com/cgaxis), supplied by the owner (2026-12-16). Licence terms are not recorded here: confirm them before a release. |
+| Station surfaces `plate`, `deck`, `steel`, `cast`, `paint` | `assets/Interiors`, shipped in `asset.bin` | Made from ambientCG sets (CC0) by `tools/bake-interiors.py`. |
+| Advanced spaceport control tower, adapted from SciFi building_107 | `assets/Ports/building-107/model.x`, read by the Modern engine from the art (`assets/Ports`) | [TankStorm on Sketchfab](https://sketchfab.com/3d-models/scifi-building-107-e58b0d223c5a42fca58539519d94f512), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to DirectX mesh format and Y-up coordinates with adjusted colours and opaque glazing. |
+| Airport terminal based on Small airport terminal building complex. | `assets/Ports/terminal/model.x` and `terminal-colour.png`, read by the Modern engine from the art (`assets/Ports`) | [soysascha on Sketchfab](https://sketchfab.com/3d-models/small-airport-terminal-building-complex-f93a362f8a1f4e2c92f65310cfdd7fe2), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Removed baked ground geometry, reduced mesh detail, and repacked the source textures into an atlas. |
+| Eiffel Tower | `assets/Ports/eiffel/model.x`, read by the Modern engine from the art (`assets/Ports`) | [keatura on Sketchfab](https://sketchfab.com/3d-models/eiffel-tower-e00cebe175d84ff39fe46e222a4e4d19), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to the retained mesh format with a painted metal palette. |
+| Palace of Westminster | `assets/Ports/westminster/model.x`, read by the Modern engine from the art (`assets/Ports`) | [Polskaball on Sketchfab](https://sketchfab.com/3d-models/palace-of-westminster-69fad0773ddf406e9c16f24e5c1b135c), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted the building meshes and baked textures to material colours. |
+| BELL TOWER OF IVAN GREAT | `assets/Ports/ivan-bell-tower/model.x`, read by the Modern engine from the art (`assets/Ports`) | [juanv.0193 on Sketchfab](https://sketchfab.com/3d-models/bell-tower-of-ivan-great-16d0e2f4dcc64ec68969d4cbc5d930d5), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Reduced mesh detail and baked stone, metal and gold materials. |
+| Scifi Building 1 | `assets/Ports/scifi-building/model.x`, read by the Modern engine from the art (`assets/Ports`) | [Daniyal Malik on Sketchfab](https://sketchfab.com/3d-models/scifi-building-1-0ae51cf0fd21473a98a26207cbc932df), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Reduced mesh detail, baked source textures to material colours, and fitted the model to existing technology parcels. |
+| Ground, snow, rock and metal surfaces | `assets/Materials`, shipped in `asset.bin` | CC0; sources in the folder's README. |
+| Trees, bushes and rocks (converted meshes and textures) | `assets/Scenery`, shipped in `asset.bin` | From the Shapespark low-poly plants kit and a low-poly rock pack. Licence terms are not recorded here: confirm them before a release. |
+| Cabins, station door and the two dashboard screens | `assets/Textures` and `Interiors/fixtures/door.png`, shipped in `asset.bin` | The owner's pictures. The cabins and screens follow the layouts of the original game's and FFED3D's: confirm they may be published. |
+| Hyperspace sounds and NPC targeting button | `assets/Sounds/hyperspace`, `assets/Textures/npc-targeting*.png`, shipped in `asset.bin` | The owner's own. |
+| Modern laser and ECM sounds (pulse low and high power, beam, ECM; converted to mono WAV) | `assets/Sounds/weapons`, shipped in `asset.bin` | By David Dumais Audio, chosen by the owner (2026-12-09). Three source files carry stock-library ids (204487, 316416, 316418). Licence terms are not recorded here: confirm them, and whether credit is required, before a release. |
+| Modern undercarriage gear up and gear down (converted to mono WAV) | `assets/Sounds/undercarriage`, shipped in `asset.bin` | Made by the owner, mixed from free sounds and the owner's own recordings (`Gear Up.mp3`, `Gear Down.mp3`, in `../ffers-art-source/new/sounds`). |
+| Modern docking power-down (converted to mono WAV) | `assets/Sounds/docking`, shipped in `asset.bin` | A Freesound community upload (`freesound_community-power-down-45784`). Freesound clips carry their own licences, some requiring credit; the licence is not recorded here: check it on freesound.org and confirm it before a release. |
+| Modern interface clicks (button and selection, new message; converted to mono WAV) | `assets/Sounds/interface`, shipped in `asset.bin` | By SoundShelf Studio, chosen by the owner (2026-12-10). Licence terms are not recorded here: confirm them, and whether credit is required, before a release. |
+| Ambient beds (cockpit hum, wind, rain, space port, station hum) and four thunder claps (converted to mono WAV) | `assets/Sounds/ambient`, `assets/Sounds/thunder`, shipped in `asset.bin` | Supplied by the owner in `../ffers-art-source/new/sounds` (2026-12-10). The space port is by Schlaudio and the station hum by isacjonsson1996. Licence terms are not recorded here: confirm them before a release. |
+| Alert claxon (WAV) | `assets/Sounds/alerts/claxon.wav`, shipped in `asset.bin` | By jeremayjimenez, supplied by the owner (2026-12-11). Licence and credit terms are not recorded here; confirm them before a release. |
 | Launcher icon and background | `crates/ffe-launcher/assets/` | Project assets. |
-| Modular sci-fi base pieces (converted meshes and textures) | `cities.bin`, beside the game | Bought by the owner, who has licensed them for release with the game. Only the converted pieces the game draws are included, not the source files. |
-| Flying car, mining container, street lamps, security drone, sphere drone, industrial storage tanks, oil drums and pallets, colony habitat, hangar, domes, solar panels, masts, dish and generator (converted, simplified meshes and textures) | `cities.bin`, beside the game | Supplied by the owner in `assets/new`, to be packaged with the game (`tools/bake-props.py`). Confirm each licence before a release. |
+| Modular sci-fi base pieces (converted meshes and textures) | `assets/Cities`, shipped in `asset.bin` | Bought by the owner, who has licensed them for release with the game. Only the converted pieces the game draws are included, not the source files. |
+| Flying car, mining container, street lamps, security drone, sphere drone, industrial storage tanks, oil drums and pallets, colony habitat, hangar, domes, landing zones, solar panels, masts, dish and generator (converted, simplified meshes and textures) | `assets/Cities`, shipped in `asset.bin` | Supplied by the owner in `../ffers-art-source/new`, to be packaged with the game (`tools/bake-props.py`). Confirm each licence before a release. |
 
 ## Learned from
 
@@ -41,25 +60,25 @@ refuses to build a package that contains any.
 
 ## Crates by licence
 
-### MIT OR Apache-2.0 (131)
+### MIT OR Apache-2.0 (141)
 
-`ahash 0.8.12`, `allocator-api2 0.2.21`, `arboard 3.7.0`, `arrayvec 0.7.8`, `ash 0.38.0+1.3.281`, `bitflags 2.13.2`, `block-buffer 0.10.4`, `bumpalo 3.20.3`, `cc 1.9.0`, `cfg-if 1.0.5`, `cpufeatures 0.2.17`, `crc32fast 1.5.3`, `crypto-common 0.1.7`, `digest 0.10.7`, `displaydoc 0.2.7`, `document-features 0.2.12`, `ecolor 0.31.1`, `eframe 0.31.1`, `egui 0.31.1`, `egui-wgpu 0.31.1`, `egui-winit 0.31.1`, `egui_glow 0.31.1`, `emath 0.31.1`, `epaint 0.31.1`, `fdeflate 0.3.7`, `find-msvc-tools 0.1.15`, `flate2 1.1.10`, `form_urlencoded 1.2.2`, `getrandom 0.3.4`, `getrandom 0.4.3`, `gpu-alloc 0.6.2`, `gpu-alloc-types 0.3.1`, `gpu-allocator 0.27.0`, `gpu-allocator 0.28.0`, `gpu-descriptor 0.3.2`, `gpu-descriptor-types 0.2.0`, `half 2.7.1`, `hashbrown 0.15.5`, `hashbrown 0.16.1`, `hashbrown 0.17.1`, `heck 0.5.0`, `idna 1.1.0`, `image 0.25.10`, `itoa 1.0.18`, `jobserver 0.1.35`, `libc 0.2.191`, `litrs 1.0.1`, `lock_api 0.4.14`, `log 0.4.34`, `minifb 0.28.0`, `naga 24.0.0`, `naga 30.0.1`, `naga-types 30.0.1`, `num-traits 0.2.19`, `once_cell 1.21.4`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `pkg-config 0.3.34`, `png 0.17.16`, `png 0.18.1`, `presser 0.3.1`, `proc-macro2 1.0.107`, `profiling 1.0.18`, `quote 1.0.47`, `range-alloc 0.1.5`, `renderdoc-sys 1.1.0`, `rustversion 1.0.23`, `scopeguard 1.2.0`, `serde 1.0.229`, `serde_core 1.0.229`, `serde_derive 1.0.229`, `serde_json 1.0.154`, `serde_spanned 1.1.3`, `sha2 0.10.9`, `shlex 2.0.1`, `smallvec 1.16.5`, `smol_str 0.2.2`, `stable_deref_trait 1.2.1`, `static_assertions 1.1.0`, `syn 2.0.119`, `syn 3.0.9`, `thiserror 1.0.69`, `thiserror 2.0.21`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.21`, `toml 1.2.1+spec-1.1.0`, `toml_datetime 1.1.3+spec-1.1.0`, `toml_parser 1.1.5+spec-1.1.0`, `toml_writer 1.2.0+spec-1.1.0`, `ttf-parser 0.25.1`, `typenum 1.20.1`, `unicode-segmentation 1.13.3`, `unicode-width 0.1.14`, `unicode-xid 0.2.6`, `url 2.5.8`, `web-time 1.1.0`, `webbrowser 1.2.6`, `weezl 0.1.12`, `wgpu 24.0.5`, `wgpu 30.0.1`, `wgpu-core 24.0.5`, `wgpu-core 30.0.1`, `wgpu-core-deps-windows-linux-android 30.0.1`, `wgpu-hal 24.0.4`, `wgpu-hal 30.0.1`, `wgpu-naga-bridge 30.0.1`, `wgpu-types 24.0.0`, `wgpu-types 30.0.1`, `windows 0.58.0`, `windows 0.62.2`, `windows-collections 0.3.2`, `windows-core 0.58.0`, `windows-core 0.62.2`, `windows-future 0.3.2`, `windows-implement 0.58.0`, `windows-implement 0.60.2`, `windows-interface 0.58.0`, `windows-interface 0.59.3`, `windows-link 0.2.1`, `windows-numerics 0.3.1`, `windows-result 0.2.0`, `windows-result 0.4.1`, `windows-strings 0.1.0`, `windows-strings 0.5.1`, `windows-sys 0.52.0`, `windows-sys 0.59.0`, `windows-sys 0.61.2`, `windows-targets 0.52.6`, `windows-threading 0.2.1`, `windows_x86_64_msvc 0.52.6`
+`ahash 0.8.12`, `allocator-api2 0.2.21`, `arboard 3.7.0`, `arrayvec 0.7.8`, `ash 0.38.0+1.3.281`, `bitflags 2.13.2`, `block-buffer 0.10.4`, `bumpalo 3.20.3`, `cc 1.9.0`, `cfg-if 1.0.5`, `cpufeatures 0.2.17`, `crc32fast 1.5.3`, `crossbeam-deque 0.8.8`, `crossbeam-epoch 0.9.21`, `crossbeam-utils 0.8.23`, `crypto-common 0.1.7`, `digest 0.10.7`, `displaydoc 0.2.7`, `document-features 0.2.12`, `ecolor 0.31.1`, `eframe 0.31.1`, `egui 0.31.1`, `egui-wgpu 0.31.1`, `egui-winit 0.31.1`, `egui_glow 0.31.1`, `either 1.19.0`, `emath 0.31.1`, `epaint 0.31.1`, `euclid 0.22.14`, `fdeflate 0.3.7`, `find-msvc-tools 0.1.15`, `flate2 1.1.10`, `form_urlencoded 1.2.2`, `getrandom 0.3.4`, `getrandom 0.4.3`, `gpu-alloc 0.6.2`, `gpu-alloc-types 0.3.1`, `gpu-allocator 0.28.0`, `gpu-descriptor 0.3.2`, `gpu-descriptor-types 0.2.0`, `half 2.7.1`, `hashbrown 0.15.5`, `hashbrown 0.16.1`, `hashbrown 0.17.1`, `heck 0.5.0`, `idna 1.1.0`, `image 0.25.10`, `itoa 1.0.18`, `jobserver 0.1.35`, `libc 0.2.191`, `litrs 1.0.1`, `lock_api 0.4.14`, `log 0.4.34`, `meshopt 0.6.2`, `minifb 0.28.0`, `naga 24.0.0`, `naga 30.0.1`, `naga-types 30.0.1`, `num-traits 0.2.19`, `once_cell 1.21.4`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `pkg-config 0.3.34`, `png 0.17.16`, `png 0.18.1`, `polycool 0.4.0`, `presser 0.3.1`, `proc-macro2 1.0.107`, `profiling 1.0.18`, `quote 1.0.47`, `range-alloc 0.1.5`, `rayon 1.12.0`, `rayon-core 1.13.0`, `renderdoc-sys 1.1.0`, `rustversion 1.0.23`, `scopeguard 1.2.0`, `serde 1.0.229`, `serde_core 1.0.229`, `serde_derive 1.0.229`, `serde_json 1.0.154`, `serde_spanned 1.1.3`, `sha2 0.10.9`, `shlex 2.0.1`, `siphasher 1.0.4`, `smallvec 1.16.5`, `smol_str 0.2.2`, `stable_deref_trait 1.2.1`, `static_assertions 1.1.0`, `syn 2.0.119`, `syn 3.0.9`, `tempfile 3.27.0`, `thiserror 1.0.69`, `thiserror 2.0.21`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.21`, `toml 1.2.1+spec-1.1.0`, `toml_datetime 1.1.3+spec-1.1.0`, `toml_parser 1.1.5+spec-1.1.0`, `toml_writer 1.2.0+spec-1.1.0`, `ttf-parser 0.25.1`, `typenum 1.20.1`, `unicode-segmentation 1.13.3`, `unicode-width 0.1.14`, `unicode-xid 0.2.6`, `url 2.5.8`, `web-time 1.1.0`, `webbrowser 1.2.6`, `weezl 0.1.12`, `wgpu 24.0.5`, `wgpu 30.0.1`, `wgpu-core 24.0.5`, `wgpu-core 30.0.1`, `wgpu-core-deps-windows-linux-android 30.0.1`, `wgpu-hal 24.0.4`, `wgpu-hal 30.0.1`, `wgpu-naga-bridge 30.0.1`, `wgpu-types 24.0.0`, `wgpu-types 30.0.1`, `windows 0.58.0`, `windows 0.62.2`, `windows-collections 0.3.2`, `windows-core 0.58.0`, `windows-core 0.62.2`, `windows-future 0.3.2`, `windows-implement 0.58.0`, `windows-implement 0.60.2`, `windows-interface 0.58.0`, `windows-interface 0.59.3`, `windows-link 0.2.1`, `windows-numerics 0.3.1`, `windows-result 0.2.0`, `windows-result 0.4.1`, `windows-strings 0.1.0`, `windows-strings 0.5.1`, `windows-sys 0.52.0`, `windows-sys 0.59.0`, `windows-sys 0.61.2`, `windows-targets 0.52.6`, `windows-threading 0.2.1`, `windows_x86_64_msvc 0.52.6`
 
-### MIT (23)
+### MIT (25)
 
-`cfg_aliases 0.2.2`, `core_maths 0.1.1`, `fax 0.2.7`, `generic-array 0.14.7`, `glutin-winit 0.5.0`, `libm 0.2.16`, `memoffset 0.9.1`, `ordered-float 4.6.0`, `rfd 0.15.4`, `simd-adler32 0.3.10`, `soundfont 0.1.0`, `strum 0.26.3`, `strum_macros 0.26.4`, `synstructure 0.14.0`, `tiff 0.11.3`, `tracing 0.1.44`, `tracing-attributes 0.1.31`, `tracing-core 0.1.36`, `winnow 1.0.5`, `winresource 0.1.34`, `xml-rs 0.8.29`, `zip 2.6.1`, `zmij 1.0.23`
+`cfg_aliases 0.2.2`, `core_maths 0.1.1`, `fax 0.2.7`, `float-cmp 0.10.0`, `generic-array 0.14.7`, `glutin-winit 0.5.0`, `libm 0.2.16`, `memoffset 0.9.1`, `ordered-float 4.6.0`, `rfd 0.15.4`, `simd-adler32 0.3.10`, `soundfont 0.1.0`, `strict-num 0.1.1`, `strum 0.26.3`, `strum_macros 0.26.4`, `synstructure 0.14.0`, `tiff 0.11.3`, `tracing 0.1.44`, `tracing-attributes 0.1.31`, `tracing-core 0.1.36`, `winnow 1.0.5`, `winresource 0.1.34`, `xml-rs 0.8.29`, `zip 2.6.1`, `zmij 1.0.23`
 
 ### Unicode-3.0 (18)
 
 `icu_collections 2.4.0`, `icu_locale_core 2.4.0`, `icu_normalizer 2.4.0`, `icu_normalizer_data 2.4.0`, `icu_properties 2.4.0`, `icu_properties_data 2.4.0`, `icu_provider 2.4.0`, `litemap 0.8.3`, `potential_utf 0.1.6`, `tinystr 0.8.5`, `writeable 0.6.4`, `yoke 0.8.4`, `yoke-derive 0.8.4`, `zerofrom 0.1.8`, `zerofrom-derive 0.1.8`, `zerotrie 0.2.5`, `zerovec 0.11.9`, `zerovec-derive 0.11.7`
 
+### Apache-2.0 OR MIT (17)
+
+`autocfg 1.5.1`, `bit-set 0.10.0`, `bit-set 0.8.0`, `bit-vec 0.8.0`, `bit-vec 0.9.1`, `equivalent 1.0.3`, `fastrand 2.5.0`, `idna_adapter 1.2.2`, `indexmap 2.14.2`, `kurbo 0.13.1`, `nohash-hasher 0.2.0`, `pin-project-lite 0.2.17`, `rustc-hash 2.1.3`, `svgtypes 0.16.2`, `utf8_iter 1.1.0`, `utf_types 1.0.0`, `uuid 1.29.0`
+
 ### Apache-2.0 (14)
 
 `ab_glyph 0.2.32`, `ab_glyph_rasterizer 0.1.10`, `codespan-reporting 0.11.1`, `codespan-reporting 0.13.1`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `owned_ttf_parser 0.25.1`, `spirv 0.3.0+sdk-1.3.268.0`, `spirv 0.4.0+sdk-1.4.341.0`, `winit 0.30.13`, `zopfli 0.8.4`
-
-### Apache-2.0 OR MIT (14)
-
-`autocfg 1.5.1`, `bit-set 0.10.0`, `bit-set 0.8.0`, `bit-vec 0.8.0`, `bit-vec 0.9.1`, `equivalent 1.0.3`, `idna_adapter 1.2.2`, `indexmap 2.14.2`, `nohash-hasher 0.2.0`, `pin-project-lite 0.2.17`, `rustc-hash 2.1.3`, `utf8_iter 1.1.0`, `utf_types 1.0.0`, `uuid 1.29.0`
 
 ### MIT/Apache-2.0 (7)
 
@@ -88,6 +107,10 @@ refuses to build a package that contains any.
 ### BSD-2-Clause OR Apache-2.0 OR MIT (2)
 
 `zerocopy 0.8.63`, `zerocopy-derive 0.8.63`
+
+### BSD-3-Clause (2)
+
+`tiny-skia 0.12.0`, `tiny-skia-path 0.12.0`
 
 ### BSD-3-Clause OR Apache-2.0 (2)
 
@@ -124,6 +147,10 @@ refuses to build a package that contains any.
 ### Apache-2.0 AND MIT (1)
 
 `dpi 0.1.2`
+
+### BSD-2-Clause (1)
+
+`arrayref 0.3.9`
 
 ### CC0-1.0 (1)
 

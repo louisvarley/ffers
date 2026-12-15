@@ -181,6 +181,14 @@ impl App {
             self.listening = None;
             self.confirm_reset = false;
         }
+        // "Classic" and "Modern" also name the two ways to play.
+        ui.label(
+            RichText::new(
+                "Controls are chosen on their own: every scheme works in both Classic and \
+                 Modern play.",
+            )
+            .color(DIM),
+        );
         match scheme {
             Scheme::Classic => readonly_list(ui, false),
             Scheme::Modern => readonly_list(ui, true),

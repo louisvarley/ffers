@@ -77,6 +77,11 @@ const TIERS: [Tier; 3] = [Tier::Frontier, Tier::Settled, Tier::Advanced];
 
 /// The colour map slot of a surface's texture on this kind of world, built to
 /// this level of technology.
+/// A texture slot that is always installed, for ground meshes that sample none.
+pub(crate) fn plain_slot(climate: Climate, tier: Tier) -> u32 {
+    slot(Surface::Paving, climate, tier)
+}
+
 fn slot(surface: Surface, climate: Climate, tier: Tier) -> u32 {
     let climate = CLIMATES.iter().position(|&c| c == climate).unwrap_or(0) as u32;
     FLOOR_SLOT + (climate * 3 + tier as u32) * 16 + surface as u32
@@ -92,8 +97,16 @@ pub enum Shown {
 }
 
 impl Shown {
+    /// A surface within this range keeps its detailed model, in metres.
+    pub(crate) const CLOSE: f64 = 200.0;
     /// Where the detailed shapes give way to the plain ones, metres.
     pub const DETAIL: f64 = 450.0;
+
+    /// The two LOD meshes share a square, so they must use the same bound.
+    pub(crate) fn at_square(self, range: f64) -> bool {
+        let footprint = CHUNK * (0.5_f64).sqrt();
+        self.at(range - (Self::CLOSE + footprint - Self::DETAIL).max(0.0))
+    }
 
     /// Whether this one is drawn `range` metres off.
     pub fn at(self, range: f64) -> bool {
@@ -121,8 +134,10 @@ pub struct Chunk {
 
 impl Chunk {
     /// This ground with each point's height replaced by `height` of its east,
-    /// up and north metres.
+    /// up and north metres. Ground that does not move keeps its mesh, so it is
+    /// not sent to the GPU again.
     pub fn raised(&self, height: impl Fn(f64, f64, f64) -> f64) -> Chunk {
+        let mut moved = false;
         let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
         let vertices: Vec<MeshVertex> = self
             .mesh
@@ -131,7 +146,9 @@ impl Chunk {
             .map(|vertex| {
                 let mut vertex = *vertex;
                 let [x, y, z] = vertex.position.map(f64::from);
-                vertex.position[1] = height(self.middle[0] + x, y, self.middle[1] + z) as f32;
+                let raised = height(self.middle[0] + x, y, self.middle[1] + z) as f32;
+                moved |= (raised - vertex.position[1]).abs() > 0.005;
+                vertex.position[1] = raised;
                 for k in 0..3 {
                     bounds[0][k] = bounds[0][k].min(vertex.position[k]);
                     bounds[1][k] = bounds[1][k].max(vertex.position[k]);
@@ -144,9 +161,68 @@ impl Chunk {
             far: self.far,
             shown: self.shown,
             slot: self.slot,
-            mesh: Arc::new(StaticMesh { vertices, bounds }),
+            mesh: if moved {
+                Arc::new(StaticMesh { vertices, bounds })
+            } else {
+                Arc::clone(&self.mesh)
+            },
         }
     }
+}
+
+/// [`Chunk::raised`] for a whole town, shared among the processors: a port's
+/// town has millions of points of ground, too many for one in one frame.
+pub fn raise_all(chunks: &[Chunk], height: impl Fn(f64, f64, f64) -> f64 + Sync) -> Vec<Chunk> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    raise_on(workers, chunks, height)
+}
+
+/// [`raise_all`] on at most `workers` threads, to leave the rest to the frame.
+pub fn raise_on(
+    workers: usize,
+    chunks: &[Chunk],
+    height: impl Fn(f64, f64, f64) -> f64 + Sync,
+) -> Vec<Chunk> {
+    raise_with(workers, false, chunks, height)
+}
+
+/// [`raise_on`] for work done behind the frame: its threads run below normal priority.
+pub fn raise_in_background(
+    workers: usize,
+    chunks: &[Chunk],
+    height: impl Fn(f64, f64, f64) -> f64 + Sync,
+) -> Vec<Chunk> {
+    raise_with(workers, true, chunks, height)
+}
+
+fn raise_with(
+    workers: usize,
+    background: bool,
+    chunks: &[Chunk],
+    height: impl Fn(f64, f64, f64) -> f64 + Sync,
+) -> Vec<Chunk> {
+    let workers = workers.max(1);
+    let share = chunks.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let height = &height;
+        let parts: Vec<_> = chunks
+            .chunks(share)
+            .map(|part| {
+                scope.spawn(move || {
+                    if background {
+                        ffe_render::lower_thread_priority();
+                    }
+                    part.iter()
+                        .map(|chunk| chunk.raised(height))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("lifting ground"))
+            .collect()
+    })
 }
 
 /// Ground is split into squares this wide, each lifted and culled by itself.
@@ -162,6 +238,10 @@ const TILE: f64 = 16.0;
 struct Corner {
     at: [f64; 2],
     uv: [f64; 2],
+    /// Where the point lies on its paving, east and north of its middle, and the
+    /// paving's half sizes: what the ground blown over its edges is measured by.
+    /// A negative second half means a disc; all zero, no edges.
+    edge: [f64; 4],
 }
 
 /// Vertices gathered by kind and square, to be one mesh each.
@@ -226,11 +306,32 @@ fn push(
                 colour: [tint[0] * worn, tint[1] * worn, tint[2] * worn, 1.0],
                 landscape: ffe_render::CITY_FLOOR,
                 uv: corner.uv.map(|v| v as f32),
-                canopy: 0.0,
-                terrain_y: 0.0,
-                relief: [0.0; 3],
+                canopy: corner.edge[0] as f32,
+                terrain_y: corner.edge[1] as f32,
+                relief: [corner.edge[2] as f32, corner.edge[3] as f32, 0.0],
             }
         }));
+}
+
+/// The same ground with its world's loose cover blown over its edges: 1 snow,
+/// 2 red dust, 3 soil, 4 grey grit.
+pub fn drifted(chunks: Vec<Chunk>, cover: u8) -> Vec<Chunk> {
+    chunks
+        .into_iter()
+        .map(|chunk| {
+            let mut vertices = chunk.mesh.vertices.clone();
+            for vertex in vertices.iter_mut().filter(|v| v.relief[0] > 0.0) {
+                vertex.relief[2] = f32::from(cover);
+            }
+            Chunk {
+                mesh: Arc::new(StaticMesh {
+                    vertices,
+                    bounds: chunk.mesh.bounds,
+                }),
+                ..chunk
+            }
+        })
+        .collect()
 }
 
 fn chunks(squares: Squares, climate: Climate, tier: Tier) -> Vec<Chunk> {
@@ -255,6 +356,227 @@ fn chunks(squares: Squares, climate: Climate, tier: Tier) -> Vec<Chunk> {
         .collect()
 }
 
+/// The plan of something standing that loose cover heaps up against.
+#[derive(Clone, Copy, Debug)]
+pub struct Footing {
+    pub at: [f64; 2],
+    /// Half its width and depth; for a round thing both are its radius.
+    pub half: [f64; 2],
+    /// The turn of its width from east towards north, radians.
+    pub yaw: f64,
+    pub round: bool,
+}
+
+impl Footing {
+    /// The points round its wall, each with the way out from it.
+    fn outline(&self, span: f64) -> Vec<([f64; 2], [f64; 2])> {
+        let (sin, cos) = self.yaw.sin_cos();
+        let place = |[x, z]: [f64; 2]| {
+            [
+                self.at[0] + x * cos - z * sin,
+                self.at[1] + x * sin + z * cos,
+            ]
+        };
+        let turned = |[x, z]: [f64; 2]| [x * cos - z * sin, x * sin + z * cos];
+        let mut points = Vec::new();
+        let [a, b] = self.half;
+        if self.round {
+            let count = ((std::f64::consts::TAU * a / span) as usize).clamp(10, 64);
+            for k in 0..count {
+                let angle = std::f64::consts::TAU * k as f64 / count as f64;
+                let out = [angle.cos(), angle.sin()];
+                points.push(([self.at[0] + out[0] * a, self.at[1] + out[1] * a], out));
+            }
+            return points;
+        }
+        // Along each side in turn, rounding the corner after it.
+        let sides = [
+            ([a, -b], [a, b], 0.0),
+            ([a, b], [-a, b], 0.25),
+            ([-a, b], [-a, -b], 0.5),
+            ([-a, -b], [a, -b], 0.75),
+        ];
+        for (from, to, turn) in sides {
+            let angle = std::f64::consts::TAU * turn;
+            let out = turned([angle.cos(), angle.sin()]);
+            let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+            let count = (length / span).ceil().max(1.0) as usize;
+            for k in 0..=count {
+                let t = k as f64 / count as f64;
+                let at = [
+                    from[0] + (to[0] - from[0]) * t,
+                    from[1] + (to[1] - from[1]) * t,
+                ];
+                points.push((place(at), out));
+            }
+            let mid = angle + std::f64::consts::FRAC_PI_4;
+            points.push((place(to), turned([mid.cos(), mid.sin()])));
+        }
+        points
+    }
+}
+
+/// Whether `at` is under one of the glass `domes` (middle and radius).
+pub fn indoors(domes: &[([f64; 2], f64)], at: [f64; 2]) -> bool {
+    domes
+        .iter()
+        .any(|(middle, radius)| (at[0] - middle[0]).hypot(at[1] - middle[1]) < *radius)
+}
+
+/// One line out from a wall: each point's place, height and normal.
+type Section = [([f64; 2], f64, [f64; 3]); RINGS];
+
+/// Points across a bank, from the wall outwards.
+const RINGS: usize = 5;
+
+/// What a bank is made of and lies on.
+pub struct Heaps<'a> {
+    /// The kind of loose cover, as in [`drifted`].
+    pub cover: u8,
+    /// The colour of this world's level ground.
+    pub colour: [f32; 3],
+    /// The glass domes' middles and radii: nothing blows in under them.
+    pub domes: &'a [([f64; 2], f64)],
+}
+
+/// Snow or dust heaped against the walls of what stands in it. Only the loose
+/// covers bank up; the rest give nothing. `body` gives a point's place in the
+/// planet's own frame (east, up, north metres), so the heap carries the same
+/// pattern as the ground it lies on.
+pub fn banks(
+    footings: &[Footing],
+    heaps: Heaps<'_>,
+    climate: Climate,
+    tier: Tier,
+    ground: impl Fn([f64; 2]) -> Option<f64>,
+    body: impl Fn([f64; 3]) -> [f64; 3],
+) -> Vec<Chunk> {
+    /// How far a bank stands over the ground, to clear the paving.
+    const LIFT: f64 = 0.35;
+    /// The ground's pattern repeats over this far.
+    const PERIOD: f64 = 32_768.0;
+    // How high each kind of cover heaps, how wide, and how finely it is drawn.
+    let (height, spread, span) = match heaps.cover {
+        1 => (2.1, 1.0, 3.2),
+        2 => (0.8, 0.55, 4.5),
+        4 => (0.5, 0.45, 4.5),
+        5 => (1.0, 0.65, 4.5),
+        _ => return Vec::new(),
+    };
+    let [r, g, b] = heaps.colour;
+    let mut squares = std::collections::BTreeMap::<(i32, i32), Vec<MeshVertex>>::new();
+    for footing in footings {
+        let Some(under) = ground(footing.at) else {
+            continue;
+        };
+        let square = footing.at.map(|v| (v / CHUNK).floor() as i32);
+        let origin = square.map(|v| (f64::from(v) + 0.5) * CHUNK);
+        let base = body([origin[0], 0.0, origin[1]]);
+        let phase = base.map(|v| v.rem_euclid(PERIOD));
+        // A rounded section round the wall: against it, over the shoulder and
+        // down to long tongues trailed away on the flat.
+        let outline = footing.outline(span);
+        let walled: Vec<bool> = outline
+            .iter()
+            .map(|&(at, _)| !indoors(heaps.domes, at))
+            .collect();
+        let lines: Vec<Section> = outline
+            .into_iter()
+            .map(|(at, out)| {
+                let heap = 0.55 + 0.9 * blotches(at, 9.0) + 0.35 * (blotches(at, 3.5) - 0.5);
+                let tongue = blotches(at, 13.0);
+                let run = spread * (3.6 + 2.4 * heap + 9.0 * tongue * tongue * tongue);
+                let reach = [-0.3, 0.12 * run, 0.34 * run, 0.62 * run, run];
+                let mut rise = [1.0, 0.86, 0.46, 0.15, 0.0].map(|v| LIFT + height * heap * v);
+                // The far edge sinks into the ground, leaving no step to
+                // throw a shadow.
+                rise[RINGS - 1] = -0.25;
+                std::array::from_fn(|k| {
+                    let (a, b) = (k.saturating_sub(1), (k + 1).min(RINGS - 1));
+                    // Its far edge is lit as the flat ground it runs into.
+                    let slope = if k == RINGS - 1 {
+                        0.0
+                    } else {
+                        (rise[a] - rise[b]) / (reach[b] - reach[a]).max(0.5)
+                    };
+                    let normal = [out[0] * slope, 1.0, out[1] * slope];
+                    let length = (1.0 + slope * slope).sqrt();
+                    let mut place = [at[0] + out[0] * reach[k], at[1] + out[1] * reach[k]];
+                    // Where it would spread under a dome, it stops at the glass.
+                    for (middle, radius) in heaps.domes {
+                        let off = [place[0] - middle[0], place[1] - middle[1]];
+                        let far = off[0].hypot(off[1]);
+                        let rim = radius + 0.2;
+                        if k > 0 && far < rim && far > 1.0e-6 {
+                            place = [0, 1].map(|i| middle[i] + off[i] / far * rim);
+                        }
+                    }
+                    (place, rise[k], normal.map(|v| v / length))
+                })
+            })
+            .collect();
+        let vertex = |(at, y, normal): ([f64; 2], f64, [f64; 3])| {
+            let y = ground(at).unwrap_or(under) + y;
+            let own = body([at[0], y, at[1]]);
+            let wrapped: [f32; 3] = std::array::from_fn(|k| (phase[k] + own[k] - base[k]) as f32);
+            MeshVertex {
+                position: [
+                    (at[0] - origin[0]) as f32,
+                    y as f32,
+                    (at[1] - origin[1]) as f32,
+                ],
+                normal: normal.map(|v| v as f32),
+                colour: [r, g, b, 1.0],
+                landscape: ffe_render::CITY_FLOOR,
+                uv: [wrapped[0], wrapped[2]],
+                canopy: 0.0,
+                terrain_y: wrapped[1],
+                relief: [1.0, -1.0, HEAPED],
+            }
+        };
+        let vertices = squares.entry((square[0], square[1])).or_default();
+        for k in 0..lines.len() {
+            let next = (k + 1) % lines.len();
+            if !walled[k] || !walled[next] {
+                continue;
+            }
+            let (a, b) = (lines[k], lines[next]);
+            for ring in 0..RINGS - 1 {
+                let quad = [
+                    vertex(a[ring]),
+                    vertex(a[ring + 1]),
+                    vertex(b[ring + 1]),
+                    vertex(b[ring]),
+                ];
+                vertices.extend([quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
+            }
+        }
+    }
+    squares
+        .into_iter()
+        .filter(|(_, vertices)| !vertices.is_empty())
+        .map(|((east, north), vertices)| {
+            let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+            for vertex in &vertices {
+                for k in 0..3 {
+                    bounds[0][k] = bounds[0][k].min(vertex.position[k]);
+                    bounds[1][k] = bounds[1][k].max(vertex.position[k]);
+                }
+            }
+            Chunk {
+                middle: [east, north].map(|v| (f64::from(v) + 0.5) * CHUNK),
+                far: 1_100.0,
+                shown: Shown::Always,
+                slot: slot(Surface::Paving, climate, tier),
+                mesh: Arc::new(StaticMesh { vertices, bounds }),
+            }
+        })
+        .collect()
+}
+
+/// The cover mark the shader reads as a heap, shaded as the ground is.
+const HEAPED: f32 = 11.0;
+
 /// The meshes of the flat parts among `parts`. `ground` gives the land's height
 /// at a point (east, north metres), or `None` where nothing can be laid.
 pub fn build<'a>(
@@ -262,6 +584,29 @@ pub fn build<'a>(
     climate: Climate,
     tier: Tier,
     ground: impl Fn([f64; 2]) -> Option<f64>,
+) -> Vec<Chunk> {
+    build_with_offset(parts, climate, tier, ground, |surface, index| {
+        // A hair apart, so two crossing pieces of one kind do not fight.
+        surface.height() + 0.01 * (index % 4) as f64
+    })
+}
+
+/// Port yards share the finished plane that their buildings stand on.
+pub(crate) fn port_yards<'a>(
+    parts: impl Iterator<Item = &'a Part>,
+    climate: Climate,
+    tier: Tier,
+    height: f64,
+) -> Vec<Chunk> {
+    build_with_offset(parts, climate, tier, |_| Some(height), |_, _| 0.0)
+}
+
+fn build_with_offset<'a>(
+    parts: impl Iterator<Item = &'a Part>,
+    climate: Climate,
+    tier: Tier,
+    ground: impl Fn([f64; 2]) -> Option<f64>,
+    offset: impl Fn(Surface, usize) -> f64,
 ) -> Vec<Chunk> {
     let mut squares = Squares::new();
     for (index, part) in parts.enumerate() {
@@ -271,8 +616,7 @@ pub fn build<'a>(
         let Some(surface) = Surface::of(part.material) else {
             continue;
         };
-        // A hair apart, so two crossing pieces of one kind do not fight.
-        let height = surface.height() + 0.01 * (index % 4) as f64;
+        let height = offset(surface, index);
         let tint = match part.material {
             Material::Field(kind) => [
                 [1.0, 1.0, 1.0],
@@ -334,7 +678,10 @@ pub fn roads(
     ground: impl Fn([f64; 2]) -> Option<f64>,
 ) -> Vec<Chunk> {
     /// The longest length of ribbon between two samples of the ground.
-    const SPAN: f64 = 12.0;
+    const SPAN: f64 = 6.0;
+    // The retained terrain triangulates its own samples. Leave room for that
+    // interpolation between the road's samples, particularly at grazing angles.
+    const ROAD_CLEARANCE: f64 = 0.30;
     let tint = soil(grime);
     let mut squares = Squares::new();
     for (index, route) in routes.iter().enumerate() {
@@ -371,10 +718,16 @@ pub fn roads(
                         line[i][1] + left[1] * half * side,
                     ],
                     uv: [0.5 - 0.5 * side, walked / TILE],
+                    // Only its sides have edges: its ends meet other roads.
+                    edge: if surface == Surface::Track {
+                        [0.0; 4]
+                    } else {
+                        [side * half, walked, half, 10_000.0]
+                    },
                 })
             })
             .collect();
-        let height = surface.height() + 0.008 * (index % 5) as f64;
+        let height = surface.height() + ROAD_CLEARANCE + 0.008 * (index % 5) as f64;
         for pair in edges.windows(2) {
             let ([a, b], [c, d]) = (pair[0], pair[1]);
             push(&mut squares, surface, [a, c, d], height, tint, &ground);
@@ -402,9 +755,10 @@ pub fn roads(
                 } else {
                     [at[0] / TILE, at[1] / TILE]
                 },
+                edge: [0.0; 4],
             }
         };
-        let height = Surface::Junction.height() + 0.006 * (index % 3) as f64;
+        let height = Surface::Junction.height() + ROAD_CLEARANCE + 0.006 * (index % 3) as f64;
         for side in 0..SIDES {
             let turn = |k: usize| std::f64::consts::TAU * k as f64 / SIDES as f64;
             let triangle = [
@@ -416,6 +770,78 @@ pub fn roads(
         }
     }
     chunks(squares, climate, tier)
+}
+
+/// The pool of light under each lamp that stands: `(place, tall)` in east and
+/// north metres. Sodium amber, or the soft white of high technology; it shows
+/// only after dark.
+pub fn lamplight(
+    lamps: impl Iterator<Item = ([f64; 2], bool)>,
+    climate: Climate,
+    tier: Tier,
+    ground: impl Fn([f64; 2]) -> Option<f64>,
+) -> Vec<Chunk> {
+    /// How far above the ground a pool lies: clear of every kind of paving.
+    const LIFT: f64 = 0.66;
+    let light = if tier == Tier::Advanced {
+        [0.74, 0.70, 0.62]
+    } else {
+        [0.80, 0.52, 0.22]
+    };
+    let mut squares = std::collections::BTreeMap::<(i32, i32), Vec<MeshVertex>>::new();
+    for (at, tall) in lamps {
+        let Some(under) = ground(at) else {
+            continue;
+        };
+        let radius = if tall { 17.0 } else { 13.0 };
+        let square = at.map(|v| (v / CHUNK).floor() as i32);
+        let origin = square.map(|v| (f64::from(v) + 0.5) * CHUNK);
+        let corner = |i: i32, j: i32| {
+            let uv = [f64::from(i - 1), f64::from(j - 1)];
+            let place = [at[0] + uv[0] * radius, at[1] + uv[1] * radius];
+            MeshVertex {
+                position: [
+                    (place[0] - origin[0]) as f32,
+                    (ground(place).unwrap_or(under) + LIFT) as f32,
+                    (place[1] - origin[1]) as f32,
+                ],
+                normal: [0.0, 1.0, 0.0],
+                colour: [light[0], light[1], light[2], 1.0],
+                landscape: ffe_render::CITY_POOL,
+                uv: uv.map(|v| v as f32),
+                canopy: 0.0,
+                terrain_y: 0.0,
+                relief: [0.0; 3],
+            }
+        };
+        let vertices = squares.entry((square[0], square[1])).or_default();
+        // Two squares each way, so the pool bends with the ground.
+        for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (a, b) = (corner(i, j), corner(i + 1, j));
+            let (c, d) = (corner(i, j + 1), corner(i + 1, j + 1));
+            vertices.extend([a, c, d, a, d, b]);
+        }
+    }
+    squares
+        .into_iter()
+        .map(|((east, north), vertices)| {
+            let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
+            for vertex in &vertices {
+                for k in 0..3 {
+                    bounds[0][k] = bounds[0][k].min(vertex.position[k]);
+                    bounds[1][k] = bounds[1][k].max(vertex.position[k]);
+                }
+            }
+            Chunk {
+                middle: [east, north].map(|v| (f64::from(v) + 0.5) * CHUNK),
+                far: 5_000.0,
+                shown: Shown::Always,
+                // Never sampled; a slot that is always installed.
+                slot: slot(Surface::Paving, climate, tier),
+                mesh: Arc::new(StaticMesh { vertices, bounds }),
+            }
+        })
+        .collect()
 }
 
 /// A flat part as triangles short enough to follow the ground, with their texture places.
@@ -435,12 +861,18 @@ fn pieces(part: &Part, surface: Surface) -> Vec<[Corner; 3]> {
             Surface::Pad => [x / width + 0.5, z / depth + 0.5],
             _ => [x / TILE, z / TILE],
         };
+        let edge = match surface {
+            Surface::Field | Surface::Track => [0.0; 4],
+            _ if part.shape == Shape::Disc => [x, z, width * 0.5, -1.0],
+            _ => [x, z, width * 0.5, depth * 0.5],
+        };
         Corner {
             at: [
                 part.at[0] + x * cos - z * sin,
                 part.at[1] + x * sin + z * cos,
             ],
             uv,
+            edge,
         }
     };
     let mut out = Vec::new();
@@ -501,7 +933,15 @@ struct Style {
     field: [f32; 3],
     /// Metal decking rather than laid stone and asphalt.
     deck: bool,
-    snow: f32,
+    /// Rime or blown dust settling on the stone, 0..1, and its colour.
+    cover: f32,
+    cover_tint: [f32; 3],
+    /// Hairline cracks in old paving, 0..1.
+    cracks: f32,
+    /// How polished the stone is, 0..1.
+    polish: f32,
+    /// Oil and soot stains, 0..1.
+    grime: f32,
 }
 
 fn style(climate: Climate) -> Style {
@@ -515,7 +955,11 @@ fn style(climate: Climate) -> Style {
             mark: [210.0, 168.0, 44.0],
             field: [84.0, 116.0, 56.0],
             deck: false,
-            snow: 0.0,
+            cover: 0.0,
+            cover_tint: [180.0, 180.0, 176.0],
+            cracks: 0.0,
+            polish: 0.0,
+            grime: 0.12,
         },
         Climate::Hot => Style {
             paving: [128.0, 114.0, 96.0],
@@ -526,7 +970,11 @@ fn style(climate: Climate) -> Style {
             mark: [218.0, 118.0, 40.0],
             field: [146.0, 122.0, 72.0],
             deck: false,
-            snow: 0.0,
+            cover: 0.55,
+            cover_tint: [188.0, 162.0, 120.0],
+            cracks: 0.08,
+            polish: 0.0,
+            grime: 0.16,
         },
         Climate::Frozen => Style {
             paving: [158.0, 168.0, 180.0],
@@ -537,7 +985,11 @@ fn style(climate: Climate) -> Style {
             mark: [222.0, 134.0, 52.0],
             field: [178.0, 190.0, 200.0],
             deck: false,
-            snow: 0.5,
+            cover: 0.60,
+            cover_tint: [208.0, 218.0, 228.0],
+            cracks: 0.05,
+            polish: 0.0,
+            grime: 0.06,
         },
         Climate::Airless => Style {
             paving: [96.0, 98.0, 104.0],
@@ -548,7 +1000,11 @@ fn style(climate: Climate) -> Style {
             mark: [222.0, 128.0, 44.0],
             field: [112.0, 108.0, 102.0],
             deck: true,
-            snow: 0.0,
+            cover: 0.28,
+            cover_tint: [150.0, 145.0, 138.0],
+            cracks: 0.10,
+            polish: 0.0,
+            grime: 0.12,
         },
     }
 }
@@ -588,10 +1044,46 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0))
 }
 
+/// A world's weathering on its stone: rime or dust lying in drifts, cracks
+/// wandering through old paving, grime in the hollows and the polish of a
+/// high-technology finish.
+fn weathered(colour: [f32; 3], style: &Style, tier: Tier, x: usize, y: usize) -> [f32; 3] {
+    let cracks = match tier {
+        Tier::Frontier => style.cracks + 0.35,
+        _ => style.cracks,
+    };
+    let polish = match tier {
+        Tier::Advanced => 0.55,
+        _ => style.polish,
+    };
+    let grime = match tier {
+        Tier::Advanced => style.grime * 0.4,
+        _ => style.grime,
+    };
+    let mut out = colour;
+    if style.cover > 0.0 {
+        let drift = noise(x, y, 6, 61) * 0.6 + noise(x, y, 23, 62) * 0.4;
+        let lying = ((drift - 0.42) / 0.30).clamp(0.0, 1.0);
+        out = mix(out, style.cover_tint, style.cover * lying * 0.6);
+    }
+    if cracks > 0.0 {
+        let wander = (noise(x, y, 4, 63) - 0.5) * 26.0;
+        let row = (y as f32 + wander).max(0.0) as usize;
+        let fold = (noise(x, row, 48, 64) - 0.5).abs();
+        if fold < 0.015 {
+            out = shade(out, 1.0 - cracks.min(1.0) * 0.55);
+        }
+    }
+    out = shade(out, 1.0 - grime * noise(x, y, 12, 65) * 0.5);
+    mix(out, shade(out, 1.10), polish)
+}
+
 /// Slabs or plates `side` texels wide: their joints, bevels and rivets.
 fn panels(colour: [f32; 3], x: usize, y: usize, side: usize, deck: bool) -> [f32; 3] {
     let (px, py) = (x % side, y % side);
-    let tone = 0.88 + 0.24 * hash(x / side, y / side, side);
+    // Slabs differ only a little: the texture repeats, and a strong one would
+    // show as a pattern.
+    let tone = 0.96 + 0.08 * hash(x / side, y / side, side);
     let mut out = shade(colour, tone);
     if px < 3 || py < 3 {
         return shade(out, 0.66);
@@ -720,7 +1212,7 @@ fn road_texel(
 
 fn texel(surface: Surface, style: &Style, tier: Tier, x: usize, y: usize) -> [f32; 3] {
     let grain = 0.93 + 0.14 * hash(x, y, 1);
-    let blotch = 0.9 + 0.2 * noise(x, y, 8, 2);
+    let blotch = 0.95 + 0.1 * noise(x, y, 8, 2);
     let (u, v) = (x as f32 / SIDE as f32, y as f32 / SIDE as f32);
     let mut out = match surface {
         Surface::Paving => panels(style.paving, x, y, 128, style.deck),
@@ -777,14 +1269,8 @@ fn texel(surface: Surface, style: &Style, tier: Tier, x: usize, y: usize) -> [f3
         }
     };
     out = shade(out, grain * blotch);
-    // Drifts lie on everything but the swept roads.
-    let road = matches!(
-        surface,
-        Surface::Road | Surface::Avenue | Surface::Approach | Surface::Junction
-    );
-    if style.snow > 0.0 && !road {
-        let drift = (noise(x, y, 4, 11) * 0.7 + noise(x, y, 32, 12) * 0.3 - 0.52) * 5.0;
-        out = mix(out, [224.0, 230.0, 238.0], drift.min(style.snow * 1.6));
+    if matches!(surface, Surface::Paving | Surface::Pad) {
+        out = weathered(out, style, tier, x, y);
     }
     out
 }
@@ -825,6 +1311,17 @@ pub fn texture(slot: u32) -> ffe_render::ColourMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_corner_keeps_its_square_detailed() {
+        let corner = CHUNK * (0.5_f64).sqrt();
+        let just_inside = Shown::CLOSE + corner - 1.0;
+        let just_outside = Shown::CLOSE + corner + 1.0;
+        assert!(Shown::Near.at_square(just_inside));
+        assert!(!Shown::Far.at_square(just_inside));
+        assert!(Shown::Far.at_square(just_outside));
+        assert!(!Shown::Near.at_square(just_outside));
+    }
 
     fn flat(material: Material, shape: Shape, size: [f64; 2], yaw: f64) -> Part {
         Part {
@@ -925,8 +1422,58 @@ mod tests {
             for vertex in &chunk.mesh.vertices {
                 let east = chunk.middle[0] + f64::from(vertex.position[0]);
                 let above = f64::from(vertex.position[1]) - east * 0.05;
-                assert!((0.2..0.6).contains(&above), "{above}");
+                assert!((0.5..0.9).contains(&above), "{above}");
             }
         }
+    }
+
+    #[test]
+    fn ground_lifted_together_matches_one_by_one_and_still_ground_keeps_its_mesh() {
+        let lamps = (0..60).map(|k| ([f64::from(k) * 450.0, 0.0], false));
+        let chunks = lamplight(lamps, Climate::Temperate, Tier::Settled, |_| Some(2.0));
+        assert!(chunks.len() > 20);
+        let lift = |x: f64, y: f64, _: f64| if x < 9_000.0 { y + x * 0.001 } else { y };
+        let together = raise_all(&chunks, lift);
+        for (chunk, raised) in chunks.iter().zip(&together) {
+            assert_eq!(raised.middle, chunk.middle);
+            assert_eq!(raised.mesh.vertices, chunk.raised(lift).mesh.vertices);
+        }
+        let shared = |k: usize| Arc::ptr_eq(&chunks[k].mesh, &together[k].mesh);
+        assert!(!shared(1) && shared(chunks.len() - 1));
+    }
+
+    #[test]
+    fn each_world_weathers_its_stone_its_own_way() {
+        let mean = |climate: Climate| {
+            let style = style(climate);
+            let mut sum = [0.0; 3];
+            for y in 0..64 {
+                for x in 0..64 {
+                    let texel = weathered([100.0; 3], &style, Tier::Settled, x * 8, y * 8);
+                    for k in 0..3 {
+                        sum[k] += texel[k];
+                    }
+                }
+            }
+            sum.map(|v| v / (64.0 * 64.0))
+        };
+        let frozen = mean(Climate::Frozen);
+        let hot = mean(Climate::Hot);
+        // Rime lies pale and blue; desert dust warm.
+        assert!(frozen[2] > frozen[0], "{frozen:?}");
+        assert!(hot[0] > hot[2], "{hot:?}");
+        // High technology polishes its stone; a frontier's is older and darker.
+        let paving = |tier: Tier| {
+            let style = style(Climate::Temperate);
+            let mut sum = 0.0;
+            for y in 0..64 {
+                for x in 0..64 {
+                    sum += weathered([100.0; 3], &style, tier, x * 8, y * 8)[0];
+                }
+            }
+            sum / (64.0 * 64.0)
+        };
+        assert!(paving(Tier::Advanced) > paving(Tier::Settled));
+        assert!(paving(Tier::Frontier) < paving(Tier::Settled));
     }
 }

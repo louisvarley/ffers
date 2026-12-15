@@ -10,6 +10,7 @@ Packed by `tools/earth/pack_earth.py`; read by `ffe_core::earth`.
 | Part | Source | Licence |
 |---|---|---|
 | Land and sea (a 4096 x 2048 mask) | [Natural Earth](https://www.naturalearthdata.com/) `ne_50m_land`, 1:50m physical vectors | Public domain |
+| Thames centreline (Modern presentation) | [Natural Earth](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-rivers-lake-centerlines/) `ne_10m_rivers_lake_centerlines`, 1:10m physical vectors | Public domain |
 | Land heights (a 2048 x 1024 grid, square-root coded) | AWS Open Data "Terrain Tiles" (Mapzen), Terrarium encoding, zoom 4, [documented here](https://github.com/tilezen/joerd/blob/master/docs/data-sources.md) | Built from SRTM, GEBCO, ETOPO1 and other public sources; attribution as that page lists |
 
 Only the packed grids are kept. The shapefile and the tiles were downloaded

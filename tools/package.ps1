@@ -24,7 +24,7 @@
 param(
     [switch]$NoBuild,
     # Put the files at the zip's top level instead of inside a folder called <Name>: the layout
-    # recomplauncher.json's start.program paths (ffe-rs.exe) expect.
+    # recomplauncher.json's start.program paths (ffers.exe) expect.
     [switch]$Flat,
     # The package's name: the staged folder and the zip are called this. The default is the name the
     # release workflow publishes, `ffers-v<version>-Windows-x64`.
@@ -54,8 +54,8 @@ if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'docs') | Out-Null
 
 $files = @(
-    @{ From = 'target\release\ffe-rs.exe';       To = 'ffe-rs.exe' },
-    @{ From = 'target\release\ffe-launcher.exe'; To = 'ffe-launcher.exe' },
+    @{ From = 'target\release\ffers.exe';       To = 'ffers.exe' },
+    @{ From = 'target\release\ffelauncher.exe'; To = 'ffelauncher.exe' },
     @{ From = 'LICENSE';                         To = 'LICENSE' },
     @{ From = 'README.md';                       To = 'README.md' },
     @{ From = 'docs\CONTROLS.md';                To = 'docs\CONTROLS.md' },
@@ -71,14 +71,10 @@ foreach ($file in $files) {
     Copy-Item -LiteralPath $from -Destination (Join-Path $stage $file.To)
 }
 
-# The converted city models (ffe-tools pack-cities). Made from models the owner
-# licensed, so they are not in the repository: a build without them still works.
-$cities = Join-Path $root 'cities.bin'
-if (Test-Path -LiteralPath $cities) {
-    Copy-Item -LiteralPath $cities -Destination (Join-Path $stage 'cities.bin')
-} else {
-    Write-Warning 'No cities.bin: this package will not have the city models.'
-}
+# The art this project adds (assets), packed as asset.bin beside the game.
+$assets = Join-Path $stage 'asset.bin'
+cmd /c "cargo run --release --locked -q -p ffe-tools -- pack-assets --assets assets --out `"$assets`" 2>&1"
+if ($LASTEXITCODE -ne 0) { throw 'Could not build asset.bin from assets.' }
 
 # Third-party licences: the inventory must be current and acceptable, and the package
 # carries every linked crate's licence and notice files.
@@ -88,7 +84,7 @@ python (Join-Path $root 'tools\third-party.py') --texts (Join-Path $stage 'THIRD
 if ($LASTEXITCODE -ne 0) { throw 'Could not write THIRD_PARTY_LICENSES.txt.' }
 
 # Nothing the player supplies or the game generates may ship (CLAUDE.MD section 1).
-$forbidden = '(?i)(^|\\)(game|FMVs|saves|recordings)(\\|$)|\.(hmp|bmp|avi|raw|sf2)$|^(FIRSTENC\.EXE|MISSION\.DAT|data\.bin|music\.bin|assets\.bin)$'
+$forbidden = '(?i)(^|\\)(game|FMVs|saves|recordings)(\\|$)|\.(hmp|bmp|avi|raw|sf2)$|^(FIRSTENC\.EXE|MISSION\.DAT|data\.bin|music\.bin|assets\.bin|frontier-intro\.bin)$'
 $bad = Get-ChildItem -LiteralPath $stage -Recurse -File |
     ForEach-Object { $_.FullName.Substring($stage.Length + 1) } |
     Where-Object { $_ -match $forbidden }
@@ -98,17 +94,17 @@ if ($bad) { throw "Refusing to package player data or generated files: $($bad -j
 ffe-rs $version (Windows x64)
 
 1. Put an installed, supported First Encounters release in a folder named
-   "game" beside ffe-rs.exe (floppy English 1.02 or CD English 1.01). Do not put
+   "game" beside ffers.exe (floppy English 1.02 or CD English 1.01). Do not put
    only the BIN/CUE image or a patch installer there.
-2. Run ffe-launcher.exe (it checks the folder and prepares the music pack on
-   first run) or ffe-rs.exe directly. Run ffe-rs.exe --help for the options.
+2. Run ffelauncher.exe (it checks the folder and prepares the music pack on
+   first run) or ffers.exe directly. Run ffers.exe --help for the options.
 3. Controls: docs\CONTROLS.md. The README explains the launcher and the enhancements.
 4. Updates: the launcher checks GitHub for a newer release and installs it when you click
    the update button in its footer (About page > Updates). Your game folder, saves,
    recordings and settings are never touched.
 
 This package contains no original game data. Report only the build ID
-(ffe-rs.exe --version), the test number, pass or fail, and short steps.
+(ffers.exe --version), the test number, pass or fail, and short steps.
 "@ | Set-Content -LiteralPath (Join-Path $stage 'PACKAGE.txt') -Encoding utf8
 
 Get-ChildItem -LiteralPath $stage -Recurse -File |

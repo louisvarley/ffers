@@ -56,6 +56,9 @@ pub enum Reply {
     Busy,
     /// 0x98b8: every bay is taken (the record is reset).
     Full,
+    /// The port refuses the player outright: a pirate outpost has no
+    /// docking service. Port addition for the Modern outposts.
+    Unwelcome,
     /// 0x98ba (new) or 0x98bc (already granted).
     Granted(Bay),
 }
@@ -125,6 +128,13 @@ impl Starport {
         self.bay_range()
             .find(|index| self.pads[*index] == ship)
             .map(|index| index as u16)
+    }
+
+    /// Unallocated bays in this traffic record.
+    pub fn free_bays(&self) -> usize {
+        self.bay_range()
+            .filter(|&index| self.pads[index] == 0)
+            .count()
     }
 
     /// Enhancement (`enhancement-7`): take an occupied bay away from its ship

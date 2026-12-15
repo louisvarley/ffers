@@ -55,6 +55,10 @@ pub struct Damage {
     /// `player+0xc6` bit 0: F929's "Internal Fuel Tank Empty" warning latch.
     #[serde(default)]
     pub fuel_empty: bool,
+    /// Owner rule: the one-tonne low-fuel warning has been shown and has not
+    /// re-armed. Cleared when the total fuel rises above one tonne.
+    #[serde(default)]
+    pub low_fuel: bool,
     /// `DATA_008923`/`DATA_008924`: days until the next servicing failure roll.
     #[serde(default = "default_service_counters")]
     pub service_counters: [u32; 2],
@@ -78,6 +82,7 @@ impl Default for Damage {
             thrusters: None,
             engine_failed: false,
             fuel_empty: false,
+            low_fuel: false,
             service_counters: default_service_counters(),
             service_timer: source_service_timer(),
         }
@@ -195,6 +200,8 @@ pub enum SystemEvent {
     EquipmentFailure(u8),
     /// `0x98cc`: `ATTENTION: Drive Failure due to Lack of Servicing` (F934).
     DriveFailure,
+    /// The owner's low-fuel warning: one tonne of fuel left in total.
+    LowFuel,
 }
 
 impl SystemEvent {
@@ -218,6 +225,7 @@ impl SystemEvent {
                 format!("{} Failure due to Lack of Servicing", item(bit))
             }
             Self::DriveFailure => "ATTENTION: Drive Failure due to Lack of Servicing".to_owned(),
+            Self::LowFuel => "WARNING: Low fuel.".to_owned(),
         }
     }
 }

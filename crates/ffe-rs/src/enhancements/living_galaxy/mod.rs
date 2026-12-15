@@ -44,6 +44,10 @@ pub const EVENT_BUDGET: usize = 400;
 const MAX_EVENTS: usize = 96;
 /// How far around the player the director keeps systems populated (light years).
 pub const POPULATED_REACH: f64 = 16.0;
+/// How busy the traffic is: a multiplier of each system's usual numbers.
+pub const DENSITY: f64 = 1.0;
+/// The cap on active ships (all traffic) in the player's system.
+pub const MAX_SHIPS: usize = 40;
 
 /// The player's choices for the living galaxy (`config.cfg`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,29 +56,17 @@ pub struct Settings {
     pub persistent: bool,
     pub conflict: bool,
     pub radio: bool,
-    /// 0 quiet, 1 normal, 2 busy.
-    pub density: u8,
-    /// The cap on active ships (all traffic) in the player's system.
-    pub max_ships: u8,
 }
 
 impl Settings {
-    /// `e` is the switches that act now (`catalog::active`); the traffic numbers
-    /// come from `config`.
-    pub fn from_config(config: &crate::settings::Config, e: crate::settings::Enhancements) -> Self {
+    /// `e` is the active engine's feature set.
+    pub fn from_switches(e: crate::settings::Enhancements) -> Self {
         Self {
             enabled: e.living_galaxy,
             persistent: e.living_persistent,
             conflict: e.living_conflict,
             radio: e.living_radio,
-            density: config.living_density.min(2),
-            max_ships: config.living_max_ships.clamp(4, 100),
         }
-    }
-
-    /// The density multiplier: quiet, normal, busy.
-    pub fn density_factor(self) -> f64 {
-        [0.5, 1.0, 1.75][usize::from(self.density.min(2))]
     }
 }
 
@@ -371,7 +363,7 @@ pub enum Reach {
     Player,
 }
 
-/// Millimetres: ship-to-ship range (the targeting computer's 50 km).
+/// Millimetres: ship-to-ship radio range (50 km).
 pub const RADIO_NEAR: f64 = 50.0e6;
 /// Millimetres: traffic control range around the speaker (500 km).
 pub const RADIO_LOCAL: f64 = 500.0e6;

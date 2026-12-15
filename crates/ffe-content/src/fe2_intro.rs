@@ -17,6 +17,10 @@
 //!
 //! The planet command (31) has no First Encounters counterpart in the stream:
 //! its operands are read out as a [`Planet`] for the caller to draw.
+//!
+//! [`pack`] writes what was read to one file, [`PACK`], which the game can show
+//! the intro from without the Elite II folder. That file holds Elite II's own
+//! content, so it is the player's, like `data.bin`: never committed.
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -128,7 +132,7 @@ pub struct Planet {
     pub radius: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Intro {
     pub models: Vec<Model>,
     pub orbit: Scene,
@@ -150,6 +154,17 @@ fn phase(window: usize, time: u32) -> u16 {
 }
 
 impl Intro {
+    /// Which of the scenes `time` is in (the turning view between the first two counts as one
+    /// past the last), for a presentation that treats each scene's cut alike.
+    #[must_use]
+    pub fn scene_index(&self, time: u32) -> usize {
+        let moment = self.at(time);
+        self.scenes
+            .iter()
+            .position(|scene| std::ptr::eq(scene, moment.scene))
+            .unwrap_or(self.scenes.len())
+    }
+
     /// The scene at `time`; past the end the intro starts again.
     #[must_use]
     pub fn at(&self, time: u32) -> Moment<'_> {
@@ -213,8 +228,11 @@ fn material(selector: u16, colours: &[u8]) -> u16 {
         // A colour table record: its brightest slot, to which the face's shade
         // is added.
         let record = usize::from((selector & 0xe) >> 1 | (selector & 0xe0) >> 2);
-        let at = record.wrapping_sub(1) * 16 + 2;
-        return word(colours, at).map_or(0x444, |colour| colour & 0xfff);
+        // Records count from 1; record 0 names none and takes the default grey.
+        return record
+            .checked_sub(1)
+            .and_then(|index| word(colours, index * 16 + 2).ok())
+            .map_or(0x444, |colour| colour & 0xfff);
     }
     let unlit = if selector & 0x100 != 0 { 0x2000 } else { 0 };
     let inherited = if selector & 0x10 != 0 { 0x1000 } else { 0 };
@@ -703,6 +721,204 @@ pub fn load(folder: &Path) -> Result<Intro, String> {
     parse(&overlay, &executable)
 }
 
+/// The intro's own file, beside the game.
+pub const PACK: &str = "frontier-intro.bin";
+const MAGIC: &[u8; 8] = b"FFEFE2I1";
+/// Far above what the intro comes to.
+const PACK_LIMIT: u64 = 1 << 20;
+const DIGEST: usize = 32;
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend((bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn put_scene(out: &mut Vec<u8>, scene: &Scene) {
+    out.extend(scene.model.to_le_bytes());
+    out.extend(scene.matrix.iter().flat_map(|v| v.to_le_bytes()));
+    out.extend(scene.position.iter().flat_map(|v| v.to_le_bytes()));
+    out.extend(scene.words.iter().flat_map(|v| v.to_le_bytes()));
+    put_bytes(out, &scene.name);
+}
+
+/// The intro as the bytes of [`PACK`].
+#[must_use]
+pub fn pack(intro: &Intro) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    out.extend((intro.models.len() as u32).to_le_bytes());
+    for model in &intro.models {
+        out.extend(model.slot.to_le_bytes());
+        out.extend(model.vertex_count.to_le_bytes());
+        out.extend(model.normal_count.to_le_bytes());
+        out.extend(model.scale.to_le_bytes());
+        out.extend(model.scale_offset.to_le_bytes());
+        out.extend(model.radius.to_le_bytes());
+        put_bytes(&mut out, &model.vertices);
+        put_bytes(&mut out, &model.normals);
+        put_bytes(&mut out, &model.commands);
+    }
+    put_scene(&mut out, &intro.orbit);
+    for scene in &intro.scenes {
+        put_scene(&mut out, scene);
+    }
+    for text in &intro.strings {
+        put_bytes(&mut out, text);
+    }
+    out.extend(intro.light.iter().flat_map(|v| v.to_le_bytes()));
+    let planet = intro.planet.as_ref();
+    out.push(u8::from(planet.is_some()));
+    out.extend(planet.map_or(0, |p| p.model).to_le_bytes());
+    out.extend(planet.map_or(0, |p| p.radius).to_le_bytes());
+    let digest = Sha256::digest(&out);
+    out.extend_from_slice(&digest);
+    out
+}
+
+/// What is left of a pack to read.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+        if count > self.0.len() {
+            return Err("The Frontier intro file is cut short.".to_owned());
+        }
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let mut out = [0; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    fn u16(&mut self) -> Result<u16, String> {
+        self.array().map(u16::from_le_bytes)
+    }
+
+    fn i16(&mut self) -> Result<i16, String> {
+        self.array().map(i16::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    fn i32(&mut self) -> Result<i32, String> {
+        self.array().map(i32::from_le_bytes)
+    }
+
+    fn bytes(&mut self) -> Result<Vec<u8>, String> {
+        let count = self.u32()? as usize;
+        self.take(count).map(<[u8]>::to_vec)
+    }
+
+    fn scene(&mut self) -> Result<Scene, String> {
+        let model = self.u16()?;
+        let mut matrix = [0; 9];
+        for value in &mut matrix {
+            *value = self.i16()?;
+        }
+        let mut position = [0; 3];
+        for value in &mut position {
+            *value = self.i32()?;
+        }
+        let mut words = [0; 64];
+        for value in &mut words {
+            *value = self.u16()?;
+        }
+        Ok(Scene {
+            model,
+            matrix,
+            position,
+            words,
+            name: self.bytes()?,
+        })
+    }
+}
+
+/// Read back what [`pack`] wrote, refusing anything altered or incomplete.
+pub fn unpack(bytes: &[u8]) -> Result<Intro, String> {
+    let damaged = || "The Frontier intro file is damaged or not one.".to_owned();
+    let end = bytes.len().checked_sub(DIGEST).ok_or_else(damaged)?;
+    let (body, digest) = bytes.split_at(end);
+    if !body.starts_with(MAGIC) || Sha256::digest(body).as_slice() != digest {
+        return Err(damaged());
+    }
+    let mut from = Reader(&body[MAGIC.len()..]);
+    let count = from.u32()? as usize;
+    if count > SLOTS {
+        return Err(damaged());
+    }
+    let mut models = Vec::with_capacity(count);
+    for _ in 0..count {
+        let slot = from.u16()?;
+        if usize::from(slot) >= SLOTS {
+            return Err(damaged());
+        }
+        let vertex_count = from.u32()?;
+        let normal_count = from.u32()?;
+        let scale = from.u32()?;
+        let scale_offset = from.i32()?;
+        let radius = from.i32()?;
+        models.push(Model {
+            slot,
+            vertex_count,
+            vertices: from.bytes()?,
+            normal_count,
+            normals: from.bytes()?,
+            commands: from.bytes()?,
+            scale,
+            scale_offset,
+            radius,
+        });
+    }
+    let orbit = from.scene()?;
+    let scenes = (0..SCENE_RECORDS.len())
+        .map(|_| from.scene())
+        .collect::<Result<Vec<_>, _>>()?;
+    let strings = (0..TEXTS)
+        .map(|_| from.bytes())
+        .collect::<Result<Vec<_>, _>>()?;
+    let light = [from.i16()?, from.i16()?, from.i16()?];
+    let has_planet = from.array::<1>()?[0] != 0;
+    let planet = Planet {
+        model: from.u16()?,
+        radius: from.u16()?,
+    };
+    if !from.0.is_empty() {
+        return Err(damaged());
+    }
+    Ok(Intro {
+        models,
+        orbit,
+        scenes,
+        strings,
+        light,
+        planet: has_planet.then_some(planet),
+    })
+}
+
+/// The intro from the player's Elite II `folder`, or else from the [`PACK`] in
+/// the game's own folder `root`. The error is the folder's when there is no pack.
+pub fn find(folder: &Path, root: &Path) -> Result<Intro, String> {
+    let error = match load(folder) {
+        Ok(intro) => return Ok(intro),
+        Err(error) => error,
+    };
+    let path = root.join(PACK);
+    let Ok(about) = std::fs::metadata(&path) else {
+        return Err(error);
+    };
+    if about.len() > PACK_LIMIT {
+        return Err(format!("{} is too large to be the intro.", path.display()));
+    }
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+    unpack(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,6 +945,8 @@ mod tests {
         table[18..20].copy_from_slice(&0x0a50u16.to_le_bytes());
         // Selector 0xe04 names record 2.
         assert_eq!(material(0xe04, &table), 0xa50);
+        // Selector 0xe00 names record 0, which is no record: the default grey.
+        assert_eq!(material(0xe00, &table), 0x444);
     }
 
     #[test]
@@ -745,6 +963,63 @@ mod tests {
         assert_eq!(planet.radius, 0x4000);
         // A variable colour set is not one the intro uses.
         assert_eq!(sphere(&[0x4000, 0, 0x5123]), None);
+    }
+
+    /// A made-up intro in the layout.
+    fn made_up() -> Intro {
+        let scene = Scene {
+            model: 3,
+            matrix: [-1; 9],
+            position: [1, -2, 3],
+            words: [7; 64],
+            name: b"NAME".to_vec(),
+        };
+        Intro {
+            models: vec![Model {
+                slot: 5,
+                vertex_count: 2,
+                vertices: vec![1, 2, 3],
+                normal_count: 4,
+                normals: vec![4, 5],
+                commands: vec![0, 0],
+                scale: 6,
+                scale_offset: -7,
+                radius: 8,
+            }],
+            orbit: scene.clone(),
+            scenes: vec![scene; SCENE_RECORDS.len()],
+            strings: vec![b"x".to_vec(); TEXTS],
+            light: [1, -2, 3],
+            planet: Some(Planet {
+                model: 9,
+                radius: 10,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_pack_reads_back_and_a_damaged_one_is_refused() {
+        let intro = made_up();
+        let bytes = pack(&intro);
+        assert_eq!(unpack(&bytes), Ok(intro));
+        let mut altered = bytes.clone();
+        altered[20] ^= 1;
+        assert!(unpack(&altered).is_err());
+        assert!(unpack(&bytes[..bytes.len() - 1]).is_err());
+        assert!(unpack(&[]).is_err());
+    }
+
+    #[test]
+    fn without_an_elite_ii_folder_the_pack_beside_the_game_is_used() {
+        let root = std::env::temp_dir().join(format!("ffe-fe2-pack-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let folder = root.join("elite2");
+        assert!(find(&folder, &root).is_err());
+        std::fs::write(root.join(PACK), pack(&made_up())).unwrap();
+        let found = find(&folder, &root);
+        std::fs::remove_file(root.join(PACK)).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        assert_eq!(found, Ok(made_up()));
     }
 
     #[test]

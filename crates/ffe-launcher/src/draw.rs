@@ -192,8 +192,6 @@ pub enum Icon {
     Film,
     /// Angle brackets: the source code link.
     Code,
-    /// A four-pointed sparkle and a small star: the Enhancements page.
-    Sparkle,
 }
 
 /// Draw `icon` (from the mockup's 24-unit SVG paths) into `rect`.
@@ -379,24 +377,6 @@ pub fn icon(painter: &Painter, icon: Icon, rect: Rect, colour: Color32) {
             painter.add(polyline(&[(16.0, 6.5), (21.5, 12.0), (16.0, 17.5)], false));
             painter.add(polyline(&[(13.5, 4.5), (10.5, 19.5)], false));
         }
-        Icon::Sparkle => {
-            // A large four-pointed star with pinched sides, and a small one.
-            let star = |cx: f32, cy: f32, r: f32| {
-                let w = r * 0.28;
-                vec![
-                    (cx, cy - r),
-                    (cx + w, cy - w),
-                    (cx + r, cy),
-                    (cx + w, cy + w),
-                    (cx, cy + r),
-                    (cx - w, cy + w),
-                    (cx - r, cy),
-                    (cx - w, cy - w),
-                ]
-            };
-            painter.add(polyline(&star(10.0, 13.0, 8.5), true));
-            painter.add(polyline(&star(18.5, 5.5, 3.5), true));
-        }
         Icon::Disc => {
             // A compact disc: silver body, a sheen and the hub.
             let centre = p(12.0, 12.0);
@@ -537,27 +517,4 @@ pub fn launch_button(
         galley,
         text_colour,
     );
-}
-
-/// The rows' small chamfered buttons (folder and Browse).
-pub fn small_button(painter: &Painter, rect: Rect, hovered: bool) {
-    let fill = if hovered {
-        Color32::from_rgb(52, 64, 12)
-    } else {
-        Color32::from_rgba_unmultiplied(4, 10, 8, 230)
-    };
-    rounded_panel(painter, rect, 6.0, fill, Stroke::new(1.5_f32, CREAM));
-}
-
-pub fn spinner(painter: &Painter, rect: Rect, time: f32, colour: Color32) {
-    let centre = rect.center();
-    let radius = rect.width() * 0.36;
-    let start = time * 5.0;
-    let points: Vec<Pos2> = (0..=24)
-        .map(|i| {
-            let a = start + i as f32 / 24.0 * std::f32::consts::PI * 1.5;
-            centre + vec2(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    painter.add(Shape::line(points, Stroke::new(2.5_f32, colour)));
 }

@@ -1,10 +1,9 @@
 //! Living planets (`enhancement-25`): the settlements round the player, placed
 //! on the real terrain. `ffe_core::settlement` invents them from the system's
 //! population band; this keeps each planet's settlements, measures the ground
-//! under each once, a little every frame, with the same terrain query the drawn
-//! ground comes from, plans each on that ground in the background
-//! (`ffe_core::town_plan`), and each frame lists the ones near the player for
-//! the renderer.
+//! under each once with the same terrain query the drawn ground comes from and
+//! plans each on that ground (`ffe_core::town_plan`), both in the background,
+//! and each frame lists the ones near the player for the renderer.
 
 use super::{Body, Kind, Library, Navigator};
 use crate::model_viewer::ModelViewer;
@@ -25,16 +24,16 @@ use std::sync::Arc;
 const RANGE_MM: f64 = 6.0e7;
 /// Above this altitude (300 km) nothing is listed; the planet is only a disc.
 const ALTITUDE_MM: f64 = 3.0e8;
-/// The most ground heights measured in one frame (about 3 ms), so approaching a
-/// planet does not stall.
-const SAMPLES_PER_FRAME: usize = 200;
-/// Each part of a port holds a square of ground this far either side, metres,
-/// and the landing field in its middle holds more. The town stands between them
-/// and around them.
-const PORT_HOLD: f64 = 95.0;
-const FIELD_HOLD: f64 = 330.0;
-/// The most settlements being planned at once.
-const MOST_PLANNING: usize = 2;
+/// A port with no layout of its own still holds its middle, this far either
+/// side, metres.
+const FIELD_HOLD: f64 = 230.0;
+
+/// The most settlements being measured and planned at once: two cores are left
+/// to the game. One height can take 2 ms (on Earth), a settlement thousands.
+fn most_planning() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |cores| cores.get().saturating_sub(2).clamp(2, 6))
+}
 /// One settlement near the player, in flight space.
 #[derive(Clone)]
 pub struct Patch {
@@ -52,6 +51,9 @@ pub struct Patch {
     /// A port's own town, planned round the port's parts.
     pub port: bool,
     pub climate: Climate,
+    pub polluted: bool,
+    /// What lies loose on its ground, whatever its climate says.
+    pub cover: crate::modern_zones::Cover,
     /// The planet's centre and ground radius in flight units, for the horizon.
     pub planet: ([f64; 3], f64),
     /// The ground measured under it, which the drawn terrain is levelled to.
@@ -63,9 +65,7 @@ pub struct Patch {
 enum Site {
     /// Not yet stood on the terrain.
     Wanted,
-    /// Its ground is being measured.
-    Measuring(Box<Survey>),
-    /// It is being planned on its ground.
+    /// Its ground is being measured and it is being planned on it.
     Planning(mpsc::Receiver<Site>),
     /// Nothing can be built there.
     Failed,
@@ -102,6 +102,8 @@ pub struct PlanetLife {
     bodies: HashMap<usize, BodyLife>,
     /// A settlement in range has not been stood yet.
     pending: bool,
+    /// Modern is drawing, which raises a port's deck: domed colonies keep off it.
+    raised_decks: bool,
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -153,22 +155,195 @@ fn to_local(world: [f64; 3], rows: &[[f64; 3]; 3]) -> [f64; 3] {
     }
 }
 
-/// The ground a port's parts hold, in a settlement's east and north metres.
+/// The ground a port holds, in a settlement's east and north metres: its hall,
+/// buildings and pads. The town is planned round and between them.
 #[derive(Debug, Clone)]
 struct PortGround {
+    /// Where the port's origin lies from the settlement's anchor (east, north).
+    origin: [f64; 2],
     /// The port's x and z axes as (east, north).
     axes: [[f64; 2]; 2],
-    /// Where its parts stand along them.
-    stands: Vec<[f64; 2]>,
+    /// Rectangles along those axes, low and high corners.
+    held: Vec<[[f64; 2]; 2]>,
+    /// The docking bays the port's own model draws no landing place at, which
+    /// the town equips with pads and hangars.
+    /// Port-local z at the rearmost bay of Sirocco Station, in metres.
+    dome_limit: Option<f64>,
 }
 
 impl PortGround {
-    fn holds(&self, at: [f64; 2]) -> bool {
-        let local = self.axes.map(|axis| at[0] * axis[0] + at[1] * axis[1]);
-        let near =
-            |stand: [f64; 2], reach: f64| (0..2).all(|k| (local[k] - stand[k]).abs() < reach);
-        near([0.0, 0.0], FIELD_HOLD) || self.stands.iter().any(|&stand| near(stand, PORT_HOLD))
+    fn local(&self, at: [f64; 2]) -> [f64; 2] {
+        let at = [at[0] - self.origin[0], at[1] - self.origin[1]];
+        self.axes.map(|axis| at[0] * axis[0] + at[1] * axis[1])
     }
+
+    fn holds(&self, at: [f64; 2]) -> bool {
+        let local = self.local(at);
+        self.held
+            .iter()
+            .any(|[low, high]| (0..2).all(|k| local[k] > low[k] && local[k] < high[k]))
+    }
+}
+
+/// What a town puts up and plants, with the insides of its domes furnished.
+struct Interior {
+    lamps: Vec<town_plan::Lamp>,
+    trees: Vec<town_plan::Tree>,
+    fittings: Vec<town_plan::Fitting>,
+    /// Planting beds, laid with the dome floors.
+    beds: Vec<Part>,
+}
+
+/// Furnish the domes: gardens and lamps among the homes, and a lone great tank
+/// broken into a cluster that reads at its true size.
+fn interior(
+    domes: &[([f64; 2], f64)],
+    solids: &[settlement::Built],
+    dwellings: &[crate::modern_props::Dwelling],
+    plan: &town_plan::Plan,
+) -> Interior {
+    use town_plan::FittingKind as Kind;
+    /// The distance between garden spots, metres.
+    const GRID: f64 = 6.5;
+    let mut made = Interior {
+        lamps: plan.lamps.clone(),
+        trees: plan.trees.clone(),
+        fittings: Vec::with_capacity(plan.fittings.len()),
+        beds: Vec::new(),
+    };
+    for fitting in &plan.fittings {
+        if fitting.kind != Kind::LargeTank || !crate::modern_floor::indoors(domes, fitting.at) {
+            made.fittings.push(*fitting);
+            continue;
+        }
+        for (x, z) in [(-2.4, -2.4), (2.4, -2.4), (-2.4, 2.4), (2.4, 2.4)] {
+            made.fittings.push(town_plan::Fitting {
+                at: [fitting.at[0] + x, fitting.at[1] + z],
+                kind: Kind::UprightTank,
+                ..*fitting
+            });
+        }
+    }
+    // What already stands in a dome, and how far round it to leave clear.
+    let standing: Vec<([f64; 2], f64)> = solids
+        .iter()
+        .map(|built| &built.part)
+        .filter(|part| !matches!(part.shape, Shape::Dome | Shape::Tube))
+        .chain(dwellings.iter().map(|dwelling| &dwelling.part))
+        .map(|part| (part.at, part.size[0].max(part.size[2]) * 0.55 + 1.2))
+        .chain(made.fittings.iter().map(|fitting| {
+            let [wide, _, deep] = fitting.kind.size();
+            (fitting.at, wide.max(deep) * 0.55 + 1.2)
+        }))
+        .chain(plan.containers.iter().map(|container| (container.at, 4.0)))
+        .collect();
+    for &(middle, radius) in domes {
+        // Only the domes people live in are planted.
+        let lived = dwellings
+            .iter()
+            .any(|dwelling| crate::modern_floor::indoors(&[(middle, radius)], dwelling.part.at));
+        if !lived {
+            continue;
+        }
+        let across = (radius / GRID) as i32;
+        for i in -across..=across {
+            for j in -across..=across {
+                let at = [
+                    middle[0] + f64::from(i) * GRID,
+                    middle[1] + f64::from(j) * GRID,
+                ];
+                let out = (at[0] - middle[0]).hypot(at[1] - middle[1]);
+                if out > radius * 0.86
+                    || standing
+                        .iter()
+                        .any(|&(other, clear)| (at[0] - other[0]).hypot(at[1] - other[1]) < clear)
+                {
+                    continue;
+                }
+                let pick = (at[0] * 7.31 + at[1] * 3.77).abs() as u64 % 20;
+                // As much of the tree as the glass above it allows.
+                let room = radius * 2.0 * 0.42 * (1.0 - (out / radius).powi(2)).sqrt() - 1.0;
+                if pick < 11 && room > 3.0 {
+                    made.trees.push(town_plan::Tree {
+                        at,
+                        height: (3.4 + f64::from(pick as u32) * 0.25).min(room),
+                        kind: (pick % 3) as u8,
+                    });
+                    made.beds.push(Part {
+                        shape: Shape::Disc,
+                        material: settlement::Material::Field(3),
+                        at,
+                        size: [4.6, 0.1, 4.6],
+                        yaw: 0.0,
+                    });
+                } else if pick >= 17 {
+                    made.lamps.push(town_plan::Lamp {
+                        at,
+                        yaw: 0.0,
+                        tall: false,
+                    });
+                }
+            }
+        }
+    }
+    made
+}
+
+/// Where the walls of a town stand on the ground, for what banks up there.
+fn footings(
+    solids: &[settlement::Built],
+    dwellings: &[crate::modern_props::Dwelling],
+    plan: &town_plan::Plan,
+    domes: &[([f64; 2], f64)],
+) -> Vec<crate::modern_floor::Footing> {
+    use crate::modern_floor::Footing;
+    use town_plan::FittingKind as Kind;
+    let part = |part: &Part| {
+        let round = matches!(part.shape, Shape::Dome | Shape::Disc);
+        // A dome's footing stands a little outside its glass.
+        let wider = if part.shape == Shape::Dome { 0.7 } else { 0.0 };
+        Footing {
+            at: part.at,
+            half: [
+                part.size[0] * 0.5 + wider,
+                if round {
+                    part.size[0] * 0.5 + wider
+                } else {
+                    part.size[2] * 0.5
+                },
+            ],
+            yaw: part.yaw,
+            round,
+        }
+    };
+    // Small things stand clear of the drifts: only walls hold them.
+    let mut found: Vec<Footing> = solids
+        .iter()
+        .map(|built| &built.part)
+        .chain(dwellings.iter().map(|dwelling| &dwelling.part))
+        .filter(|part| part.size[0].min(part.size[2]) >= 3.5)
+        // Domes bank up outside; what stands within one stays clear.
+        .filter(|part| part.shape == Shape::Dome || !crate::modern_floor::indoors(domes, part.at))
+        .map(part)
+        .collect();
+    for fitting in &plan.fittings {
+        let [wide, high, deep] = fitting.kind.size();
+        // Open frames and masts let the wind through.
+        let walled = !matches!(
+            fitting.kind,
+            Kind::Solar | Kind::SolarLong | Kind::Billboard | Kind::LandingZone | Kind::Gateway
+        );
+        let indoors = crate::modern_floor::indoors(domes, fitting.at);
+        if walled && !indoors && wide.min(deep) >= 3.5 && high >= 2.0 {
+            found.push(Footing {
+                at: fitting.at,
+                half: [wide * 0.42, deep * 0.42],
+                yaw: fitting.yaw,
+                round: false,
+            });
+        }
+    }
+    found
 }
 
 /// Plan a settlement on its measured ground and make what is drawn of it, or
@@ -179,12 +354,20 @@ fn stand(
     settlement: Settlement,
     field: Field,
     port: Option<PortGround>,
+    (cover, tint): (crate::modern_zones::Cover, [f32; 3]),
 ) -> Site {
     // Round a port the view lifts everything onto the levelled ground, as the
     // terrain itself is lifted there.
     let surface = |at: [f64; 2]| field.ground(at);
     let plan = {
-        let reserved = |at: [f64; 2]| port.as_ref().is_some_and(|port| port.holds(at));
+        let reserved = |at: [f64; 2]| {
+            port.as_ref().is_some_and(|port| {
+                port.holds(at)
+                    || port
+                        .dome_limit
+                        .is_some_and(|limit| port.local(at)[1] >= limit)
+            })
+        };
         let ground = Ground {
             height: &surface,
             reserved: &reserved,
@@ -205,6 +388,9 @@ fn stand(
     }
     for dwelling in &dwellings {
         taken.mark(&dwelling.part);
+    }
+    if let Some(port) = &port {
+        taken.mark_where(settlement.extent(), |at| port.holds(at));
     }
     // Nothing grows on the roads, the container yards or at a lamp's foot.
     let mut mark = |at: [f64; 2], size: [f64; 2], yaw: f64| {
@@ -236,12 +422,25 @@ fn stand(
     }
     let tier = plan.tier;
     let height = surface;
-    let mut floors = crate::modern_floor::build(
-        flats.iter().map(|built| &built.part),
-        profile.climate,
-        tier,
-        height,
-    );
+    // Sealed ground: no snow or dust lies under a dome's glass.
+    let domes: Vec<([f64; 2], f64)> = solids
+        .iter()
+        .filter(|built| {
+            built.part.shape == Shape::Dome && built.part.material == settlement::Material::Glass
+        })
+        .map(|built| (built.part.at, built.part.size[0] * 0.5))
+        .collect();
+    let (sealed, open): (Vec<&Part>, Vec<&Part>) = flats
+        .iter()
+        .map(|built| &built.part)
+        // An apron wider than its dome lies out in the weather.
+        .partition(|part| {
+            domes.iter().any(|&dome| {
+                crate::modern_floor::indoors(&[dome], part.at)
+                    && part.size[0].max(part.size[2]) * 0.5 <= dome.1 + 0.5
+            })
+        });
+    let mut floors = crate::modern_floor::build(open.into_iter(), profile.climate, tier, height);
     floors = crate::modern_floor::soiled(floors, character.grime);
     floors.extend(crate::modern_floor::roads(
         &plan.routes,
@@ -251,15 +450,103 @@ fn stand(
         character.grime,
         height,
     ));
+    let mut indoor = interior(&domes, &solids, &dwellings, &plan);
+    // Exclude hardstanding. Garden beds are produced separately by interior().
+    let beds = &indoor.beds;
+    indoor.trees.retain(|tree| {
+        beds.iter().any(|bed| bed.at == tree.at)
+            || !flats.iter().any(|built| {
+                let part = &built.part;
+                if !matches!(
+                    part.material,
+                    settlement::Material::Concrete | settlement::Material::Tarmac
+                ) {
+                    return false;
+                }
+                let [x, z] = std::array::from_fn(|axis| tree.at[axis] - part.at[axis]);
+                let (sin, cos) = part.yaw.sin_cos();
+                let dx = x * cos - z * sin;
+                let dz = x * sin + z * cos;
+                if part.shape == Shape::Disc {
+                    (dx / part.size[0]).hypot(dz / part.size[2]) <= 0.5
+                } else {
+                    dx.abs() <= part.size[0] * 0.5 && dz.abs() <= part.size[2] * 0.5
+                }
+            })
+    });
+    if profile.climate == Climate::Airless {
+        indoor
+            .trees
+            .retain(|tree| crate::modern_floor::indoors(&domes, tree.at));
+    }
     floors.extend(crate::modern_props::build(
-        &plan.lamps,
+        &indoor.lamps,
         &plan.containers,
-        &plan.fittings,
-        &plan.trees,
+        &indoor.fittings,
+        &crate::modern_props::flares(&plan.parts, &indoor.fittings, profile.polluted),
+        &indoor.trees,
         tier == Tier::Advanced,
+        profile.seed,
         height,
     ));
     floors.extend(crate::modern_props::build_dwellings(&dwellings, height));
+    // Light on the ground only under the lamps that stand.
+    floors.extend(crate::modern_floor::lamplight(
+        indoor.lamps.iter().map(|lamp| (lamp.at, lamp.tall)),
+        profile.climate,
+        tier,
+        height,
+    ));
+    floors = crate::modern_floor::drifted(floors, cover as u8);
+    // After the drifting, so what is under a dome stays clean, and each has a
+    // floor of its own over the land.
+    let swept: Vec<Part> = domes
+        .iter()
+        .map(|&(at, radius)| Part {
+            shape: Shape::Disc,
+            material: settlement::Material::Concrete,
+            at,
+            size: [radius * 2.0, 0.1, radius * 2.0],
+            yaw: 0.0,
+        })
+        .collect();
+    floors.extend(crate::modern_floor::build(
+        swept.iter().chain(sealed),
+        profile.climate,
+        tier,
+        height,
+    ));
+    // A bed of planting under each tree, laid over the dome's floor.
+    floors.extend(crate::modern_floor::build(
+        indoor.beds.iter(),
+        profile.climate,
+        tier,
+        |at| height(at).map(|h| h + 0.18),
+    ));
+    floors.extend(crate::modern_floor::banks(
+        &footings(&solids, &dwellings, &plan, &domes),
+        crate::modern_floor::Heaps {
+            cover: cover as u8,
+            colour: tint,
+            domes: &domes,
+        },
+        profile.climate,
+        tier,
+        height,
+        |[x, y, z]| field.point(x, y, z),
+    ));
+    // Footpaths and wheel ruts, just over the ground and under every paving.
+    floors.extend(crate::modern_tracks::build(
+        solids
+            .iter()
+            .map(|built| &built.part)
+            .chain(dwellings.iter().map(|dwelling| &dwelling.part)),
+        &plan.routes,
+        cover,
+        crate::modern_floor::plain_slot(profile.climate, tier),
+        |at| surface(at).map(|height| height + 0.03),
+        |at| port.as_ref().is_some_and(|port| port.holds(at)),
+    ));
     // The walls reach down to the drawn ground, which lies just under the paving.
     let built = settlement::fit(solids, |at| surface(at).map(|height| height - SINK));
     if built.is_empty() && floors.is_empty() {
@@ -289,7 +576,7 @@ fn world_climate(body: &Body) -> Option<Climate> {
     let temperature = i32::from(body.temperature);
     let air = body.radius as f64 > body.inner_radius as f64 * 1.002;
     let sealed = !air
-        || matches!(body.model, 123 | 124 | 130 | 132 | 133)
+        || matches!(body.model, 118..=124 | 130 | 132 | 133)
         || !(150..=450).contains(&temperature);
     Some(if sealed {
         Climate::Airless
@@ -317,7 +604,7 @@ impl Navigator {
     }
 
     /// The population band (0 to 9) of the current system.
-    fn population_band(&self) -> u8 {
+    pub fn population_band(&self) -> u8 {
         let code = self.entries[self.current].params.code;
         Tables::new(&self.system_tables)
             .map(|tables| tables.market(code).population)
@@ -342,25 +629,41 @@ impl Navigator {
         )
     }
 
+    /// Whether Modern draws the settlements. Its domed colonies are planned clear
+    /// of a port's raised deck; Classic's plan is as it was. A change plans afresh.
+    pub fn set_raised_decks(&mut self, raised: bool) {
+        if self.life.raised_decks != raised {
+            self.life = PlanetLife {
+                raised_decks: raised,
+                ..PlanetLife::default()
+            };
+        }
+    }
+
     /// The ground the parts of the port at `direction` of body `index` hold, in
     /// a settlement's tangent frame there.
     fn port_ground(
         &self,
-        viewer: &ModelViewer,
         index: usize,
         direction: [f64; 3],
+        viewer: &crate::model_viewer::ModelViewer,
     ) -> Option<PortGround> {
         let body = &self.bodies[index];
-        let (port, at) = self
+        let (port_index, port, at) = self
             .bodies
             .iter()
-            .filter(|port| port.kind == Kind::Starport && port.parent == Some(index))
-            .map(|port| {
+            .enumerate()
+            .filter(|(_, port)| port.kind == Kind::Starport && port.parent == Some(index))
+            .map(|(port_index, port)| {
                 let relative: [f64; 3] =
                     std::array::from_fn(|k| (port.position[k] - body.position[k]) as f64);
-                (port, unit(to_local(relative, &body.orientation)))
+                (
+                    port_index,
+                    port,
+                    unit(to_local(relative, &body.orientation)),
+                )
             })
-            .max_by(|a, b| dot(a.1, direction).total_cmp(&dot(b.1, direction)))?;
+            .max_by(|a, b| dot(a.2, direction).total_cmp(&dot(b.2, direction)))?;
         // Only the port the settlement is centred on.
         if dot(at, direction) < 0.999_999 {
             return None;
@@ -372,12 +675,85 @@ impl Navigator {
             let length = on[0].hypot(on[1]).max(1e-9);
             on.map(|v| v / length)
         });
-        let mut stands = crate::modern_station::surface_stands(viewer, port.model, port.seed);
-        // A port with no layout of its own still holds its middle.
-        if stands.is_empty() {
-            stands.push([0.0, 0.0]);
+        let across = |vector: [f64; 3]| [dot(vector, east), dot(vector, north)];
+        let port_at: [f64; 3] = to_local(
+            std::array::from_fn(|k| (port.position[k] - body.position[k]) as f64 / 1000.0),
+            &body.orientation,
+        );
+        let origin = across(port_at);
+        // The pads in the port's own frame, metres: the same points the port
+        // draws its landing places at, and the bays whose furniture the town lays.
+        let mut pads: Vec<[f64; 2]> = Vec::new();
+        for bay in 0..=port.bays {
+            let Some(pad) = self.precise_pad_point(port_index, bay) else {
+                continue;
+            };
+            let pad_at = to_local(
+                std::array::from_fn(|k| (pad[k] - body.position[k]) as f64 / 1000.0),
+                &body.orientation,
+            );
+            let at = across(pad_at);
+            let from_port = [at[0] - origin[0], at[1] - origin[1]];
+            pads.push(axes.map(|axis| from_port[0] * axis[0] + from_port[1] * axis[1]));
         }
-        Some(PortGround { axes, stands })
+        let character = self.character();
+        let landmark = crate::modern_station::earth_landmark(self.system_name(), &port.name);
+        let mut excluded = crate::modern_station::dome_holds(viewer, port.model, port.seed);
+        excluded.extend(landmark.map(|(_, lot)| crate::modern_station::landmark_hold(lot)));
+        let planned = ffe_core::port_plan::plan_around(
+            &ffe_core::port_plan::Profile {
+                seed: port.seed,
+                band: self.population_band(),
+                character: &character,
+                tier: character.tier(),
+                airless: world_climate(body) == Some(Climate::Airless),
+                pads: &pads,
+            },
+            &excluded,
+        );
+        let authored = crate::modern_station::keeps_authored_skyline(&port.name);
+        let mut held = if pads.is_empty() {
+            Vec::new()
+        } else {
+            planned.holds
+        };
+        if !pads.is_empty() && (authored || port.name == "Sirocco Station") {
+            held.extend(crate::modern_station::surface_holds(
+                viewer, port.model, port.seed, true, authored,
+            ));
+        }
+        if pads.is_empty() || world_climate(body) == Some(Climate::Airless) {
+            let radius = if pads.is_empty() {
+                let (radius, _) = crate::modern_station::crater_services(port.seed);
+                held.extend(crate::modern_station::crater_dome_holds(
+                    viewer, port.model, port.seed, radius,
+                ));
+                radius
+            } else {
+                ffe_core::port_plan::site_radius(&held)
+            };
+            let limit = radius * 1.93;
+            held.push([[-limit; 2], [limit; 2]]);
+        }
+        if let Some((_, lot)) = landmark.filter(|_| pads.is_empty()) {
+            held.push(crate::modern_station::landmark_hold(lot));
+        }
+        if held.is_empty() {
+            held.push([[-FIELD_HOLD; 2], [FIELD_HOLD; 2]]);
+        }
+        // Leave Sirocco's original two-domed view open from the pads. The
+        // sealed settlement planner checks the entire rim against this limit.
+        let dome_limit = if port.name == "Sirocco Station" {
+            pads.iter().map(|pad| pad[1]).reduce(f64::min)
+        } else {
+            None
+        };
+        Some(PortGround {
+            origin,
+            axes,
+            held,
+            dome_limit,
+        })
     }
 
     /// A planet or moon's life, made on first need.
@@ -413,7 +789,14 @@ impl Navigator {
         // Every solid world of a populated system is settled; one with starports
         // carries the whole population, the others far less.
         let profile = world_climate(body)
-            .and_then(|climate| Profile::new(band, !hubs.is_empty(), climate, body.seed));
+            .and_then(|climate| Profile::new(band, !hubs.is_empty(), climate, body.seed))
+            .map(|profile| Profile {
+                // The kinds drawn with seas and green land, warm ones too.
+                green: crate::modern_world::Kind::from_model(body.model).temperate()
+                    && !matches!(profile.climate, Climate::Airless | Climate::Frozen),
+                polluted: body.polluted || body.model == 447,
+                ..profile
+            });
         let settlements = profile
             .map(|profile| settlement::settlements(&profile, ground as i64, &hubs))
             .unwrap_or_default();
@@ -438,7 +821,7 @@ impl Navigator {
     /// planet, or the player is high.
     pub fn scenery(
         &mut self,
-        cache: &VerifiedCache,
+        cache: &Arc<VerifiedCache>,
         viewer: Option<&ModelViewer>,
         observer: [f64; 3],
         detail: i32,
@@ -447,11 +830,11 @@ impl Navigator {
         if self.life.system != code {
             self.life = PlanetLife {
                 system: code,
+                raised_decks: self.life.raised_decks,
                 ..PlanetLife::default()
             };
         }
         self.life.pending = false;
-        let mut samples = SAMPLES_PER_FRAME;
         let observer_mm = observer.map(|v| v * UNITS_PER_FLIGHT_UNIT);
         let mut band = None;
         let mut patches = Vec::new();
@@ -491,6 +874,12 @@ impl Navigator {
                 continue;
             };
             let character = life.character;
+            // What lies loose on the ground at a place on this world.
+            let world = crate::modern_terrain::world_of(body);
+            let cover_at = move |direction: [f64; 3]| {
+                let ground = world.ground(direction.map(|v| v as f32));
+                (ground.cover, ground.colour)
+            };
             let here = unit(to_local(relative, &rows));
             // The settlements within range along the surface, nearest first.
             let mut near: Vec<(usize, f64)> = life
@@ -518,29 +907,20 @@ impl Navigator {
                 .iter()
                 .filter(|site| matches!(site, Site::Planning(_)))
                 .count();
-            // Measure the ground of the nearest unplaced ones, and set at most
-            // one a frame to be planned.
+            // Set the nearest unplaced ones to be measured and planned.
             let wanted: Vec<usize> = near
                 .iter()
                 .map(|(k, _)| *k)
-                .filter(|k| matches!(life.sites[*k], Site::Wanted | Site::Measuring(_)))
+                .filter(|&k| matches!(life.sites[k], Site::Wanted))
+                .take(most_planning().saturating_sub(planning))
                 .collect();
-            let mut set_planning = None;
-            if !wanted.is_empty() && samples > 0 && planning < MOST_PLANNING {
-                let body = &self.bodies[index];
-                let library = Library(cache);
-                let tools = cache
-                    .asset("base:terrain/tables")
-                    .zip(cache.asset("base:terrain/maps"))
-                    .map(|(terrain_table, terrain_maps)| SurfaceTools {
-                        shapes: &library,
-                        terrain_table,
-                        terrain_maps,
-                        detail,
-                    });
-                let mut surface = tools
-                    .as_ref()
-                    .and_then(|tools| RadialSurface::new(body, tools));
+            for k in wanted {
+                let settlement = self.life.bodies[&index].settlements[k];
+                let port = viewer.filter(|_| settlement.port).and_then(|viewer| {
+                    // Only domes: a town's houses are planned between the parts.
+                    self.port_ground(index, settlement.direction, viewer)
+                });
+                let body = self.bodies[index].clone();
                 // The ports, in the planet's frame (metres): land is kept round them.
                 let ports: Vec<[f64; 3]> = self
                     .bodies
@@ -553,56 +933,15 @@ impl Navigator {
                         to_local(relative, &body.orientation)
                     })
                     .collect();
-                for &k in &wanted {
-                    let Some(surface) = surface.as_mut() else {
-                        life.sites[k] = Site::Failed;
-                        continue;
-                    };
-                    let settlement = &life.settlements[k];
-                    if matches!(life.sites[k], Site::Wanted) {
-                        let (east, north) = tangent(settlement.direction);
-                        let anchor = Anchor {
-                            model: body.model,
-                            seed: body.seed,
-                            up: settlement.direction,
-                            east,
-                            north,
-                        };
-                        let survey = Survey::new(anchor, settlement.extent());
-                        life.sites[k] = Site::Measuring(Box::new(survey));
-                    }
-                    let Site::Measuring(survey) = &mut life.sites[k] else {
-                        continue;
-                    };
-                    let ground = |direction: [f64; 3]| {
-                        surface.settled(direction, sea).map(|(radius, land)| {
-                            let point = direction.map(|v| v * radius);
-                            let kept = crate::modern_terrain::reclaimed(-1.0, point, &ports) > 0.0;
-                            (radius, land || kept)
-                        })
-                    };
-                    if !survey.measure(&mut samples, ground) {
-                        break;
-                    }
-                    let Site::Measuring(survey) =
-                        std::mem::replace(&mut life.sites[k], Site::Failed)
-                    else {
-                        continue;
-                    };
-                    if let Some(field) = survey.finish() {
-                        set_planning = Some((k, field));
-                        break;
-                    }
-                }
-            }
-            if let Some((k, field)) = set_planning {
-                let settlement = self.life.bodies[&index].settlements[k];
-                let port = viewer
-                    .filter(|_| settlement.port)
-                    .and_then(|viewer| self.port_ground(viewer, index, settlement.direction));
+                let cache = Arc::clone(cache);
+                let cover = cover_at(settlement.direction);
                 let (send, receive) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = send.send(stand(profile, character, settlement, field, port));
+                    let field = measure(&cache, &body, &settlement, &ports, detail, sea);
+                    let site = field.map_or(Site::Failed, |field| {
+                        stand(profile, character, settlement, field, port, cover)
+                    });
+                    let _ = send.send(site);
                 });
                 if let Some(life) = self.life.bodies.get_mut(&index) {
                     life.sites[k] = Site::Planning(receive);
@@ -611,12 +950,9 @@ impl Navigator {
             let Some(life) = self.life.bodies.get(&index) else {
                 continue;
             };
-            self.life.pending |= near.iter().any(|&(k, _)| {
-                matches!(
-                    life.sites[k],
-                    Site::Wanted | Site::Measuring(_) | Site::Planning(_)
-                )
-            });
+            self.life.pending |= near
+                .iter()
+                .any(|&(k, _)| matches!(life.sites[k], Site::Wanted | Site::Planning(_)));
             for (k, _) in near {
                 let Site::Ready(stood) = &life.sites[k] else {
                     continue;
@@ -636,6 +972,8 @@ impl Navigator {
                     grime: character.grime,
                     port: life.settlements[k].port,
                     climate: profile.climate,
+                    polluted: profile.polluted,
+                    cover: cover_at(life.settlements[k].direction).0,
                     planet: (
                         position.map(|v| v as f64 / UNITS_PER_FLIGHT_UNIT),
                         radius / UNITS_PER_FLIGHT_UNIT,
@@ -647,6 +985,43 @@ impl Navigator {
         }
         patches
     }
+}
+
+/// The ground under `settlement`: its heights, from the same query the drawn
+/// ground comes from. `None` when nothing can be built there.
+fn measure(
+    cache: &VerifiedCache,
+    body: &Body,
+    settlement: &Settlement,
+    ports: &[[f64; 3]],
+    detail: i32,
+    sea: bool,
+) -> Option<Field> {
+    let library = Library(cache);
+    let tools = SurfaceTools {
+        shapes: &library,
+        terrain_table: cache.asset("base:terrain/tables")?,
+        terrain_maps: cache.asset("base:terrain/maps")?,
+        detail,
+    };
+    let mut surface = RadialSurface::new(body, &tools)?;
+    let (east, north) = tangent(settlement.direction);
+    let anchor = Anchor {
+        model: body.model,
+        seed: body.seed,
+        up: settlement.direction,
+        east,
+        north,
+    };
+    let mut survey = Survey::new(anchor, settlement.extent());
+    survey.measure(&mut { usize::MAX }, |direction: [f64; 3]| {
+        surface.settled(direction, sea).map(|(radius, land)| {
+            let point = direction.map(|v| v * radius);
+            let kept = crate::modern_terrain::reclaimed(-1.0, point, ports) > 0.0;
+            (radius, land || kept)
+        })
+    });
+    survey.finish()
 }
 
 #[cfg(test)]

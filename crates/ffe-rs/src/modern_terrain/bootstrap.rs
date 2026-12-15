@@ -1,7 +1,8 @@
 //! A sparse, independently stitched cover for a cold near-surface view.
 
 use super::{
-    renderer::surface_clearance, Face, Point, RadialSurface, SelectedTile, TileId, TileMesh,
+    renderer::surface_clearance, staged::StagedGround, Face, Point, RadialSurface, SelectedTile,
+    TileId, TileMesh,
 };
 use crate::navigation::{Body, Library};
 use ffe_content::VerifiedCache;
@@ -27,21 +28,35 @@ impl Bootstrap {
         body: &Body,
         detail: i32,
         eye: Point,
+        staged: Option<&StagedGround>,
     ) -> Option<&[SelectedTile]> {
         let focus = Face::project(eye);
         if usable(&self.cover, eye) || self.bounded_at.is_some_and(|id| id.covers(focus)) {
             return Some(&self.cover);
         }
         let library = Library(cache);
-        let tools = SurfaceTools {
-            shapes: &library,
-            terrain_table: cache.asset("base:terrain/tables")?,
-            terrain_maps: cache.asset("base:terrain/maps")?,
-            detail,
+        let tools = if staged.is_none() {
+            Some(SurfaceTools {
+                shapes: &library,
+                terrain_table: cache.asset("base:terrain/tables")?,
+                terrain_maps: cache.asset("base:terrain/maps")?,
+                detail,
+            })
+        } else {
+            None
         };
-        let mut sampler = RadialSurface::new(body, &tools)?;
+        let mut measured = match &tools {
+            Some(tools) => Some(RadialSurface::new(body, tools)?),
+            None => None,
+        };
+        // A staged ground answers from a formula; the real one by the original's search.
+        let mut sampler = |ray: Point| match (staged, measured.as_mut()) {
+            (Some(ground), _) => ground.sample(ray),
+            (None, Some(measured)) => measured.sample(ray),
+            (None, None) => None,
+        };
         let radius = super::length(eye);
-        let (ground, _) = sampler.sample(eye.map(|v| v / radius))?;
+        let (ground, _) = sampler(eye.map(|v| v / radius))?;
         let target_bound = ((radius - ground) * 2.0).max(128.0);
         let mut samples = HashMap::new();
         let mut tile = |id| {
@@ -51,7 +66,7 @@ impl Bootstrap {
                 let mesh = Arc::new(TileMesh::sample_grid(id, CELLS, |ray| {
                     *samples
                         .entry(ray.map(|v| if v == 0.0 { 0 } else { v.to_bits() }))
-                        .or_insert_with(|| sampler.sample(ray))
+                        .or_insert_with(|| sampler(ray))
                 })?);
                 self.tiles.insert(id, mesh.clone());
                 mesh

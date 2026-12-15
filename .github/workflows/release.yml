@@ -60,8 +60,12 @@ concurrency:
 jobs:
   version:
     name: Version
+    # Keep the implementation branch out of release builds, including manual runs.
     # The release commit this workflow makes must not release again.
-    if: ${{ !(github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'Release v')) }}
+    if: >-
+      ${{ github.ref != 'refs/heads/modern-implementation' &&
+      !(github.event_name == 'push' && github.ref_type == 'branch' &&
+      startsWith(github.event.head_commit.message, 'Release v')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -172,10 +176,10 @@ jobs:
         shell: pwsh
         run: |
           $dir = "dist/ffers-${{ needs.version.outputs.tag }}-Windows-x64"
-          & "$dir/ffe-rs.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw 'ffe-rs.exe --version failed.' }
-          & "$dir/ffe-rs.exe" --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'ffe-rs.exe --help failed.' }
+          & "$dir/ffers.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'ffers.exe --version failed.' }
+          & "$dir/ffers.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'ffers.exe --help failed.' }
 
       - name: Upload
         uses: actions/upload-artifact@v4
@@ -217,8 +221,8 @@ jobs:
 
       - name: Smoke test the packaged game
         run: |
-          "dist/ffers-${{ needs.version.outputs.tag }}-x86_64.AppDir/usr/bin/ffe-rs" --version
-          "dist/ffers-${{ needs.version.outputs.tag }}-x86_64.AppDir/usr/bin/ffe-rs" --help > /dev/null
+          "dist/ffers-${{ needs.version.outputs.tag }}-x86_64.AppDir/usr/bin/ffers" --version
+          "dist/ffers-${{ needs.version.outputs.tag }}-x86_64.AppDir/usr/bin/ffers" --help > /dev/null
 
       - name: Upload
         uses: actions/upload-artifact@v4
@@ -255,8 +259,8 @@ jobs:
 
       - name: Smoke test the packaged game
         run: |
-          "dist/ffers-${{ needs.version.outputs.tag }}-macOS/ffers.app/Contents/MacOS/ffe-rs" --version
-          "dist/ffers-${{ needs.version.outputs.tag }}-macOS/ffers.app/Contents/MacOS/ffe-rs" --help > /dev/null
+          "dist/ffers-${{ needs.version.outputs.tag }}-macOS/ffers.app/Contents/MacOS/ffers" --version
+          "dist/ffers-${{ needs.version.outputs.tag }}-macOS/ffers.app/Contents/MacOS/ffers" --help > /dev/null
 
       - name: Upload
         uses: actions/upload-artifact@v4
@@ -305,7 +309,7 @@ jobs:
 
           The \`MyRecomp-$tag-...\` files are the same builds for RecompLauncher (files at the top level of each zip).
 
-          **Windows:** unzip, put your game in a folder named \`game\` beside \`ffe-launcher.exe\`, and run it. Existing installs update themselves from the launcher's footer.
+          **Windows:** unzip, put your game in a folder named \`game\` beside \`ffelauncher.exe\`, and run it. Existing installs update themselves from the launcher's footer.
           **Linux:** \`chmod +x\` the AppImage and run it, with a \`game\` folder beside the AppImage file.
           **macOS:** open \`ffers.app\` and choose your game folder in the launcher.
 

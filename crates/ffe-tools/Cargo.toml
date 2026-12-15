@@ -15,5 +15,6 @@ ffe-convert = { path = "../ffe-convert" }
 ffe-content = { path = "../ffe-content" }
 ffe-core = { path = "../ffe-core" }
 
-[dev-dependencies]
 tempfile = "3"
+meshopt = "0.6.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

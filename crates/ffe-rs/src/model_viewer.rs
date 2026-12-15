@@ -98,7 +98,7 @@ pub struct Textured {
 /// resolution. The classic shape beside it is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Solid {
-    pub views: Vec<[i32; 3]>,
+    pub views: smallvec::SmallVec<[[i32; 3]; 4]>,
     pub rgb: [u8; 3],
     /// The original's texture for a textured face (F1643's path), else `None`.
     pub texture: Option<SolidTexture>,
@@ -120,6 +120,10 @@ pub struct Plume {
     pub widths: [i32; 2],
     pub core: [u8; 3],
     pub edge: [u8; 3],
+    /// Drawn over what lies behind it (fire with body, smoke) rather than adding its light.
+    pub body: bool,
+    /// What the engine is doing, for the modern exhaust's shading.
+    pub engine: ffe_render::Engine,
 }
 
 /// A point of light (a dot, F1699 to F1801): the core's size in the original's pixels (F1611's
@@ -204,7 +208,10 @@ pub struct Frame {
 }
 
 mod elite_ii;
-pub use elite_ii::{remove_models, take_backdrop, ElitePose, ELITE_II_BANK, ELITE_II_GROUND};
+pub use elite_ii::{
+    remove_flat_curves, remove_models, remove_surfaces, swap_shapes, take_backdrop, ElitePose,
+    ELITE_II_BANK, ELITE_II_GROUND,
+};
 
 #[derive(Clone)]
 pub struct ViewerModel {
@@ -429,6 +436,7 @@ fn plume(
     [a, b]: [[i32; 3]; 2],
     bitmap: u32,
     slots: &[[u8; 3]],
+    thrust: u16,
 ) -> Option<(Vec<[i32; 3]>, Plume)> {
     if a[2] <= 0 || points.len() < 3 {
         return None;
@@ -472,7 +480,79 @@ fn plume(
     } else {
         [width, (width / 3).max(1)]
     };
-    Some((ends, Plume { widths, core, edge }))
+    // What the plume is doing: the round core is the nozzle's own glow, a short shaft is a
+    // manoeuvring burst, and the rest follows the thrust word (a model with no thrust
+    // preamble burns at full).
+    let throttle = if thrust == 0 {
+        1.0
+    } else {
+        f32::from(thrust) / 4095.0
+    };
+    let spacing = (0..3)
+        .map(|k| f64::from(b[k] - a[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let state = if round {
+        ffe_render::EngineState::Idle
+    } else if spacing < f64::from(width) * 2.0 {
+        ffe_render::EngineState::Manoeuvring
+    } else if throttle < 0.34 {
+        ffe_render::EngineState::Low
+    } else {
+        ffe_render::EngineState::Full
+    };
+    Some((
+        ends,
+        Plume {
+            widths,
+            core,
+            edge,
+            body: false,
+            engine: ffe_render::Engine::new(state).with_throttle(throttle),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod plume_tests {
+    use super::*;
+
+    fn slots() -> [[u8; 3]; 6] {
+        [
+            [255, 200, 100],
+            [255, 120, 40],
+            [180, 60, 10],
+            [120, 30, 5],
+            [60, 10, 0],
+            [20, 0, 0],
+        ]
+    }
+
+    #[test]
+    fn a_plumes_state_comes_from_its_shape_and_thrust() {
+        // The original's quad corners, round A's screen point (160, 79) at depth 100.
+        let points = [[155, 79], [155, 89], [165, 89], [165, 79]];
+        let long = [[0, 0, 100], [0, 100, 100]];
+        let state = |views, bitmap, thrust| {
+            plume(&points, views, bitmap, &slots(), thrust)
+                .unwrap()
+                .1
+                .engine
+                .state
+        };
+        // The round core at the nozzle is the idle glow; a long shaft at full thrust is full.
+        assert_eq!(
+            state([[0, 0, 100], [0, 0, 100]], 0x123, 4095),
+            ffe_render::EngineState::Idle
+        );
+        assert_eq!(state(long, 0x65, 4095), ffe_render::EngineState::Full);
+        assert_eq!(state(long, 0x65, 320), ffe_render::EngineState::Low);
+        // A short shaft is a manoeuvring burst, whatever the thrust.
+        assert_eq!(
+            state([[0, 0, 100], [0, 5, 100]], 0x65, 4095),
+            ffe_render::EngineState::Manoeuvring
+        );
+    }
 }
 
 /// F1546's cubic curve through four points (entry order: the ends first and last) in view
@@ -586,6 +666,10 @@ pub struct ModelViewer {
     pub surface_extent: std::cell::Cell<f64>,
     surface_radii: std::cell::RefCell<std::collections::HashMap<u32, f64>>,
     pub(crate) glass_dome: Option<std::sync::Arc<crate::modern_station::GlassDome>>,
+    /// Model faces already taken for drawing a model's own shape.
+    shapes: std::cell::RefCell<
+        std::collections::HashMap<u32, std::sync::Arc<[crate::glass_wire::ModelFace]>>,
+    >,
     #[allow(clippy::type_complexity)]
     surface_layouts: std::cell::RefCell<
         std::collections::HashMap<
@@ -595,6 +679,8 @@ pub struct ModelViewer {
     >,
     /// F1533/F1536 model scale offsets: world millimetres per post-scale unit.
     world_units: Vec<f64>,
+    /// F1533's inner collision radius (`+0x140`) per model, in world millimetres.
+    collision_radii: Vec<i64>,
     /// Descriptor +0x18 and +0x1c per table slot (cache v10); empty without it.
     descriptors: Vec<[i32; 2]>,
     ship_stats: Vec<Option<ShipStats>>,
@@ -607,6 +693,8 @@ pub struct ModelViewer {
     /// The object string F1747's `0x3016`/`0x3022` expand (the drawn object's
     /// word at +0x124, its registration). Empty object strings remain empty.
     registration: Vec<u8>,
+    /// What the intro's lettered slab says in place of its publisher's name.
+    slab_text: std::sync::Mutex<Option<Vec<u8>>>,
     /// The tombstone's F1344 expansion for FF9C00..`03`: the commander name and
     /// game date FFE's game-over models engrave on model 172/175.
     commander: Vec<u8>,
@@ -870,6 +958,13 @@ impl ModelViewer {
                     2.0_f64.powi(offset)
                 })
                 .collect();
+            viewer.collision_radii = records
+                .chunks_exact(20)
+                .map(|record| {
+                    ffe_core::objects::ModelInfo::from_record(record)
+                        .map_or(0, |info| info.radii().1)
+                })
+                .collect();
         }
         if let Some(table) = cache.asset("base:model/descriptors") {
             viewer.descriptors = table
@@ -1046,9 +1141,6 @@ impl ModelViewer {
             .find(|model| model.index == crate::modern_station::GLASS_DOME)
             .and_then(crate::modern_station::GlassDome::from_model)
             .map(std::sync::Arc::new);
-        if let Some(dome) = &glass_dome {
-            let _ = crate::modern_station::SHELL_TEMPLATE.set(dome.clone());
-        }
         Ok(Self {
             models,
             table,
@@ -1078,14 +1170,17 @@ impl ModelViewer {
             surface_extent: std::cell::Cell::new(0.0),
             surface_radii: Default::default(),
             glass_dome,
+            shapes: Default::default(),
             surface_layouts: Default::default(),
             world_units: Vec::new(),
+            collision_radii: Vec::new(),
             descriptors: Vec::new(),
             ship_stats: Vec::new(),
             model_strings: Vec::new(),
             char_widths: None,
             glyphs: Vec::new(),
             registration: Vec::new(),
+            slab_text: Default::default(),
             commander: Vec::new(),
             game_date: Vec::new(),
             thrust: None,
@@ -1114,8 +1209,18 @@ impl ModelViewer {
         self.selected
     }
 
+    /// Every model the viewer can draw, in table order.
+    pub fn indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.models.iter().map(|model| model.index)
+    }
+
     pub fn model(&self) -> &ViewerModel {
         &self.models[self.selected]
+    }
+
+    /// The turn in degrees (yaw, pitch) and the zoom in quarter-octave steps.
+    pub fn view_angles(&self) -> (i32, i32, i32) {
+        (self.yaw, self.pitch, self.zoom)
     }
 
     /// Move through the model list, wrapping.
@@ -1382,6 +1487,13 @@ impl ModelViewer {
         self.model_strings = strings;
     }
 
+    /// Letter the intro's slab with `text`, or give it its own name back.
+    pub fn set_slab_text(&self, text: Option<&[u8]>) {
+        if let Ok(mut slab) = self.slab_text.lock() {
+            *slab = text.map(<[u8]>::to_vec);
+        }
+    }
+
     /// The drawn object's registration string (object +0x124), which F1747's
     /// `0x3016`/`0x3022` expand. Empty object strings remain empty.
     pub fn set_registration(&mut self, text: &[u8]) {
@@ -1483,6 +1595,16 @@ impl ModelViewer {
     /// The model with this table index, if imported.
     pub fn find(&self, index: u32) -> Option<&ViewerModel> {
         self.models.iter().find(|m| m.index == index)
+    }
+
+    /// The faces model `index` draws, in its own frame, its door open.
+    pub(crate) fn shape(&self, index: u32) -> std::sync::Arc<[crate::glass_wire::ModelFace]> {
+        if let Some(faces) = self.shapes.borrow().get(&index) {
+            return faces.clone();
+        }
+        let faces: std::sync::Arc<[_]> = crate::glass_wire::faces_of(self, index, 0).into();
+        self.shapes.borrow_mut().insert(index, faces.clone());
+        faces
     }
 
     /// Decode a port in a stable site frame. The modern renderer applies the
@@ -2064,6 +2186,7 @@ impl ModelViewer {
         if let Some(thrust) = self.thrust {
             context.globals[THRUST_GLOBAL] = thrust;
         }
+        let thrust_word = context.globals[THRUST_GLOBAL];
         // F1683 sets +0x148 from descriptor +0x14 (the model scale) and +0x130 to 0;
         // thruster widths (F1738) shift by it.
         let instance = InstanceContext {
@@ -2236,9 +2359,9 @@ impl ModelViewer {
                 None => unplaced.push(run),
             }
         }
-        self.draw_primitives(&result, &mut frame, &glyph_runs)?;
+        self.draw_primitives(&result, &mut frame, &glyph_runs, thrust_word)?;
         for run in &unplaced {
-            self.draw_primitives(run, &mut frame, &[])?;
+            self.draw_primitives(run, &mut frame, &[], thrust_word)?;
         }
         // F1840/F1841 queue their entries into the same F1778 list as the model's
         // faces; merge them by key so the planet is not painted over a nearer ship.
@@ -2742,7 +2865,7 @@ impl ModelViewer {
             // With an atmosphere the modern engine draws, the ring's shapes are set aside.
             let ring = || {
                 batch.shell.as_ref().map(|_| Solid {
-                    views: Vec::new(),
+                    views: Default::default(),
                     rgb: [0; 3],
                     texture: None,
                     path: false,
@@ -2837,7 +2960,7 @@ impl ModelViewer {
                             _ => return None,
                         };
                         Some(Solid {
-                            views: views.clone(),
+                            views: views.clone().into(),
                             rgb: textured
                                 .slots
                                 .get(textured.slots.len() / 2)
@@ -2859,7 +2982,7 @@ impl ModelViewer {
                 // ones their colour.
                 let colour = |word: u16| self.textures.rgb(word);
                 let solid = |views: Vec<[i32; 3]>, rgb| Solid {
-                    views,
+                    views: views.into(),
                     rgb,
                     texture: None,
                     path: false,
@@ -3130,6 +3253,7 @@ impl ModelViewer {
         result: &Execution,
         frame: &mut Frame,
         texts: &[Option<Vec<Execution>>],
+        thrust: u16,
     ) -> Result<(), String> {
         let point =
             |p: [i16; 2]| (p != NEAR_SENTINEL).then_some((i32::from(p[0]), i32::from(p[1])));
@@ -3172,7 +3296,7 @@ impl ModelViewer {
                         continue;
                     }
                     let mut solid = (emission.views.len() == count && count >= 2).then(|| Solid {
-                        views: emission.views.clone(),
+                        views: emission.views.clone().into(),
                         rgb,
                         texture: None,
                         path: false,
@@ -3271,7 +3395,7 @@ impl ModelViewer {
                     if let Some([a, b]) = line.screen {
                         let point = |[x, y]: [i16; 2]| (i32::from(x), i32::from(y));
                         let solid = line.views.map(|views| Solid {
-                            views: views.to_vec(),
+                            views: views.to_vec().into(),
                             rgb,
                             texture: None,
                             path: true,
@@ -3333,7 +3457,7 @@ impl ModelViewer {
                                 } => ((core_size, core), Some((halo_size, self.rgb(halo)))),
                             };
                             let mut light = emitted.view.map(|view| Solid {
-                                views: vec![view],
+                                views: vec![view].into(),
                                 rgb: self.rgb(core.1),
                                 texture: None,
                                 path: false,
@@ -3349,7 +3473,7 @@ impl ModelViewer {
                                 let solid = match light.take() {
                                     Some(light) => Some(light),
                                     None => emitted.view.map(|_| Solid {
-                                        views: Vec::new(),
+                                        views: Default::default(),
                                         rgb: [0; 3],
                                         texture: None,
                                         path: false,
@@ -3366,7 +3490,7 @@ impl ModelViewer {
                         None => {
                             if let Some(p) = emitted.screen.and_then(point) {
                                 let light = emitted.view.map(|view| Solid {
-                                    views: vec![view],
+                                    views: vec![view].into(),
                                     rgb,
                                     texture: None,
                                     path: false,
@@ -3387,7 +3511,7 @@ impl ModelViewer {
                     if let Some(points) = spline.points {
                         let rgb = self.rgb(spline.colour);
                         let solid = spline.views.map(|views| Solid {
-                            views: bezier(views),
+                            views: bezier(views).into(),
                             rgb,
                             texture: None,
                             path: true,
@@ -3407,7 +3531,7 @@ impl ModelViewer {
                         .flatten()
                     {
                         let mut glyphs = Frame::default();
-                        self.draw_primitives(run, &mut glyphs, &[])?;
+                        self.draw_primitives(run, &mut glyphs, &[], thrust)?;
                         frame.skipped += glyphs.skipped;
                         glyphs.solids.resize(glyphs.shapes.len(), None);
                         for (shape, solid) in glyphs.shapes.into_iter().zip(glyphs.solids) {
@@ -3428,7 +3552,7 @@ impl ModelViewer {
                             .collect();
                         // For the modern engine, the particle as a light at its view position.
                         let light = chain.views.get(k).map(|view| Solid {
-                            views: vec![*view],
+                            views: vec![*view].into(),
                             rgb: colour,
                             texture: None,
                             path: false,
@@ -3464,7 +3588,7 @@ impl ModelViewer {
                         // For the modern engine, the outline lifted onto the polygon's plane.
                         let solid = outline_views(&polygon.outline.entries, &polygon.views).map(
                             |(views, loops)| Solid {
-                                views,
+                                views: views.into(),
                                 rgb,
                                 texture: None,
                                 path: false,
@@ -3499,9 +3623,9 @@ impl ModelViewer {
                         // For the modern engine, a flame: from the nozzle (A) along the plume
                         // for the shaft (0x65), or round the nozzle for the core (0x123), as
                         // wide as the original's quad there, in the glow's own colours.
-                        let solid = plume(points, entry.views, *texture, &glow.slots).map(
+                        let solid = plume(points, entry.views, *texture, &glow.slots, thrust).map(
                             |(views, plume)| Solid {
-                                views,
+                                views: views.into(),
                                 rgb: plume.core,
                                 texture: None,
                                 path: false,
@@ -3522,7 +3646,7 @@ impl ModelViewer {
                         let [a, b] = points.map(|[x, y]| (x, y));
                         let rgb = self.rgb(colour);
                         let solid = Solid {
-                            views: entry.views.to_vec(),
+                            views: entry.views.to_vec().into(),
                             rgb,
                             texture: None,
                             path: true,
@@ -3806,6 +3930,12 @@ impl ModelViewer {
                 crate::journal_page::wrap(&mut registration, 0x23, widths, |_| (0, 0));
                 Ok(registration)
             }
+            SLAB_STRING if self.slab_text.lock().is_ok_and(|slab| slab.is_some()) => Ok(self
+                .slab_text
+                .lock()
+                .ok()
+                .and_then(|slab| slab.clone())
+                .unwrap_or_default()),
             0x4000..=0x7fff => self.model_string(code).map(<[u8]>::to_vec),
             // DATA_005129..005132, the tombstone's four strings. 0x0d is the
             // glyph font's new line; the strings are otherwise literal.
@@ -3840,6 +3970,9 @@ impl ModelViewer {
         }
     }
 }
+
+/// The string on the slab of the game's intro (model 361).
+const SLAB_STRING: u16 = 0x408a;
 
 /// The next pen vertex a glyph program names: bits 6.. of its final return word.
 fn pen_vertex(program: &[u8]) -> Option<u8> {
@@ -3945,6 +4078,16 @@ impl ViewerModel {
             front,
             bounds,
         }
+    }
+}
+
+impl ModelViewer {
+    /// The collision sphere's lowest point along local up, in model units: where the
+    /// ground contact holds the object (F1533's inner radius, `+0x140`).
+    pub fn sphere_bottom(&self, index: u32) -> Option<f64> {
+        let units = *self.world_units.get(index as usize)?;
+        let radius = self.collision_radii.get(index as usize).copied()?;
+        (units > 0.0).then(|| -(radius as f64) / units)
     }
 }
 

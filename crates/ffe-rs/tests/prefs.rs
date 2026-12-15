@@ -280,6 +280,7 @@ fn display_page_sets_the_port_only_presentation_options() {
             scanlines: false,
             render: ffe_rs::display::RenderMode::Hardware,
             graphics: ffe_rs::modern::Graphics::Classic,
+            quality: ffe_rs::quality::Quality::default(),
         }
     );
     // The remaining upscalers are selectable from their radio rows.

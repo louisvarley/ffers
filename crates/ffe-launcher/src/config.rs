@@ -11,25 +11,13 @@ const MAX_BYTES: u64 = 16 * 1024;
 /// The start points the game accepts (`--start`), with their names.
 /// The code is the game's `--start` type (F998's arms; the list index is the code).
 pub const STARTS: [(u8, &str, &str); 4] = [
-    (
-        0,
-        "Gateway (Hope)",
-        "The default start: a Saker Mk III on the pad at Old Blackelk, on Hope in the Gateway system.",
-    ),
-    (
-        1,
-        "Ross 154",
-        "An Eagle on the pad of a starport in the Ross 154 system.",
-    ),
-    (
-        2,
-        "Sol (Mars)",
-        "An Eagle on the pad of a starport on Mars, in the Sol system.",
-    ),
+    (0, "Gateway (Hope)", "Default: a Saker Mk III on Hope."),
+    (1, "Ross 154", "An Eagle on a starport pad in Ross 154."),
+    (2, "Sol (Mars)", "An Eagle on a starport pad on Mars."),
     (
         3,
         "Lave Station",
-        "Docked at Lave Station in the Lave system.",
+        "Docked at the station in the Lave system.",
     ),
 ];
 
@@ -38,8 +26,8 @@ pub const STARTS: [(u8, &str, &str); 4] = [
 pub enum IntroChoice {
     #[default]
     FirstEncounters,
-    /// Frontier: Elite II's, from the player's own copy.
-    EliteIi,
+    /// The built-in Frontier-style flight (the game's `--intro elite-ii`).
+    Frontier,
     None,
 }
 
@@ -48,7 +36,7 @@ impl IntroChoice {
     pub fn code(self) -> &'static str {
         match self {
             Self::FirstEncounters => "first-encounters",
-            Self::EliteIi => "elite-ii",
+            Self::Frontier => "elite-ii",
             Self::None => "none",
         }
     }
@@ -59,10 +47,6 @@ pub struct Launcher {
     pub game: PathBuf,
     pub start: u8,
     pub intro: IntroChoice,
-    /// The player's Frontier: Elite II folder, for its intro.
-    pub elite_ii: PathBuf,
-    /// Sol's Earth with the real continents and its starports in their real cities.
-    pub accurate_earth: bool,
     pub record: bool,
     /// A folder of the CD videos chosen by the player; `None` uses the game
     /// folder's own `DATA` folder when it has one.
@@ -72,6 +56,15 @@ pub struct Launcher {
     /// The release tag whose update popup was skipped (the popup does not come back for it,
     /// only for a newer release); empty when none was.
     pub skipped_update: String,
+    /// The launcher version that last ran, to say when an update has landed.
+    pub last_version: String,
+    /// The debug start's settings (`ffe_rs::debug_start`), used only when the
+    /// launcher runs with `--debug`.
+    pub debug_start: String,
+    /// Whether they are applied.
+    pub debug_on: bool,
+    /// Whether the game's debug console is there, under `--debug`.
+    pub debug_console: bool,
 }
 
 /// Where the videos are and how many clips (AVI files) are there.
@@ -88,6 +81,21 @@ impl Videos {
     pub fn found(&self) -> bool {
         self.count > 0
     }
+}
+
+/// The videos: the `FMVs` folder beside the launcher when it holds clips, else
+/// the game's own `DATA` folder (a `game.bin` has none).
+pub fn fmv_videos(root: &Path, game: &Path) -> Videos {
+    let folder = root.join(ffe_rs::fmv::FOLDER);
+    let count = ffe_rs::fmv::count_avi(&folder);
+    if count > 0 {
+        return Videos {
+            folder: Some(folder),
+            count,
+            custom: false,
+        };
+    }
+    resolve_videos(game, None)
 }
 
 /// The videos for `game`: the player's `custom` folder (or the `DATA` folder
@@ -108,15 +116,17 @@ pub fn resolve_videos(game: &Path, custom: Option<&Path>) -> Videos {
 impl Launcher {
     pub fn defaults(root: &Path) -> Self {
         Self {
-            game: root.join("game"),
+            game: game_pack(root),
             start: 0,
             intro: IntroChoice::FirstEncounters,
-            elite_ii: root.join("elite2"),
-            accurate_earth: true,
             record: false,
             videos: None,
             check_updates: true,
             skipped_update: String::new(),
+            last_version: String::new(),
+            debug_start: String::new(),
+            debug_on: false,
+            debug_console: true,
         }
     }
 
@@ -125,15 +135,25 @@ impl Launcher {
         out.push_str(&format!("game={}\n", self.game.display()));
         out.push_str(&format!("start={}\n", self.start));
         out.push_str(&format!("intro={}\n", self.intro.code()));
-        out.push_str(&format!("elite_ii={}\n", self.elite_ii.display()));
-        out.push_str(&format!("accurate_earth={}\n", on_off(self.accurate_earth)));
         out.push_str(&format!("record={}\n", on_off(self.record)));
         out.push_str(&format!("check_updates={}\n", on_off(self.check_updates)));
         if !self.skipped_update.is_empty() {
             out.push_str(&format!("skipped_update={}\n", self.skipped_update));
         }
+        if !self.last_version.is_empty() {
+            out.push_str(&format!("last_version={}\n", self.last_version));
+        }
         if let Some(videos) = &self.videos {
             out.push_str(&format!("videos={}\n", videos.display()));
+        }
+        if !self.debug_start.is_empty() {
+            out.push_str(&format!("debug_start={}\n", self.debug_start));
+        }
+        if !self.debug_console {
+            out.push_str("debug_console=off\n");
+        }
+        if self.debug_on {
+            out.push_str("debug_on=on\n");
         }
         out
     }
@@ -163,18 +183,20 @@ impl Launcher {
                 "intro" => {
                     let all = [
                         IntroChoice::FirstEncounters,
-                        IntroChoice::EliteIi,
+                        IntroChoice::Frontier,
                         IntroChoice::None,
                     ];
                     if let Some(choice) = all.into_iter().find(|c| c.code() == value) {
                         self.intro = choice;
                     }
                 }
-                "elite_ii" if !value.is_empty() => self.elite_ii = PathBuf::from(value),
-                "accurate_earth" => self.accurate_earth = value != "off",
                 "record" => self.record = value == "on",
                 "check_updates" => self.check_updates = value != "off",
                 "skipped_update" => self.skipped_update = value.to_owned(),
+                "last_version" => self.last_version = value.to_owned(),
+                "debug_start" => self.debug_start = value.to_owned(),
+                "debug_on" => self.debug_on = value == "on",
+                "debug_console" => self.debug_console = value != "off",
                 "videos" => {
                     self.videos = (!value.is_empty()).then(|| PathBuf::from(value));
                 }
@@ -193,11 +215,8 @@ impl Launcher {
                 }
             }
         }
-        if detect_game(&launcher.game).is_none() {
-            if let Some(game) = detect_game(root) {
-                launcher.game = game;
-            }
-        }
+        // The game is the shareware pack beside the launcher; folders saved by older builds are ignored.
+        launcher.game = game_pack(root);
         launcher
     }
 
@@ -270,6 +289,7 @@ pub fn bundle_parent(exe: &Path) -> Option<PathBuf> {
 fn has_player_files(dir: &Path) -> bool {
     dir.join("saves").join(LAUNCHER_FILE).is_file()
         || dir.join("game").join("FIRSTENC.EXE").is_file()
+        || dir.join(ffe_tools::BIN_FILE).is_file()
 }
 
 pub fn root_from(beside: &Path) -> PathBuf {
@@ -277,6 +297,7 @@ pub fn root_from(beside: &Path) -> PathBuf {
     candidates()
         .find(|dir| dir.join("saves").join(LAUNCHER_FILE).is_file())
         .or_else(|| candidates().find(|dir| dir.join("game").join("FIRSTENC.EXE").is_file()))
+        .or_else(|| candidates().find(|dir| dir.join(ffe_tools::BIN_FILE).is_file()))
         .or_else(|| {
             candidates().find(|dir| dir.join("Cargo.toml").is_file() && dir.join("crates").is_dir())
         })
@@ -286,11 +307,7 @@ pub fn root_from(beside: &Path) -> PathBuf {
 /// The game executable beside the launcher.
 pub fn game_executable() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let name = if cfg!(windows) {
-        "ffe-rs.exe"
-    } else {
-        "ffe-rs"
-    };
+    let name = if cfg!(windows) { "ffers.exe" } else { "ffers" };
     let path = dir.join(name);
     path.is_file().then_some(path)
 }
@@ -326,13 +343,15 @@ mod tests {
         let root = Path::new("/games/ffe");
         let mut launcher = Launcher::defaults(root);
         launcher.start = 1;
-        launcher.intro = IntroChoice::EliteIi;
-        launcher.elite_ii = PathBuf::from("/discs/elite2");
+        launcher.intro = IntroChoice::Frontier;
+        launcher.last_version = "0.9.29".to_owned();
         launcher.record = false;
-        launcher.accurate_earth = false;
         launcher.check_updates = false;
         launcher.videos = Some(PathBuf::from("/discs/elite3/DATA"));
         launcher.skipped_update = "v0.9.20".to_owned();
+        launcher.debug_start = "place=44341016:96;ship=31;items=2,16".to_owned();
+        launcher.debug_on = true;
+        launcher.debug_console = false;
         let mut read = Launcher::defaults(root);
         read.read(&launcher.to_text());
         assert_eq!(read, launcher);
@@ -342,13 +361,11 @@ mod tests {
     }
 
     #[test]
-    fn accurate_earth_is_on_unless_the_file_says_off() {
+    fn retired_accurate_earth_key_does_not_change_other_preferences() {
         let mut launcher = Launcher::defaults(Path::new("/games/ffe"));
-        assert!(launcher.accurate_earth);
-        launcher.read("accurate_earth=off\n");
-        assert!(!launcher.accurate_earth);
-        launcher.read("accurate_earth=on\n");
-        assert!(launcher.accurate_earth);
+        launcher.read("accurate_earth=off\nrecord=on\n");
+        assert!(launcher.record);
+        assert!(!launcher.to_text().contains("accurate_earth="));
     }
 
     #[test]
@@ -447,112 +464,55 @@ mod tests {
     }
 }
 
-/// Find an installation directly or within a selected extracted release folder.
-/// Bounded depth and entry count avoid walking an entire drive or following links.
-pub fn detect_game(root: &Path) -> Option<PathBuf> {
-    let mut pending = std::collections::VecDeque::from([(root.to_path_buf(), 0)]);
-    let mut visited = 0;
-    while let Some((folder, depth)) = pending.pop_front() {
-        visited += 1;
-        if visited > 512 {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        let mut children = Vec::new();
-        for entry in entries.filter_map(Result::ok).take(2048) {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_file()
-                && (entry
-                    .file_name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("FIRSTENC.EXE")
-                    || entry
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case("FIRSTENC.DAT"))
-            {
-                return Some(folder);
-            }
-            if depth < 3 && kind.is_dir() {
-                children.push(entry.path());
-            }
-        }
-        children.sort();
-        pending.extend(children.into_iter().map(|path| (path, depth + 1)));
-    }
-    None
+/// The shareware game pack the launcher plays, beside the launcher's `saves` folder.
+pub fn game_pack(root: &Path) -> PathBuf {
+    root.join(ffe_tools::BIN_FILE)
 }
 
-#[cfg(test)]
-mod discovery_tests {
-    use super::*;
-    #[test]
-    fn finds_nested_installations_without_following_unrelated_files() {
-        let root = tempfile::tempdir().unwrap();
-        assert_eq!(detect_game(root.path()), None);
-        let install = root.path().join("release").join("FFE");
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::write(install.join("firstenc.exe"), b"fixture").unwrap();
-        assert_eq!(detect_game(root.path()), Some(install.clone()));
-        assert_eq!(detect_game(&install), Some(install.clone()));
-        std::fs::rename(install.join("firstenc.exe"), install.join("FIRSTENC.DAT")).unwrap();
-        assert_eq!(detect_game(root.path()), Some(install));
-    }
-}
-
-/// Invalidate generated packs before switching source installations.
+/// Remove the music pack, made from the game's files, before switching installations.
 /// A failed removal leaves the caller on the previous source directory.
-pub fn invalidate_assets(root: &Path, previous: &Path, next: &Path) -> Result<(), String> {
+pub fn invalidate_music(root: &Path, previous: &Path, next: &Path) -> Result<(), String> {
     let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if identity(previous) == identity(next) {
         return Ok(());
     }
-    for name in ["music.bin", "assets.bin"] {
-        let path = root.join(name);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "Could not remove {}: {error}. Game folder was not changed.",
-                    path.display()
-                ));
-            }
-        }
+    let path = root.join("music.bin");
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "Could not remove {}: {error}. Game folder was not changed.",
+            path.display()
+        )),
     }
-    Ok(())
 }
 
 #[cfg(test)]
-mod asset_invalidation_tests {
+mod music_invalidation_tests {
     use super::*;
     #[test]
-    fn switching_folders_removes_generated_packs_but_rechecking_keeps_them() {
+    fn switching_folders_removes_the_music_pack_only() {
         let root = tempfile::tempdir().unwrap();
         let previous = root.path().join("previous");
         let next = root.path().join("next");
         std::fs::create_dir(&previous).unwrap();
         std::fs::create_dir(&next).unwrap();
-        let assets = root.path().join("assets.bin");
+        let assets = root.path().join("asset.bin");
         let music = root.path().join("music.bin");
-        std::fs::write(&assets, b"old pack").unwrap();
+        std::fs::write(&assets, b"shipped pack").unwrap();
         std::fs::write(&music, b"old music").unwrap();
-        invalidate_assets(root.path(), &previous, &previous.join(".")).unwrap();
+        invalidate_music(root.path(), &previous, &previous.join(".")).unwrap();
         assert!(assets.is_file());
         assert!(music.is_file());
-        invalidate_assets(root.path(), &previous, &next).unwrap();
-        assert!(!assets.exists());
+        invalidate_music(root.path(), &previous, &next).unwrap();
+        assert!(assets.is_file());
         assert!(!music.exists());
-        invalidate_assets(root.path(), &previous, &next).unwrap();
+        invalidate_music(root.path(), &previous, &next).unwrap();
     }
     #[test]
     fn removal_failure_is_reported() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("assets.bin")).unwrap();
-        assert!(invalidate_assets(root.path(), Path::new("old"), Path::new("new")).is_err());
+        std::fs::create_dir(root.path().join("music.bin")).unwrap();
+        assert!(invalidate_music(root.path(), Path::new("old"), Path::new("new")).is_err());
     }
 }

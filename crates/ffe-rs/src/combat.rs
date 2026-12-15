@@ -341,6 +341,8 @@ pub const GAUGE_BITMAPS: [u32; 3] = [275, 274, 273];
 pub const GUNSIGHT_BITMAP: u32 = 0x61;
 /// The bitmap id of the velocity marker, `F1112`'s `0x62` (98).
 pub const VELOCITY_MARKER_BITMAP: u32 = 0x62;
+/// F1112 draws that bitmap with its top left at the velocity point less this.
+pub const VELOCITY_MARKER_OFFSET: (i32, i32) = (-19, -18);
 /// F1776's laser-beam model, `0x9c` (156).
 pub const BEAM_MODEL: u32 = 0x9c;
 /// F1536's shield-hit flash model, `0x9d` (157), drawn at a ship whose shields
@@ -409,6 +411,32 @@ pub fn f5_pylon(action: u8) -> Option<usize> {
     (0x10..=0x19)
         .contains(&action)
         .then(|| usize::from(action - 0xf))
+}
+
+/// The Modern gimbal's cone as the cosine of its half-angle (about 12
+/// degrees), and the range it works at (mm, 3 km).
+pub const GIMBAL_COS: f64 = 0.978;
+pub const GIMBAL_RANGE: f64 = 3_000_000.0;
+
+/// The Modern gimbal: when a target is locked and lies inside the cone and
+/// range, the shot bends from `aim` onto it; otherwise it fires straight. The
+/// original's laser is fixed - this is a port-only aid.
+pub fn gimbal_aim(origin: [i64; 3], aim: [f64; 3], target: Option<[i64; 3]>) -> [f64; 3] {
+    let Some(target) = target else {
+        return aim;
+    };
+    let delta: [f64; 3] = std::array::from_fn(|axis| (target[axis] - origin[axis]) as f64);
+    let range = delta.iter().map(|value| value * value).sum::<f64>().sqrt();
+    if range <= 1.0 || range > GIMBAL_RANGE {
+        return aim;
+    }
+    let unit = delta.map(|value| value / range);
+    let alignment = unit.iter().zip(aim).map(|(a, b)| a * b).sum::<f64>();
+    if alignment >= GIMBAL_COS {
+        unit
+    } else {
+        aim
+    }
 }
 
 #[cfg(test)]
@@ -603,6 +631,35 @@ mod tests {
             mount_axes(&state, ViewMode::Rear, [0, 0])[2],
             [0.0, 0.0, -1.0]
         );
+    }
+
+    #[test]
+    fn the_modern_gimbal_bends_only_inside_its_cone_and_range() {
+        let origin = [0; 3];
+        let aim = [0.0, 0.0, 1.0];
+        // A target 1 km ahead and a little to the side: inside the cone.
+        let target = [100_000, 0, 1_000_000];
+        let bent = gimbal_aim(origin, aim, Some(target));
+        let length = target
+            .iter()
+            .map(|value| (*value as f64).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        for axis in 0..3 {
+            assert!((bent[axis] - target[axis] as f64 / length).abs() < 1e-12);
+        }
+        // Outside the cone (45 degrees off) it stays straight.
+        assert_eq!(
+            gimbal_aim(origin, aim, Some([1_000_000, 0, 1_000_000])),
+            aim
+        );
+        // Beyond the gimbal range it stays straight.
+        assert_eq!(
+            gimbal_aim(origin, aim, Some([0, 0, GIMBAL_RANGE as i64 + 1])),
+            aim
+        );
+        // No lock, no bend.
+        assert_eq!(gimbal_aim(origin, aim, None), aim);
     }
 
     #[test]

@@ -214,6 +214,8 @@ pub struct DisplaySettings {
     pub render: RenderMode,
     /// Classic draws through the original raster path; Modern requires hardware presentation.
     pub graphics: crate::modern::Graphics,
+    /// What Modern's picture costs the graphics card (read when the game starts).
+    pub quality: crate::quality::Quality,
 }
 
 impl Eq for DisplaySettings {} // f32 fields are always finite, so Eq is safe
@@ -230,6 +232,7 @@ impl Default for DisplaySettings {
             scanlines: false,
             render: RenderMode::Software,
             graphics: crate::modern::Graphics::Classic,
+            quality: crate::quality::Quality::default(),
         }
     }
 }
@@ -249,21 +252,35 @@ impl DisplaySettings {
     }
 
     /// Where the logical frame lands in a window of `window` size.
+    ///
+    /// Modern fills the whole client area: its dashboard is laid out from the
+    /// window's own width ([`crate::glass_dash`]) and its 3-D view spans the
+    /// same rectangle, so the picture reaches the window's edges instead of
+    /// being pillarboxed. Classic keeps the chosen fit and pixel shape.
     pub fn rect(self, window: (usize, usize)) -> Rect {
+        if self.graphics == Graphics::Modern && window.0 > 0 && window.1 > 0 {
+            return Rect {
+                x: 0,
+                y: 0,
+                width: window.0,
+                height: window.1,
+            };
+        }
         fit_rect(window.0, window.1, self.fit, self.aspect.base_height())
     }
 
     /// The persistable form (`saves/display.cfg`).
     pub fn to_config(self) -> String {
         format!(
-            "scale={}\nfit={}\nfilter={}\naspect={}\nscanlines={}\nrender={}\ngraphics={}\n",
+            "scale={}\nfit={}\nfilter={}\naspect={}\nscanlines={}\nrender={}\ngraphics={}\n{}",
             self.scale.clamp(MIN_SCALE, MAX_SCALE),
             self.fit.key(),
             self.filter.key(),
             self.aspect.key(),
             if self.scanlines { "on" } else { "off" },
             self.render.key(),
-            self.graphics.key()
+            self.graphics.key(),
+            self.quality.to_config()
         )
     }
 
@@ -279,6 +296,12 @@ impl DisplaySettings {
             }
             let (key, value) = line.split_once('=')?;
             let value = value.trim();
+            if let Some(read) = settings.quality.set(key.trim(), value) {
+                if !read {
+                    return None;
+                }
+                continue;
+            }
             match key.trim() {
                 "scale" => {
                     let scale: u32 = value.parse().ok()?;
@@ -388,6 +411,14 @@ pub fn logical_point(
         logical_x.min(LOGICAL_WIDTH as i64 - 1) as i32,
         logical_y.min(LOGICAL_HEIGHT as i64 - 1) as i32,
     ))
+}
+
+/// The logical row, with its fraction, under window row `y`. Unlike [`logical_point`] it goes
+/// on past the frame's edges, so a drag that leaves the window still has a place.
+pub fn logical_row(settings: &DisplaySettings, y: f32, window: (usize, usize)) -> Option<f32> {
+    let rect = settings.rect(window);
+    (rect.width > 0 && rect.height > 0)
+        .then(|| (y - rect.y as f32) * LOGICAL_HEIGHT as f32 / rect.height as f32)
 }
 
 /// Fill `target` (a `width`-pixel-wide window buffer) with black bars and the
@@ -725,6 +756,30 @@ pub struct GameWindow {
     /// Whether the mouse's raw counts are being collected (Windows only).
     #[cfg(windows)]
     raw_mouse: bool,
+    #[cfg(windows)]
+    cursor_confined: bool,
+}
+
+#[cfg(windows)]
+impl Drop for GameWindow {
+    fn drop(&mut self) {
+        self.confine_cursor(false);
+    }
+}
+
+impl GameWindow {
+    /// Whether the last frame went through Modern's own swapchain, which can
+    /// project `enhancement-28`'s videos. The software presenter cannot.
+    pub fn projects_holograms(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.surface.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
 }
 
 impl std::ops::Deref for GameWindow {
@@ -816,6 +871,48 @@ impl GameWindow {
     /// button steers the ship, and restores it as soon as the hold ends.
     pub fn set_cursor_visibility(&mut self, visible: bool) {
         self.window.set_cursor_visibility(visible);
+    }
+
+    /// Keep the pointer inside the focused Windows window while steering.
+    /// Refresh the screen-space bounds in case the client area moved or resized.
+    pub fn confine_cursor(&mut self, enabled: bool) {
+        #[cfg(windows)]
+        {
+            use std::ptr::null;
+            use winapi::shared::windef::{HWND, POINT, RECT};
+            use winapi::um::winuser::{
+                ClientToScreen, ClipCursor, GetClientRect, GetForegroundWindow,
+            };
+
+            let hwnd = self.window.get_window_handle() as HWND;
+            // SAFETY: The handle belongs to this live window. Win32 only reads
+            // or writes the local geometry during these calls.
+            unsafe {
+                if enabled && !hwnd.is_null() && GetForegroundWindow() == hwnd {
+                    let mut client: RECT = std::mem::zeroed();
+                    let mut origin = POINT { x: 0, y: 0 };
+                    if GetClientRect(hwnd, &mut client) != 0
+                        && client.right > 0
+                        && client.bottom > 0
+                        && ClientToScreen(hwnd, &mut origin) != 0
+                    {
+                        client.left += origin.x;
+                        client.right += origin.x;
+                        client.top += origin.y;
+                        client.bottom += origin.y;
+                        if ClipCursor(&client) != 0 {
+                            self.cursor_confined = true;
+                            return;
+                        }
+                    }
+                }
+                if self.cursor_confined && ClipCursor(null()) != 0 {
+                    self.cursor_confined = false;
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
     }
 
     /// Re-centre the OS cursor in the window's client area (Windows only; the
@@ -929,10 +1026,12 @@ pub fn open_window(title: &str, request: WindowRequest) -> Result<GameWindow, St
         window,
         #[cfg(windows)]
         raw_mouse,
+        #[cfg(windows)]
+        cursor_confined: false,
     })
 }
 
-/// Give the window the icon embedded in `ffe-rs.exe` (resource 1, see
+/// Give the window the icon embedded in `ffers.exe` (resource 1, see
 /// `build.rs`) for its title bar and the taskbar; minifb's window class has
 /// none. Nothing happens when the executable carries no icon.
 #[cfg(windows)]
@@ -1056,8 +1155,21 @@ pub struct Presenter {
     valid: bool,
     panel: Option<crate::modern_panel::ModernPanel>,
     dashboard: Option<crate::modern_panel::Dashboard>,
+    /// `enhancement-28`: the video frame to project over the next Modern frame.
+    hologram: Option<crate::enhancements::holographic_video::Hologram>,
+    /// The glass dashboard enhancement is on.
+    glass: bool,
+    /// The mouse in logical (320x200) coordinates, for the Modern Escape menu's
+    /// hover highlight.
+    pointer: Option<(i32, i32)>,
     owner_art: Option<crate::art_source::ArtSource>,
     graphics_notice: Option<(&'static str, std::time::Instant)>,
+    #[cfg(windows)]
+    startup_frame: bool,
+    /// Modern's loading screen, and whether the swapchain is to show it now.
+    loading: crate::loading_screen::LoadingScreen,
+    #[cfg(windows)]
+    loading_card: bool,
 }
 
 /// wgpu reports some validation and backend failures by unwinding. Keep the
@@ -1082,10 +1194,14 @@ impl Presenter {
         &mut self.modern
     }
 
-    /// Read the GPU view's textures from the owner's images (`assets.bin` or `assets`).
+    /// Read the GPU view's textures from the owner's images (`asset.bin` or `assets`).
     pub fn set_art_source(&mut self, source: crate::art_source::ArtSource) {
         self.owner_art = Some(source.clone());
         self.gpu.set_art_source(source);
+    }
+
+    pub fn reload_model_art(&mut self) {
+        self.gpu.reload_model_art();
     }
 
     /// Draw the GPU view's textured faces with the FFED3D installed at `root`. Returns
@@ -1110,14 +1226,47 @@ impl Presenter {
         self.gpu.set_ffed3d_dir(root)
     }
 
+    /// A video frame to project over the next Modern frame only. Use it only
+    /// while [`GameWindow::projects_holograms`] holds, which draws it.
+    pub fn set_hologram(
+        &mut self,
+        hologram: Option<crate::enhancements::holographic_video::Hologram>,
+    ) {
+        self.hologram = hologram;
+    }
+
     pub fn set_dashboard(&mut self, dashboard: Option<&crate::modern_panel::Dashboard>) {
         if let Some(dashboard) = dashboard {
-            let panel = self
-                .panel
-                .get_or_insert_with(crate::modern_panel::ModernPanel::fallback);
+            let art = &self.owner_art;
+            let panel = self.panel.get_or_insert_with(|| {
+                let mut panel = crate::modern_panel::ModernPanel::fallback();
+                if let Some(art) = art {
+                    panel.load_glass_art(&[art]);
+                }
+                panel
+            });
             panel.update(&dashboard.console);
+            panel.set_glass(self.glass);
         }
         self.dashboard = dashboard.cloned();
+        if let (Some(menu), Some((x, y))) = (
+            self.dashboard
+                .as_mut()
+                .and_then(|dashboard| dashboard.menu.as_mut()),
+            self.pointer,
+        ) {
+            menu.hover = menu.click(x, y);
+        }
+    }
+
+    /// The mouse in logical coordinates, for the next dashboard's hover.
+    pub fn set_pointer(&mut self, point: Option<(i32, i32)>) {
+        self.pointer = point;
+    }
+
+    /// Draw the glass dashboard instead of FFED3D's console (`enhancement.glass_dashboard`).
+    pub fn set_glass(&mut self, on: bool) {
+        self.glass = on;
     }
 
     /// Picking follows the dashboard actually shown on the previous frame. Classic and
@@ -1134,6 +1283,33 @@ impl Presenter {
             }
         }
         Some((x, y))
+    }
+
+    /// Resolve station controls from the rows that were actually presented.
+    pub fn projected_station_click(
+        &self,
+        rect: Rect,
+        screen: crate::station::Screen,
+        x: i32,
+        y: i32,
+    ) -> Option<crate::station::Hot> {
+        let board = self.dashboard.as_ref()?.glass.as_ref()?.bulletin.as_ref()?;
+        if !self.glass || board.view.screen != screen {
+            return None;
+        }
+        crate::glass_dash::bulletin::click(rect, board, x, y)
+    }
+
+    /// The glass dashboard's ship-bay click, if one is waiting (see `ModernPanel`).
+    pub fn take_glass_action(&self) -> Option<u8> {
+        self.panel.as_ref()?.take_glass_action()
+    }
+
+    /// The glass dashboard's thrust lever with the left button `held` at logical row `y`.
+    pub fn glass_lever(&self, y: Option<f32>, held: bool) -> i8 {
+        self.panel
+            .as_ref()
+            .map_or(0, |panel| panel.glass_lever(y, held))
     }
 
     /// Whether FFED3D's 3-D console was read and will be drawn.
@@ -1256,6 +1432,12 @@ impl Presenter {
         {
             return Ok(None);
         }
+        if self.gpu.renderer_lost() {
+            // Open a new device and swapchain; if that fails, Software takes over.
+            eprintln!("The graphics device was lost; opening it again.");
+            window.surface = None;
+            self.gpu.reset_renderer();
+        }
         let Ok(renderer) = self.gpu.renderer() else {
             return Ok(None);
         };
@@ -1292,6 +1474,16 @@ impl Presenter {
         }
         let surface = window.surface.as_mut().unwrap();
         let presented = match surface.acquire(renderer.device(), size) {
+            Frame::Draw(frame) if self.loading_card => {
+                window.recovering_surface = false;
+                let renderer = self
+                    .gpu
+                    .renderer()
+                    .as_ref()
+                    .map_err(|error| error.clone())?;
+                surface.draw_picture(renderer, frame, self.loading.frame(size.0, size.1));
+                true
+            }
             Frame::Draw(frame) => {
                 window.recovering_surface = false;
                 let profile = std::env::var_os("FFE_PROFILE_MODERN")
@@ -1306,8 +1498,11 @@ impl Presenter {
                     .transpose()?
                     .flatten();
                 let scene = world
-                    .map(|world| self.gpu.render_live(world, rect))
+                    .map(|world| self.gpu.render_live(world, rect, !self.startup_frame))
                     .transpose()?;
+                if scene.is_some() {
+                    self.startup_frame = false;
+                }
                 let scene_ms = profile.map(|start| start.elapsed().as_secs_f64() * 1000.0);
                 let renderer = self
                     .gpu
@@ -1323,6 +1518,7 @@ impl Presenter {
                     rect,
                     &mut self.modern,
                     self.panel.as_ref().zip(self.dashboard.as_ref()),
+                    self.hologram.take().as_ref(),
                 );
                 if let (Some(start), Some(scene_ms)) = (profile, scene_ms) {
                     eprintln!(
@@ -1348,6 +1544,59 @@ impl Presenter {
         Ok(Some(presented))
     }
 
+    /// Decode and upload the opening scene's city art before presenting it.
+    pub fn prepare_startup_frame(&mut self) {
+        #[cfg(windows)]
+        {
+            self.startup_frame = true;
+        }
+    }
+
+    /// Present Modern's loading screen, at the window's own size, while the
+    /// scene renderer is being prepared.
+    pub fn present_startup_loading(&mut self, window: &mut GameWindow) -> Result<(), String> {
+        let (width, height) = window.get_size();
+        if width == 0 || height == 0 {
+            window.window.update();
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            return Ok(());
+        }
+        // Keep it on the same swapchain that will present the scene.
+        #[cfg(windows)]
+        if !window.software_only && self.gpu.initialized() {
+            self.modern.set_text(Default::default());
+            self.dashboard = None;
+            self.hologram = None;
+            let whole = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            // No page is drawn under it: `present_live` only wants one's size.
+            let blank = vec![0; LOGICAL_WIDTH * LOGICAL_HEIGHT];
+            self.loading_card = true;
+            let shown = self.present_live(window, &blank, None, whole, (width, height));
+            self.loading_card = false;
+            match shown {
+                Ok(Some(_)) => return Ok(()),
+                Err(_) if self.gpu.renderer_lost() => return Ok(()),
+                Err(error) => return Err(error),
+                // A swapchain still holds the window: the next frame sorts it out.
+                Ok(None) if window.surface.is_some() => {
+                    window.window.update();
+                    return Ok(());
+                }
+                Ok(None) => {}
+            }
+        }
+        self.valid = false;
+        window
+            .window
+            .update_with_buffer(self.loading.frame(width, height), width, height)
+            .map_err(|error| format!("Window update: {error}"))
+    }
+
     /// Scale the logical frame and present it. The black bars are only cleared
     /// when the window size or the fit rectangle changes.
     pub fn present(
@@ -1362,15 +1611,29 @@ impl Presenter {
             return Ok(false);
         }
         let rect = settings.rect(size);
+        self.gpu.set_quality(settings.quality);
+        #[cfg(not(windows))]
+        if window.gpu.as_ref().is_some_and(|gpu| gpu.lost()) {
+            eprintln!("The graphics device was lost; continuing with the CPU presenter.");
+            window.gpu = None;
+        }
         #[cfg(windows)]
         {
-            if settings.graphics == Graphics::Modern && window.gpu.is_some() {
+            let classic_lost = window.gpu.as_ref().is_some_and(|gpu| gpu.lost());
+            if classic_lost {
+                eprintln!("The graphics device was lost; continuing with the CPU presenter.");
+            }
+            if (settings.graphics == Graphics::Modern && window.gpu.is_some()) || classic_lost {
                 *window = window.reopen_plain()?;
             }
             let was_direct = window.surface.is_some() || window.recovering_surface;
             if settings.graphics == Graphics::Modern {
-                if let Some(presented) = self.present_live(window, logical, world, rect, size)? {
-                    return Ok(presented);
+                match self.present_live(window, logical, world, rect, size) {
+                    Ok(Some(presented)) => return Ok(presented),
+                    Ok(None) => {}
+                    // Lost part-way through the frame: the next one reopens it.
+                    Err(_) if self.gpu.renderer_lost() => return Ok(false),
+                    Err(error) => return Err(error),
                 }
             }
             if was_direct || window.surface.is_some() {
@@ -1419,6 +1682,17 @@ impl Presenter {
                 self.size = size;
                 self.rect = rect;
                 self.valid = true;
+            }
+            if rect.width < size.0 {
+                for row in self
+                    .buffer
+                    .chunks_exact_mut(size.0)
+                    .skip(rect.y)
+                    .take(rect.height)
+                {
+                    row[..rect.x].fill(0);
+                    row[rect.x + rect.width..].fill(0);
+                }
             }
             self.modern.render(logical, &mut self.buffer, size.0, rect);
             if let Some(world) = world {
@@ -1644,6 +1918,52 @@ mod tests {
     }
 
     #[test]
+    fn modern_fills_the_window_whatever_the_fit_and_shape() {
+        // The Modern dashboard is laid out for the window's shape, so neither
+        // the fit nor the pixel shape may leave bars around it.
+        for fit in [FitMode::PixelPerfect, FitMode::FillWindow] {
+            for aspect in [PixelAspect::Dos43, PixelAspect::Wide] {
+                let modern = DisplaySettings {
+                    fit,
+                    aspect,
+                    graphics: Graphics::Modern,
+                    ..DisplaySettings::default()
+                };
+                for (width, height) in [(1920, 1080), (1280, 960), (2560, 1080), (800, 600)] {
+                    let rect = modern.rect((width, height));
+                    assert_eq!(
+                        rect,
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            width,
+                            height
+                        },
+                        "{fit:?} {aspect:?} {width}x{height}"
+                    );
+                    // The whole window maps onto the logical frame: no dead bars.
+                    assert_eq!(
+                        logical_point(&modern, 0.0, 0.0, (width, height)),
+                        Some((0, 0))
+                    );
+                    assert_eq!(
+                        logical_point(
+                            &modern,
+                            width as f32 - 1.0,
+                            height as f32 - 1.0,
+                            (width, height)
+                        ),
+                        Some((LOGICAL_WIDTH as i32 - 1, LOGICAL_HEIGHT as i32 - 1))
+                    );
+                }
+            }
+        }
+        // Classic still letterboxes.
+        let classic = DisplaySettings::default();
+        assert_eq!(classic.rect((1920, 1080)).width, 1280);
+    }
+
+    #[test]
     fn fill_window_preserves_the_display_aspect() {
         let settings = DisplaySettings {
             fit: FitMode::FillWindow,
@@ -1792,6 +2112,7 @@ mod tests {
                 scanlines: true,
                 render: RenderMode::Hardware,
                 graphics: crate::modern::Graphics::Classic,
+                quality: crate::quality::Quality::preset(crate::quality::Preset::Medium),
             };
             assert_eq!(
                 DisplaySettings::from_config(&settings.to_config()),

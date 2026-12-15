@@ -61,13 +61,7 @@ impl Planner<'_> {
                 continue;
             };
             self.patch(Material::Tarmac, apron);
-            self.patch(
-                Material::Pad,
-                Rect {
-                    half: [side * 0.5; 2],
-                    ..apron
-                },
-            );
+            self.landing_zones(apron, k * 2);
             self.plots.take(apron);
             // The road in leaves from the side facing the town.
             let to = [
@@ -87,7 +81,8 @@ impl Planner<'_> {
     /// What lies outside the town: farmland on worlds that grow things, mines
     /// where the economy digs.
     pub(super) fn countryside(&mut self) {
-        let farmable = matches!(self.profile.climate, Climate::Temperate | Climate::Hot);
+        let farmable = !self.profile.polluted
+            && matches!(self.profile.climate, Climate::Temperate | Climate::Hot);
         let class = self.settlement.class;
         let farms = match self.purpose {
             Purpose::Farming => 5,
@@ -223,9 +218,10 @@ impl Planner<'_> {
             return;
         };
         self.patch(Material::Tarmac, yard);
+        // The farmhouse: a detached house's ground.
         let barn = Rect {
             centre: yard.point(-8.0, 3.0),
-            half: [11.0, 7.0],
+            half: [5.5, 5.0],
             yaw,
         };
         let height = self.stream.between(6.0, 9.0);
@@ -332,7 +328,8 @@ impl Planner<'_> {
             yaw,
         };
         let height = self.stream.between(24.0, 36.0);
-        self.solid(Shape::Spire, Material::Metal, head, height);
+        // A works chimney, not a church spire.
+        self.solid(Shape::Silo, Material::Metal, head, height);
         // Rows of containers across the middle.
         let paint = self.stream.below(4) as u8;
         for row in 0..2 {

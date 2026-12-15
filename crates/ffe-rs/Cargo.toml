@@ -16,19 +16,25 @@ ffe-convert = { path = "../ffe-convert" }
 ffe-tools = { path = "../ffe-tools" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+# Short per-face corner lists kept inline instead of one heap block a face.
+smallvec = "1"
 minifb = { version = "0.28", default-features = false, features = ["x11"] }
 png = "0.17"
+# The launcher's artwork, for the loading screen.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 fontdue = "0.9"
 ttf-parser = "0.25"
 epaint_default_fonts = "0.31"
 # The optional GPU presenter (enhancement `gpu_presenter`): the same 320x200 frame, scaled by
 # shaders instead of the CPU. Only the backends the targets use; no web or GL-on-Windows.
-wgpu = { version = "24", default-features = false, features = ["wgsl", "dx12", "metal"] }
 pollster = "0.4"
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
+svgtypes = "0.16.2"
+bytemuck = "1"
+rayon = "1.12.0"
 
 [target.'cfg(windows)'.dependencies]
 gilrs = "0.11"
-bytemuck = "1"
 raw-window-handle = "0.6"
 winapi = { version = "0.3", features = ["commctrl", "libloaderapi", "winuser"] }
 
@@ -37,3 +43,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[[bin]]
+name = "ffers"
+path = "src/main.rs"

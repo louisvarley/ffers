@@ -10,6 +10,13 @@ player's `MUSIC/` folder supplies the rest. Song 0 (`QQFRONT`) starts with the
 intro per F919. Captures and the smoke test construct a silent engine, so no
 test or capture path opens a device.
 
+Modern uses a single ambient loop. Airless surfaces are silent and snowy
+surfaces play wind. Other surface ports play `space_port.wav` and orbital
+stations play `station_hum.wav`. Away from a dock or landing site,
+`cockpit_hum.wav` plays at its recorded pitch in the front and rear cockpit
+views with the engines on. Ports and stations with a missing replacement
+WAV can use the original cue.
+
 This note is the implementation record for `crates/ffe-rs/src/sound.rs` and the
 call sites in `crates/ffe-rs/src/main.rs`. The source of truth is the DOS
 `jjffe-master/ffe.asm` (line numbers below are from that file) and the sample

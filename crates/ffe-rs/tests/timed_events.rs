@@ -194,7 +194,7 @@ fn npcs_persist_across_a_jump_and_are_recycled() {
     escaped.state = State::Escaped;
     let events = nav.tick_ships(0.1, 4_971, arrival, 1_000);
     assert!(events.iter().any(
-        |event| matches!(event, ffe_rs::navigation::ShipEvent::Escaped { name: n } if *n == name)
+        |event| matches!(event, ffe_rs::navigation::ShipEvent::Escaped { name: n, .. } if *n == name)
     ));
     assert!(!nav.ships.iter().any(|ship| ship.name == name));
 

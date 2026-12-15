@@ -140,6 +140,15 @@ impl PlayerHud {
 
     /// `0x8620`..`0x8623`: the left Set/Act block and the right Alt/parent
     /// column, wrapped at F1399's width; [`Self::speed_layout`] places them.
+    /// The set speed (not shown while the autopilot flies) and the actual speed, as text.
+    pub fn speed_pair(&self) -> (Option<String>, String) {
+        let set = self.set_speed.filter(|_| !self.autopilot);
+        (
+            set.map(Self::speed_text),
+            Self::speed_text(self.actual_speed),
+        )
+    }
+
     pub fn speed_columns(&self, font: &BitmapFont) -> (Vec<String>, Vec<String>) {
         let mut left = Vec::new();
         if let Some(set) = self.set_speed.filter(|_| !self.autopilot) {

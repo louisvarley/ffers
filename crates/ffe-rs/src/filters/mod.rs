@@ -1,7 +1,7 @@
 // Display filters for pixel-art upscaling and CRT effects.
 //
 // These operate on the 320×200 RGBA frame after palette lookup but before
-// final window scaling. See docs/notes/display-filters-design.md.
+// final window scaling. See docs/notes/display.md.
 
 pub mod scale2x;
 pub mod scanlines;

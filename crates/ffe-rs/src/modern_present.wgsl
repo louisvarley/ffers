@@ -66,11 +66,16 @@ fn art_alpha(uv: vec2<f32>, bit: u32) -> f32 {
 
 @fragment
 fn compose(in: VertexOut) -> @location(0) vec4<f32> {
-    let pixel = vec2<u32>(in.position.xy) - composition.origin;
-    let uv = (vec2<f32>(pixel) + 0.5) / vec2<f32>(composition.size);
-    let ui = textureLoad(overlay, vec2<i32>(pixel), 0);
+    let screen = vec2<i32>(in.position.xy);
+    let relative = screen - vec2<i32>(composition.origin);
+    let wide_shell = textureDimensions(overlay).x > composition.size.x;
+    let overlay_x = select(relative.x, screen.x, wide_shell);
+    let ui = textureLoad(overlay, vec2<i32>(overlay_x, relative.y), 0);
+    let outside = relative.x < 0 || relative.x >= i32(composition.size.x);
     var colour = ui.rgb;
-    if ui.a < 1.0 {
+    if !outside && ui.a < 1.0 {
+        let pixel = vec2<u32>(relative);
+        let uv = (vec2<f32>(pixel) + 0.5) / vec2<f32>(composition.size);
         let world_rows = composition.world.x;
         let logical_at = vec2<i32>(vec2<u32>(
             pixel.x * textureDimensions(logical).x / composition.size.x,

@@ -261,6 +261,49 @@ fn f929_burns_one_tonne_for_0x20000000_energy_and_warns_when_empty() {
 }
 
 #[test]
+fn every_ship_auto_refuels_and_warns_at_one_tonne() {
+    use ffe_core::hyperspace::HYDROGEN;
+    let mut flight = self::flight();
+    flight.hold = vec![0; ffe_core::market::NAMES];
+    flight.combat.energy = 0x2000_0000;
+    flight.hold[HYDROGEN] = 2;
+    // The total is the tank plus the hold, in F929's energy units.
+    assert_eq!(flight.total_fuel(), 3 * 0x2000_0000);
+    // No Auto Refueller is needed: an empty pool burns a tonne from the hold.
+    flight.combat.energy = 0;
+    assert!(!flight.charge_energy(0));
+    assert_eq!(flight.combat.energy, 0x2000_0000);
+    assert_eq!(flight.hold[HYDROGEN], 1);
+    // The fuel bar counts the hold too, against the drive's tank.
+    assert_eq!(
+        flight.fuel_gauge(),
+        ffe_core::laser::energy_gauge(0x2000_0000, 2)
+    );
+    flight.hold[HYDROGEN] = 4;
+    assert_eq!(
+        flight.fuel_gauge(),
+        ffe_core::laser::energy_gauge(0x2000_0000, 2),
+        "the bar saturates at a full tank"
+    );
+    // Two tonnes in total does not warn; one tonne warns once, then re-arms.
+    flight.combat.energy = 0;
+    flight.hold[HYDROGEN] = 2;
+    assert!(!flight.low_fuel_warning());
+    flight.hold[HYDROGEN] = 1;
+    assert!(flight.low_fuel_warning(), "one tonne warns");
+    assert!(!flight.low_fuel_warning(), "the latch holds it to one");
+    flight.hold[HYDROGEN] = 2;
+    assert!(!flight.low_fuel_warning(), "above one tonne re-arms it");
+    flight.hold[HYDROGEN] = 0;
+    flight.combat.energy = 0x2000_0000;
+    assert!(flight.low_fuel_warning(), "and it warns again");
+    // With nothing left, F929's own empty-tank warning still fires.
+    flight.combat.energy = 0;
+    assert!(flight.charge_energy(0));
+    assert!(flight.damage.fuel_empty);
+}
+
+#[test]
 fn f938_charges_thrust_energy_and_refuels_a_charge_that_empties_the_pool() {
     let mut flight = self::flight();
     flight.loadout.general |= ffe_core::equipment::AUTO_REFUELLER_BIT;

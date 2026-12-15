@@ -9,7 +9,7 @@ if "%~1"=="" (
     pause
     exit /b 1
 )
-target\release\ffe-rs.exe --replay "%~1" %2
+target\release\ffers.exe --replay "%~1" %2
 if errorlevel 1 (
     pause
     exit /b 1

@@ -1,0 +1,23 @@
+mesh = "Vent-Door2.obj"
+materials = "Vent-Door2.mtl"
+
+[material_maps."Dentes"]
+albedo = "textures/Vent-Door2_Dentes_BaseColor.png"
+height = "textures/Vent-Door2_Dentes_Height.png"
+metallic = "textures/Vent-Door2_Dentes_Metallic.png"
+normal = "textures/Vent-Door2_Dentes_Normal.png"
+roughness = "textures/Vent-Door2_Dentes_Roughness.png"
+
+[material_maps."Moldura"]
+albedo = "textures/Vent-Door2_Moldura_BaseColor.png"
+height = "textures/Vent-Door2_Moldura_Height.png"
+metallic = "textures/Vent-Door2_Moldura_Metallic.png"
+normal = "textures/Vent-Door2_Moldura_Normal.png"
+roughness = "textures/Vent-Door2_Moldura_Roughness.png"
+
+[material_maps."Parafuso"]
+albedo = "textures/Vent-Door2_Parafuso_BaseColor.png"
+height = "textures/Vent-Door2_Parafuso_Height.png"
+metallic = "textures/Vent-Door2_Parafuso_Metallic.png"
+normal = "textures/Vent-Door2_Parafuso_Normal.png"
+roughness = "textures/Vent-Door2_Parafuso_Roughness.png"

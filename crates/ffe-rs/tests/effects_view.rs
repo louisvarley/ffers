@@ -7,7 +7,7 @@
 use ffe_core::effects::{self, Kind};
 use ffe_core::laser;
 use ffe_core::npc::Role;
-use ffe_rs::camera::ViewState;
+use ffe_rs::camera::{Camera, ViewMode, ViewState};
 use ffe_rs::flight::{Flight, Mode};
 use ffe_rs::model_viewer::{AnimationInputs, ModelViewer};
 use ffe_rs::navigation::{Navigator, NEW_GAME_SHIP};
@@ -49,6 +49,7 @@ fn flight_background_model315_reaches_frame() {
     let mut screen = Screen::new(&cache).unwrap();
     screen.discs = vec![ffe_rs::screen::Disc {
         system_type: Some(body.system_type),
+        polluted: false,
         centre: body.position.map(|value| value as f64 / unit),
         radius: body.radius as f64 / unit,
         light: [0.0, 0.0, 1.0],
@@ -479,6 +480,7 @@ fn dust_is_drawn_ahead_at_speed() {
                 }),
                 timer: 0,
                 size: 0,
+                exit: false,
                 scale: viewer
                     .find(particle.model)
                     .map(|model| (model.scale as i32 + particle.distance_bias).max(0) as u32),
@@ -583,6 +585,7 @@ fn dust_stays_on_screen_at_every_time_step() {
                         }),
                         timer: 0,
                         size: 0,
+                        exit: false,
                         scale: viewer.find(particle.model).map(|model| {
                             (model.scale as i32 + particle.distance_bias).max(0) as u32
                         }),
@@ -680,6 +683,7 @@ fn a_ship_hides_the_dust_behind_it() {
                 }),
                 timer: 0,
                 size: 0,
+                exit: false,
                 scale: viewer
                     .find(particle.model)
                     .map(|model| (model.scale as i32 + particle.distance_bias).max(0) as u32),
@@ -747,6 +751,7 @@ fn dust_keeps_up_under_time_acceleration() {
                 }),
                 timer: 0,
                 size: 0,
+                exit: false,
                 scale: viewer
                     .find(particle.model)
                     .map(|model| (model.scale as i32 + particle.distance_bias).max(0) as u32),
@@ -825,6 +830,48 @@ fn hyperspace_clouds_draw_and_expire() {
         }
         assert_eq!(cloud.alive(), name == "departure", "{name} cloud lifetime");
     }
+}
+
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
+fn modern_hyperspace_cloud_behind_the_player_shares_hull_depth() {
+    let cache = cache();
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    screen.capture = true;
+    let state = Flight {
+        mode: Mode::Flight,
+        system_flight: true,
+        ship: NEW_GAME_SHIP,
+        ..Flight::default()
+    };
+    let views = ViewState {
+        mode: ViewMode::External,
+        ..ViewState::default()
+    };
+    let stats = viewer.ship_stats(state.ship);
+    let scale = ffe_rs::screen::model_scale(&viewer).unwrap();
+    let camera = Camera::new(&state, &views, stats.as_ref(), scale);
+    let centre = std::array::from_fn(|k| state.position[k] + camera.axes[2][k] * 500.0);
+    screen.effects = vec![ffe_rs::screen::SystemEffect {
+        model: effects::CLOUD_MODEL,
+        centre,
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        timer: 0,
+        size: 0,
+        exit: false,
+        scale: None,
+    }];
+    screen.draw(&state, views, Some(&viewer), true, "");
+    let world = screen.world().expect("Modern flight scene");
+    let cloud = world.volumes[0].0;
+    let hull = world
+        .batch_models
+        .iter()
+        .position(|root| root.is_some_and(|root| root.model == state.ship))
+        .expect("external ship hull");
+    assert!(cloud < hull, "queue the background cloud before the hull");
+    assert!(world.shared_depth.contains(&cloud) && world.shared_depth.contains(&hull));
 }
 
 /// F1751 adds the detail words `DATA_008812/8813` to the cloud's scale before comparing its
@@ -921,6 +968,7 @@ fn dust_fills_the_view_at_ten_thousand_kilometres_a_second() {
                 }),
                 timer: 0,
                 size: 0,
+                exit: false,
                 scale: viewer
                     .find(particle.model)
                     .map(|model| (model.scale as i32 + particle.distance_bias).max(0) as u32),

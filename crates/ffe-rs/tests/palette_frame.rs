@@ -45,6 +45,7 @@ fn landed_frame(cache: &ffe_content::VerifiedCache, per_object: bool) -> (Vec<u3
             let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             Disc {
                 system_type: None,
+                polluted: false,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: ffe_rs::navigation::surface_radius(b, true),
                 light: b.position.map(|v| -(v as f64) / length.sqrt().max(1.0)),

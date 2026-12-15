@@ -2458,6 +2458,37 @@ pub fn journals(scripts: &Scripts) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// Up to two stories from each journal's current issue, as `(journal, headline, body)`,
+/// for the station screens. The game is left as it was: the macros expand over a copy of
+/// the flight, and what they write to the navigator is put back.
+#[allow(clippy::too_many_arguments)]
+pub fn headlines(
+    state: &crate::flight::Flight,
+    nav: &mut crate::navigation::Navigator,
+    cache: &ffe_content::VerifiedCache,
+    station: usize,
+    assets: &Assets,
+    messages: &ffe_core::message_strings::Messages<'_>,
+    commander: &str,
+) -> Vec<(String, String, String)> {
+    let Some(names) = state.scripts.as_ref().map(journals) else {
+        return Vec::new();
+    };
+    let mut copy = state.clone();
+    let kept = nav.text_state();
+    let mut out = Vec::new();
+    for (slot, name) in names {
+        let articles = issue(
+            &mut copy, nav, cache, station, assets, messages, commander, slot,
+        );
+        for article in articles.into_iter().take(2) {
+            out.push((name.clone(), article.headline, article.body));
+        }
+    }
+    nav.restore_text_state(kept);
+    out
+}
+
 /// F71/F79: the articles of `journal`'s current issue, expanded.
 #[allow(clippy::too_many_arguments)]
 pub fn issue(

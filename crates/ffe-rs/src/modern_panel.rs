@@ -25,6 +25,47 @@ pub struct Dashboard {
     pub messages: Vec<String>,
     pub scanner: Vec<(crate::scanner::Mark, u32)>,
     pub sprites: Vec<InterfaceSprite>,
+    /// The energy and heat bars' lit steps (0..=11), for the glass dashboard.
+    pub gauges: [i32; 3],
+    /// The Combat Targeting Computer's port-only button is up (it takes the escape
+    /// capsule's slot) and whether its list is open, for the glass dashboard.
+    pub npc_button: bool,
+    pub npc_list_open: bool,
+    /// Radar contacts and the selected target, for the glass dashboard.
+    pub glass: Option<crate::glass_dash::Data>,
+    /// The original's F5 page for this ship (missiles and fitted systems), whether it is
+    /// docked or landed, and the set and actual speeds, for the glass dashboard.
+    pub ship_page: Console,
+    pub docked: bool,
+    pub speed_set: Option<String>,
+    pub speed_act: String,
+    /// The Modern Escape menu, when it replaces the console for this frame.
+    pub menu: Option<crate::glass_dash::menu::Menu>,
+}
+
+impl Dashboard {
+    /// A dashboard whose whole frame is the Modern Escape menu.
+    pub fn menu(menu: crate::glass_dash::menu::Menu) -> Self {
+        Self {
+            console: Console::new(),
+            top: 0,
+            speeds: Vec::new(),
+            altitude: Vec::new(),
+            clock: String::new(),
+            messages: Vec::new(),
+            scanner: Vec::new(),
+            sprites: Vec::new(),
+            gauges: [0; 3],
+            npc_button: false,
+            npc_list_open: false,
+            glass: None,
+            ship_page: Console::new(),
+            docked: false,
+            speed_set: None,
+            speed_act: String::new(),
+            menu: Some(menu),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -124,7 +165,76 @@ pub struct ModernPanel {
     surface: Vec<Option<Surface>>,
     shine: Vec<f32>,
     baked: std::cell::RefCell<Option<Vec<[u8; 4]>>>,
+    /// The glass dashboard (`enhancement.glass_dashboard`) replaces this panel's art.
+    glass: bool,
+    glass_cache: std::cell::RefCell<Option<crate::glass_dash::Cache>>,
+    /// The owner's repainted glass console and keys.
+    glass_art: crate::glass_dash::Art,
+    /// Where the glass dashboard was last drawn, which picking follows.
+    glass_rect: std::cell::Cell<Rect>,
+    glass_extra: std::cell::Cell<crate::glass_dash::Extra>,
+    glass_state: GlassState,
 }
+
+/// Presentation state for the cockpit controls and their animations.
+struct GlassState {
+    epoch: std::time::Instant,
+    /// A ship-bay click waiting for the game to take it.
+    action: std::cell::Cell<Option<u8>>,
+    /// The mouse took hold of the lever, and where it has dragged it to.
+    gripped: std::cell::Cell<bool>,
+    lever: std::cell::Cell<Option<f32>>,
+    /// Where the lever's handle is drawn, and when it was last moved there.
+    handle: std::cell::Cell<f32>,
+    handle_at: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl Default for GlassState {
+    fn default() -> Self {
+        Self {
+            epoch: std::time::Instant::now(),
+            action: Default::default(),
+            gripped: Default::default(),
+            lever: Default::default(),
+            handle: Default::default(),
+            handle_at: Default::default(),
+        }
+    }
+}
+
+impl GlassState {
+    /// Move the drawn handle towards where it belongs at `now`: under the mouse while it is
+    /// held, else wherever the speed keys (`thrust`: +1, -1 or 0) push it.
+    fn move_handle(&self, thrust: i8, now: std::time::Instant) -> f32 {
+        let (target, lag) = match self.lever.get() {
+            Some(at) => (at, HELD_LAG),
+            None => (f32::from(thrust.signum()), KEY_LAG),
+        };
+        let seconds = self
+            .handle_at
+            .replace(Some(now))
+            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        let mut next = target + (self.handle.get() - target) * (-seconds / lag).exp();
+        if (next - target).abs() < 0.005 {
+            next = target;
+        }
+        self.handle.set(next);
+        next
+    }
+
+    fn live(&self, thrust: i8) -> crate::glass_dash::Live {
+        let now = std::time::Instant::now();
+        crate::glass_dash::Live {
+            seconds: now.duration_since(self.epoch).as_secs_f32(),
+            lever: self.move_handle(thrust, now),
+        }
+    }
+}
+
+/// How far the lever's handle trails (the time to close about two thirds of the gap, in
+/// seconds): barely under the mouse, a little more when a key throws it or it springs back.
+const HELD_LAG: f32 = 0.025;
+const KEY_LAG: f32 = 0.07;
 
 #[derive(Clone, Copy)]
 struct Surface {
@@ -237,6 +347,12 @@ impl ModernPanel {
             surface: Vec::new(),
             shine: vec![0.0; WIDTH * HEIGHT],
             baked: Default::default(),
+            glass: false,
+            glass_cache: Default::default(),
+            glass_art: Default::default(),
+            glass_rect: Default::default(),
+            glass_extra: Default::default(),
+            glass_state: Default::default(),
         }
     }
 
@@ -282,6 +398,12 @@ impl ModernPanel {
             surface,
             shine: vec![0.0; WIDTH * HEIGHT],
             baked: Default::default(),
+            glass: false,
+            glass_cache: Default::default(),
+            glass_art: crate::glass_dash::Art::load(sources),
+            glass_rect: Default::default(),
+            glass_extra: Default::default(),
+            glass_state: Default::default(),
             state: None,
             fallback: false,
             sprites: (212..=346)
@@ -329,6 +451,27 @@ impl ModernPanel {
         }
         self.state = Some(console.clone());
         *self.baked.get_mut() = None;
+        *self.glass_cache.get_mut() = None;
+    }
+
+    /// Draw the glass dashboard instead of FFED3D's console.
+    /// Read the glass dashboard's pictures, for a panel made without FFED3D's art.
+    pub fn load_glass_art(&mut self, sources: &[&ArtSource]) {
+        self.glass_art = crate::glass_dash::Art::load(sources);
+        *self.glass_cache.get_mut() = None;
+    }
+
+    pub fn set_glass(&mut self, on: bool) {
+        if self.glass != on {
+            self.glass = on;
+            *self.glass_cache.get_mut() = None;
+        }
+    }
+
+    // Only the Windows presenter asks.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn uses_glass(&self) -> bool {
+        self.glass
     }
 
     /// FFED3D's 1024-square layout is a coordinate system, not a required
@@ -370,10 +513,57 @@ impl ModernPanel {
         colour
     }
 
+    /// The glass ship bay's click since the last call: an action of the original's F5 page.
+    pub fn take_glass_action(&self) -> Option<u8> {
+        self.glass_state.action.take()
+    }
+
+    /// The thrust lever with the mouse button `held` at logical row `y`: +1 speed up, -1 slow
+    /// down, 0 in the middle or once let go. Only a press that began on the lever moves it.
+    pub fn glass_lever(&self, y: Option<f32>, held: bool) -> i8 {
+        let state = &self.glass_state;
+        if !(self.glass && held && state.gripped.get()) {
+            state.gripped.set(false);
+            state.lever.set(None);
+            return 0;
+        }
+        if let Some(y) = y {
+            let at = crate::glass_dash::lever_at(self.glass_rect.get(), y);
+            state.lever.set(Some(at));
+        }
+        match state.lever.get() {
+            Some(at) if at > 0.25 => 1,
+            Some(at) if at < -0.25 => -1,
+            _ => 0,
+        }
+    }
+
     /// Buttons and picking share the uncompressed camera projection.
     pub fn logical_point(&self, x: i32, y: i32, top: usize) -> Option<(i32, i32)> {
         if !(0..320).contains(&x) || !(0..200).contains(&y) {
             return None;
+        }
+        if self.glass {
+            let console = self.state.as_ref()?;
+            return match crate::glass_dash::pick(
+                console,
+                self.glass_extra.get(),
+                self.glass_rect.get(),
+                x,
+                y,
+            ) {
+                crate::glass_dash::Pick::View => Some((x, y)),
+                crate::glass_dash::Pick::Action { point } => Some(point),
+                crate::glass_dash::Pick::Ship(action) => {
+                    self.glass_state.action.set(Some(action));
+                    None
+                }
+                crate::glass_dash::Pick::Lever => {
+                    self.glass_state.gripped.set(true);
+                    None
+                }
+                crate::glass_dash::Pick::Dead => None,
+            };
         }
         if y < top.max(TOP) as i32 {
             return Some((x, y));
@@ -432,6 +622,27 @@ impl ModernPanel {
         layer: bool,
     ) {
         if rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        if let Some(menu) = &dashboard.menu {
+            crate::glass_dash::menu::draw(target, width, rect, menu, layer);
+            return;
+        }
+        if self.glass {
+            self.glass_rect.set(rect);
+            self.glass_extra
+                .set(crate::glass_dash::Extra::of(dashboard));
+            crate::glass_dash::draw(
+                &self.glass_cache,
+                target,
+                width,
+                rect,
+                dashboard,
+                layer,
+                self.glass_state
+                    .live(dashboard.glass.as_ref().map_or(0, |data| data.thrust)),
+                &self.glass_art,
+            );
             return;
         }
         let mut cache = self.baked.borrow_mut();
@@ -819,7 +1030,7 @@ mod tests {
         std::fs::write(folder.join("navigatepanel.png"), &navigate).unwrap();
         std::fs::write(folder.join("battlepanel.png"), &battle).unwrap();
         let packed = ArtSource::Pack {
-            path: dir.path().join("assets.bin"),
+            path: dir.path().join("asset.bin"),
             files: Arc::new(BTreeMap::from([
                 ("textures/panelicons/navigatepanel.png".to_owned(), navigate),
                 ("textures/panelicons/battlepanel.png".to_owned(), battle),
@@ -949,6 +1160,12 @@ mod tests {
             surface: Vec::new(),
             shine: vec![0.0; WIDTH * HEIGHT],
             baked: Default::default(),
+            glass: false,
+            glass_cache: Default::default(),
+            glass_art: Default::default(),
+            glass_rect: Default::default(),
+            glass_extra: Default::default(),
+            glass_state: Default::default(),
             uv: vec![None; WIDTH * HEIGHT],
         }
     }
@@ -1064,5 +1281,47 @@ mod tests {
         console.hide(0x0e);
         panel.update(&console);
         assert_eq!(panel.logical_point(70, 168, TOP), None);
+    }
+}
+
+#[cfg(test)]
+mod lever_tests {
+    use super::GlassState;
+    use std::time::{Duration, Instant};
+
+    /// The handle's path at 60 frames a second, from the frame after `start`.
+    fn run(state: &GlassState, thrust: i8, start: Instant, frames: u32) -> Vec<f32> {
+        (1..=frames)
+            .map(|i| state.move_handle(thrust, start + Duration::from_micros(16_667) * i))
+            .collect()
+    }
+
+    #[test]
+    fn a_speed_key_swings_the_handle_over_several_frames_and_back() {
+        let state = GlassState::default();
+        let start = Instant::now();
+        assert_eq!(state.move_handle(0, start), 0.0);
+        let up = run(&state, 1, start, 30);
+        assert!(up[0] > 0.1 && up[0] < 0.35, "no jump: {}", up[0]);
+        assert!(up.windows(2).all(|w| w[1] >= w[0]));
+        assert!(up[12] > 0.9, "there within a fifth of a second: {}", up[12]);
+        assert_eq!(up[29], 1.0);
+        let later = start + Duration::from_micros(16_667) * 30;
+        let back = run(&state, 0, later, 30);
+        assert!(back[0] > 0.65 && back[0] < 1.0, "no snap: {}", back[0]);
+        assert!(back.windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!(back[29], 0.0);
+    }
+
+    #[test]
+    fn a_held_handle_stays_close_under_the_mouse() {
+        let state = GlassState::default();
+        let start = Instant::now();
+        state.move_handle(0, start);
+        state.lever.set(Some(-0.6));
+        // The keys do not move a handle the mouse is holding.
+        let path = run(&state, 1, start, 10);
+        assert!(path[2] < -0.5, "{:?}", path);
+        assert_eq!(path[9], -0.6);
     }
 }

@@ -1,6 +1,7 @@
 //! Read-only model census: how far every model in the original table gets through
 //! the native importer, decoder and executor. A diagnostic, not a converter.
 use crate::external::recorded_bytes;
+use crate::source::Place;
 use crate::{inspect_game, Severity};
 use ffe_convert::embedded::{
     decode_model_normals, decode_model_vertices, decode_sine_table, model_command_bytes,
@@ -160,7 +161,7 @@ pub fn model_census(root: &Path) -> Result<Census, String> {
         .iter()
         .find(|record| crate::is_executable(&record.path))
         .ok_or("FIRSTENC.EXE was not fingerprinted")?;
-    let bytes = recorded_bytes(&root, record)?;
+    let bytes = recorded_bytes(&Place::Folder(root.to_path_buf()), record)?;
     let table = SineTable::from_bytes(&decode_sine_table(&bytes, sine_rva)?.bytes)?;
     let mut reports = Vec::with_capacity(MODEL_COUNT);
     let mut blockers = BTreeMap::new();

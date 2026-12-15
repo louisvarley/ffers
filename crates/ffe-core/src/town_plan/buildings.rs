@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// What a part of a town is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum District {
+pub(super) enum District {
     Core,
     Commercial,
     Residential,
@@ -72,7 +72,7 @@ impl Planner<'_> {
         base * purpose * tier * band
     }
 
-    fn district(&mut self, at: Point, class: Road) -> District {
+    pub(super) fn district(&mut self, at: Point, class: Road) -> District {
         let share = self.share(at);
         let to = [at[0] - self.centre[0], at[1] - self.centre[1]];
         let off = (to[1].atan2(to[0]) - self.industry + PI).rem_euclid(TAU) - PI;
@@ -83,7 +83,7 @@ impl Planner<'_> {
         };
         if self.settlement.port && at[0].hypot(at[1]) < 700.0 && self.beside_reserved(at, 120.0) {
             District::Freight
-        } else if off.abs() < wide && share > inner {
+        } else if self.profile.polluted || (off.abs() < wide && share > inner) {
             District::Industrial
         } else if !self.settlement.port && self.settlement.class >= Class::Town && share < 0.28 {
             District::Core
@@ -94,13 +94,33 @@ impl Planner<'_> {
         }
     }
 
+    /// The twisty spires were too tall; keep them as the exception at a
+    /// smaller scale.
+    const SPIRE_SCALE: f64 = 0.6;
+    const SPIRE_LIMIT: f64 = 40.0;
+
     fn lot(&mut self, district: District, share: f64) -> Lot {
         let tech = f64::from(self.character.tech);
         let band = self.profile.band;
         let class = self.settlement.class;
         let frontier = self.tier == Tier::Frontier;
         let port = self.settlement.port;
-        let tone = (self.settlement.seed >> 8) as u8 & 7;
+        // A town's walls keep to the tones of its means: earth and ochre on the
+        // frontier, white and slate where there is money and technology, grey
+        // and steel blue where there is neither.
+        let tone = {
+            let raw = (self.settlement.seed >> 8) as u8 & 7;
+            let tones: &[u8] = match self.tier {
+                Tier::Frontier => &[1, 2, 6, 0],
+                Tier::Settled => &[],
+                Tier::Advanced if self.character.wealth >= 0.45 => &[4, 3, 7, 4],
+                Tier::Advanced => &[5, 7, 3, 5],
+            };
+            tones
+                .get(usize::from(raw) % tones.len().max(1))
+                .copied()
+                .unwrap_or(raw)
+        };
         let wall = Material::Wall((tone + self.stream.below(3) as u8) & 7);
         let roof = Material::Roof((tone + self.stream.below(4) as u8) & 7);
         // Nothing round a port stands tall: ships fly in over it.
@@ -111,9 +131,11 @@ impl Planner<'_> {
                 let width = s.between(22.0, 38.0);
                 let shape = match s.below(5) {
                     0 => Shape::Round,
+                    // The owner wants the twisty spires back on the skyline.
                     1 => Shape::Spire,
                     _ => Shape::Tower,
                 };
+                let height = s.between(26.0, 34.0 + 30.0 * tech * (1.0 - share));
                 Lot {
                     shape,
                     material: if s.below(3) == 0 {
@@ -123,7 +145,13 @@ impl Planner<'_> {
                     },
                     width,
                     depth: width * s.between(0.7, 1.0),
-                    height: s.between(26.0, 34.0 + 30.0 * tech * (1.0 - share)),
+                    // They were oversized before; the spire stays the tallest
+                    // silhouette but at a smaller scale.
+                    height: if shape == Shape::Spire {
+                        (height * Self::SPIRE_SCALE).min(Self::SPIRE_LIMIT)
+                    } else {
+                        height
+                    },
                     setback: 5.0,
                 }
             }
@@ -155,10 +183,11 @@ impl Planner<'_> {
                     Lot {
                         shape: if gable { Shape::Gable } else { Shape::Block },
                         material: if gable { roof } else { wall },
-                        width: s.between(9.0, 15.0),
-                        depth: s.between(8.0, 12.0),
-                        height: s.between(4.5, 8.5),
-                        setback: s.between(4.0, 8.0),
+                        // A detached house takes about 10 m by 10 m.
+                        width: s.between(9.0, 11.5),
+                        depth: s.between(9.0, 11.0),
+                        height: s.between(4.5, 7.5),
+                        setback: s.between(3.0, 6.0),
                     }
                 }
             }

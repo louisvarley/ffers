@@ -302,6 +302,19 @@ impl Taken {
         }
     }
 
+    /// Mark all the ground within `reach` of the anchor that `built` says is
+    /// built on already, such as a spaceport's deck.
+    pub fn mark_where(&mut self, reach: f64, built: impl Fn([f64; 2]) -> bool) {
+        let last = (reach / CELL).ceil() as i32;
+        for i in -last..=last {
+            for j in -last..=last {
+                if built([i, j].map(|v| (f64::from(v) + 0.5) * CELL)) {
+                    self.cells.insert((i, j));
+                }
+            }
+        }
+    }
+
     /// Whether the ground `x` east and `z` north of the anchor is built on.
     pub fn holds(&self, x: f64, z: f64) -> bool {
         self.cells

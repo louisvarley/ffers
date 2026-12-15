@@ -85,27 +85,39 @@ impl Strike {
     pub fn thunder(&self) -> Option<(u32, u8)> {
         let since_arrival = self.age - self.distance / 343.0;
         (0.0..0.65).contains(&since_arrival).then(|| {
-            let level = (50.0 / (1.0 + self.distance / 1_200.0)) as u8;
+            // Closer thunder is much louder; even a strike kilometres off is
+            // heard, and none is ever silent.
+            let level = (110.0 / (1.0 + self.distance / 2_500.0)).clamp(8.0, 100.0) as u8;
             (self.key, level)
         })
     }
 }
 
-pub(crate) fn strike(clouds: &ffe_render::Clouds, seconds: f64, cover: f32) -> Option<Strike> {
+pub(crate) fn strike(
+    clouds: &ffe_render::Clouds,
+    seconds: f64,
+    cover: f32,
+    polluted: bool,
+) -> Option<Strike> {
     let intensity = clouds.storm * cover;
     if intensity < 0.35 {
         return None;
     }
-    const PERIOD: f64 = 18.0;
-    let slot = (seconds / PERIOD).floor() as u64;
+    let period = if polluted { 7.0 } else { 18.0 };
+    let slot = (seconds / period).floor() as u64;
     for slot in [slot, slot.saturating_sub(1)] {
         let key = pcg(clouds.seed.to_bits() ^ slot as u32);
         let random = |salt| pcg(key ^ salt) as f32 / u32::MAX as f32;
         if random(0) > intensity {
             continue;
         }
-        let age = (seconds - slot as f64 * PERIOD - f64::from(random(1) * 8.0 + 0.4)) as f32;
-        let distance = 500.0 + random(2) * 2_400.0;
+        let (jitter, near, spread) = if polluted {
+            (2.5, 300.0, 1_400.0)
+        } else {
+            (8.0, 500.0, 2_400.0)
+        };
+        let age = (seconds - slot as f64 * period - f64::from(random(1) * jitter + 0.4)) as f32;
+        let distance = near + random(2) * spread;
         if (0.0..distance / 343.0 + 0.65).contains(&age) {
             return Some(Strike { key, age, distance });
         }
@@ -133,5 +145,18 @@ mod tests {
         assert!(strike.flash() < 0.001);
         strike.age = 3.66;
         assert!(strike.thunder().is_none());
+    }
+
+    #[test]
+    fn closer_thunder_is_louder() {
+        let at = |distance: f32| Strike {
+            key: 1,
+            age: distance / 343.0 + 0.01,
+            distance,
+        };
+        let near = at(400.0).thunder().expect("near thunder").1;
+        let far = at(2_800.0).thunder().expect("far thunder").1;
+        assert!(near > far, "{near} against {far}");
+        assert!(far > 0, "a strike kilometres off is still heard");
     }
 }

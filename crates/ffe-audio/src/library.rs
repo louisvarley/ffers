@@ -248,6 +248,19 @@ impl MusicLibrary {
         Self::new(game_dir.as_ref().join("MUSIC"))
     }
 
+    /// The tracks from a game source, read by `read` with the relative path
+    /// `MUSIC/<NAME>.HMP` (for a `game.bin`, its packed files).
+    pub fn from_reader(read: impl Fn(&str) -> Option<Vec<u8>>) -> Self {
+        let mut library = Self::new(PathBuf::new());
+        for song in SONGS {
+            let path = format!("MUSIC/{}.HMP", song.name.to_ascii_uppercase());
+            if let Some(bytes) = read(&path) {
+                library.insert_hmp(song.index, bytes);
+            }
+        }
+        library
+    }
+
     /// Use an HMP payload from the content cache instead of `MUSIC/<name>.HMP`.
     /// The cache path is tried first, so a cache asset works without the
     /// player's folder and a stale folder cannot shadow it.

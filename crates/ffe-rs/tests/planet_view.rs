@@ -104,6 +104,7 @@ fn boot_station_has_a_planet_in_view() {
     // same and is covered by `flight_view_shows_planet_surfaces`.
     screen.discs = vec![Disc {
         system_type: None,
+        polluted: false,
         centre,
         radius,
         light: [1.0, 0.0, 0.0],
@@ -236,6 +237,7 @@ fn flight_view_shows_planet_surfaces() {
         state.position = [centre[0], centre[1], centre[2] - 8.0 * radius];
         screen.discs = vec![Disc {
             system_type: None,
+            polluted: false,
             centre,
             radius,
             light: [1.0, 0.0, 0.0],
@@ -534,6 +536,7 @@ fn flight_view_shows_stars() {
             state.position = [centre[0], centre[1], centre[2] - 8.0 * radius];
             screen.discs = vec![Disc {
                 system_type: None,
+                polluted: false,
                 centre,
                 radius,
                 light: [1.0, 0.0, 0.0],
@@ -594,6 +597,7 @@ fn planet_approach_fills_the_disc() {
         state.position = [centre[0], centre[1], centre[2] - d * radius];
         screen.discs = vec![Disc {
             system_type: None,
+            polluted: false,
             centre,
             radius,
             light: [1.0, 0.0, 0.0],
@@ -686,6 +690,7 @@ fn landed_surface_pixels_are_stable_across_frames() {
     };
     let disc = Disc {
         system_type: None,
+        polluted: false,
         centre: moon.position.map(|v| v as f64 / UNIT),
         radius: moon.inner_radius as f64 / UNIT,
         light: [1.0, 0.0, 0.0],
@@ -789,6 +794,7 @@ fn planet_is_drawn_at_and_inside_one_radius() {
         state.position = [centre[0], centre[1] + k * radius, centre[2]];
         screen.discs = vec![Disc {
             system_type: None,
+            polluted: false,
             centre,
             radius,
             light: [1.0, 0.0, 0.0],
@@ -876,6 +882,7 @@ fn surface_frame_shows_a_starport() {
     state.axes = Some([right, up_cam, forward]);
     let disc = Disc {
         system_type: None,
+        polluted: false,
         centre: planet.position.map(|v| v as f64 / UNIT),
         radius: ffe_rs::navigation::surface_radius(planet, false),
         light: [1.0, 0.0, 0.0],
@@ -1153,6 +1160,7 @@ fn level_flight_near_the_surface_shows_the_horizon() {
     state.axes = Some([right, up_cam, forward]);
     screen.discs = vec![Disc {
         system_type: None,
+        polluted: false,
         centre: planet.position.map(|v| v as f64 / UNIT),
         radius: ffe_rs::navigation::surface_radius(planet, false),
         light: [1.0, 0.0, 0.0],
@@ -1300,6 +1308,7 @@ fn landing_reaches_the_surface_state_and_launches_again() {
     let mut screen = Screen::new(&cache).unwrap();
     screen.discs = vec![Disc {
         system_type: None,
+        polluted: false,
         centre: planet.position.map(|v| v as f64 / UNIT),
         radius: ffe_rs::navigation::surface_radius(&planet, true),
         light: [1.0, 0.0, 0.0],
@@ -1476,6 +1485,7 @@ fn new_game_landed_surface_view() {
             let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             Disc {
                 system_type: None,
+                polluted: false,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: ffe_rs::navigation::surface_radius(b, true),
                 light: b.position.map(|v| -(v as f64) / length.sqrt().max(1.0)),
@@ -1598,6 +1608,7 @@ fn new_game_hope_landed_surface_view() {
             let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             Disc {
                 system_type: None,
+                polluted: false,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: if b.kind == Kind::Star {
                     b.radius as f64 / UNIT
@@ -1800,6 +1811,7 @@ fn hope_start_and_launch_keep_the_physical_ground_visible() {
             .filter(|b| matches!(b.kind, Kind::Star | Kind::Planet | Kind::Moon))
             .map(|b| Disc {
                 system_type: None,
+                polluted: false,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: b.radius as f64 / UNIT,
                 light: [0.0, -1.0, 0.0],
@@ -1982,6 +1994,7 @@ fn ross_154_giant_draws_its_rings_from_merlin() {
         let mut screen = Screen::new(&cache).unwrap();
         screen.discs = vec![Disc {
             system_type: None,
+            polluted: false,
             centre: giant.position.map(|v| v as f64 / UNIT),
             radius: ffe_rs::navigation::surface_radius(giant, false),
             light: [1.0, 0.0, 0.0],

@@ -60,6 +60,7 @@ pub mod planet;
 pub mod player;
 pub mod police;
 pub mod police_desk;
+pub mod port_plan;
 pub mod script;
 pub mod second_events;
 pub mod sector;

@@ -99,6 +99,10 @@ the real game: the interior model with word 0 (the waiting stages) is nearly emp
   flight model starts at the same station seat with zero speed, facing out; the station's hull contact is held off
   until the ship is past the slot, so it can leave through the open door.
 
+With `enhancement-27` on (Modern) the pictures differ: see "The way out" and "The
+way in" in [station-interiors.md](station-interiors.md). Stages and timing are the
+same.
+
 ## What the port keeps and leaves out
 
 Kept: the record and every routine above, the stage order and timeouts, the clearance countdown, the lift scenes,
@@ -106,6 +110,8 @@ F650's open-air pad tables (`DATA_006175..6179`, `ffe_core::pads`, with F994's r
 open-air takeoff (`ffe_core::traffic::Takeoff`: F1013's `0x24` -> `0x26`, F1031's `0x20` region test and F1032/F651's
 bay release; `docs/notes/intro.md`). The takeoff's pad contact runs F575/F576's complex-shape scan, so F575's
 crash/bounce tail applies there too.
+The port's Modern docking queue (`enhancement-30`, EXP-124) is an addition, not in the source: a request refused
+as busy or full is asked again as time runs, and its grant is announced; Classic keeps F655's refusal.
 Left out: the player's velocity matching the station's rotation (F1025 sets it from F589/F591, F1088 at the end);
 sounds; the playable's own docking touch test still pushes the ship clear instead of running the collision stream and
 F575's crash and bounce for an indoor station (ported in `ffe_core::landing`/`collision`, see `docs/notes/collision.md`,

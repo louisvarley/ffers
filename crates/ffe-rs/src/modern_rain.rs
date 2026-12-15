@@ -12,11 +12,36 @@ pub struct Precipitation {
     incoming: [f32; 3],
     tint: [f32; 3],
     snow: bool,
+    /// How bright a flake is: by day white, after dark only what the town throws up.
+    lit: f32,
     canopy: bool,
     lightning: Option<([f32; 3], [f32; 3], Strike)>,
 }
 
 impl Precipitation {
+    /// The particle strength at the eye (0..1).
+    pub fn strength(&self) -> f32 {
+        self.strength
+    }
+
+    /// Whether the precipitation falls as snow.
+    pub fn snow(&self) -> bool {
+        self.snow
+    }
+
+    pub(crate) fn shade_clouds(self, climate: &mut ffe_render::Clouds) {
+        let strength = smooth(0.0, 0.15, self.strength);
+        let (coverage, tint) = if self.snow {
+            (0.84, [0.79, 0.80, 0.82])
+        } else {
+            (0.94, climate.colour.map(|channel| channel * 0.42))
+        };
+        climate.coverage += (coverage - climate.coverage).max(0.0) * strength;
+        for (channel, tint) in climate.colour.iter_mut().zip(tint) {
+            *channel += (tint - *channel) * strength;
+        }
+    }
+
     pub(crate) fn sample(
         view: ViewMode,
         shell: &Shell,
@@ -31,11 +56,16 @@ impl Precipitation {
         let altitude = (distance - shell.radius as f32).max(0.0) * scale / 1000.0;
         let freeze = smooth(climate.snowline - 0.06, climate.snowline + 0.06, latitude);
         let (liquid, frozen, tint) = match shell.model {
+            crate::modern3d::POLLUTED_AIR | 447 => (climate.rain, 0.0, [175.0, 207.0, 153.0]),
             123 => (climate.rain, 0.0, [205.0, 214.0, 154.0]),
             124 => (climate.rain, 0.0, [202.0, 192.0, 160.0]),
             127 => (0.0, climate.snow, [175.0, 202.0, 219.0]),
             _ => (
-                climate.rain * (1.0 - freeze),
+                if climate.snow == 0.0 {
+                    climate.rain
+                } else {
+                    climate.rain * (1.0 - freeze)
+                },
                 if climate.rain == 0.0 {
                     climate.snow
                 } else {
@@ -47,7 +77,7 @@ impl Precipitation {
         let snow = frozen > liquid;
         let ceiling = ((shell.outer - shell.radius) as f32 * scale * 0.00016).clamp(600.0, 4_200.0);
         let strength = liquid.max(frozen)
-            * smooth(0.24, 0.76, cover)
+            * smooth(0.24, 0.76, cover).max(climate.storm)
             * (1.0 - smooth(ceiling * 0.65, ceiling, altitude));
         let lightning = strike.filter(|event| event.flash() > 0.035).map(|event| {
             let mut lateral = climate
@@ -74,6 +104,9 @@ impl Precipitation {
         if strength <= 0.0 && lightning.is_none() {
             return None;
         }
+        let sun = shell.light.map(|v| -(v as f32));
+        let height = dot(up, sun) / dot(sun, sun).sqrt().max(1.0);
+        let lit = 0.5 + 0.5 * smooth(-0.15, 0.2, height);
         let wind = climate.rows[0].map(|v| v * (1.3 + 4.2 * climate.storm));
         let incoming =
             std::array::from_fn(|k| velocity[k] + up[k] * if snow { 1.3 } else { 7.0 } - wind[k]);
@@ -83,10 +116,8 @@ impl Precipitation {
             incoming,
             tint,
             snow,
-            canopy: !matches!(
-                view,
-                ViewMode::External | ViewMode::Combat | ViewMode::Missile
-            ),
+            lit,
+            canopy: matches!(view, ViewMode::Front | ViewMode::Rear),
             lightning,
         })
     }
@@ -94,23 +125,75 @@ impl Precipitation {
     pub(crate) fn bolt(self, pixel: f32) -> Option<ffe_render::Batch> {
         let (ground, up, strike) = self.lightning?;
         let flash = strike.flash();
+        if flash <= 0.02 {
+            return None;
+        }
         let mut batch = ffe_render::Batch {
             depth_scale: 1.0,
             ..Default::default()
         };
-        let mut point = ground.map(|v| v * 1_000.0);
-        for segment in 1..=10 {
-            let next = std::array::from_fn(|k| {
-                let noise =
-                    pcg(strike.key ^ (segment * 71 + k as u32)) as f32 / u32::MAX as f32 - 0.5;
-                (ground[k] + up[k] * segment as f32 * 150.0 + noise * 135.0) * 1_000.0
+        let roll = |salt: u32| pcg(strike.key ^ salt) as f32 / u32::MAX as f32 - 0.5;
+        // A basis across the sky for the forks.
+        let across = {
+            let axis = if up[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let along = dot(axis, up);
+            let flat = std::array::from_fn(|k| axis[k] - up[k] * along);
+            let length = dot(flat, flat).sqrt().max(0.01);
+            flat.map(|v| v / length)
+        };
+        let side = [
+            up[1] * across[2] - up[2] * across[1],
+            up[2] * across[0] - up[0] * across[2],
+            up[0] * across[1] - up[1] * across[0],
+        ];
+        // A wide dim halo under a bright core: the channel, then its forks.
+        let line = |batch: &mut ffe_render::Batch, a: [f32; 3], b: [f32; 3], fade: f32| {
+            let (halo, core) = (0.30 * flash * fade, flash * fade);
+            batch.lines.push(ffe_render::Line {
+                positions: [a, b],
+                colour: [0.55 * halo, 0.72 * halo, halo, halo.min(1.0)],
+                width: pixel * (5.0 * fade + 1.0),
             });
             batch.lines.push(ffe_render::Line {
-                positions: [point, next],
-                colour: [0.76 * flash, 0.87 * flash, flash, flash.min(1.0)],
-                width: pixel * (1.2 + flash),
+                positions: [a, b],
+                colour: [0.92 * core, 0.96 * core, core, core.min(1.0)],
+                width: pixel * (1.1 + flash),
             });
-            point = next;
+        };
+        // The channel climbs from the ground into the cloud base, wandering.
+        const SEGMENTS: usize = 14;
+        const STEP: f32 = 175.0;
+        let mut spine = [[0.0_f32; 3]; SEGMENTS + 1];
+        spine[0] = ground.map(|v| v * 1_000.0);
+        for segment in 1..=SEGMENTS {
+            let at: [f32; 3] = std::array::from_fn(|k| {
+                let wander = roll(segment as u32 * 71 + k as u32) * 260.0;
+                (ground[k] + up[k] * segment as f32 * STEP + wander) * 1_000.0
+            });
+            line(&mut batch, spine[segment - 1], at, 1.0);
+            spine[segment] = at;
+        }
+        // Forks wander off the channel and die out.
+        for fork in 0..3u32 {
+            let start = 4 + (roll(400 + fork) * 6.0 + 6.0) as usize;
+            let Some(&from) = spine.get(start) else {
+                continue;
+            };
+            let mut at = from;
+            let lean = if fork % 2 == 0 { 1.0 } else { -1.0 };
+            for step in 1..=4u32 {
+                let next: [f32; 3] = std::array::from_fn(|k| {
+                    let across_k = side[k] * lean * 90.0
+                        + across[k] * roll(700 + fork * 17 + step * 3 + k as u32) * 160.0;
+                    at[k] + across_k + up[k] * 120.0
+                });
+                line(&mut batch, at, next, 1.0 - step as f32 * 0.18);
+                at = next;
+            }
         }
         Some(batch)
     }
@@ -157,8 +240,8 @@ impl Precipitation {
                 crate::display::layer_mix(*pixel, rgb, (alpha * 65536.0) as u32, layer.is_some())
                     | original_alpha;
         };
-        let rate = if self.snow { 130.0 } else { 310.0 };
-        let approach = if self.snow { 1.35 } else { 0.22 };
+        let rate = if self.snow { 650.0 } else { 310.0 };
+        let approach = if self.snow { 2.4 } else { 0.22 };
         let life = 0.42;
         let newest = ((time + approach) * rate).floor() as u32;
         let screen = [width as f32, height as f32];
@@ -186,11 +269,15 @@ impl Precipitation {
                 ];
                 let fade = smooth(1.0, 0.55, depth);
                 if self.snow {
+                    // Flakes sway as they fall; most are small, a few drift by
+                    // close and large.
+                    let sway = unit * (3.0 + 9.0 * (1.0 - depth));
                     let flake = [
-                        head[0] + (age * 5.0 + random(5) * 6.0).sin() * unit * 3.0,
-                        head[1],
+                        head[0] + (age * 2.6 + random(7) * 6.3).sin() * sway,
+                        head[1] + (age * 1.7 + random(8) * 6.3).sin() * sway * 0.35,
                     ];
-                    let radius = ((0.75 + 1.1 * random(5)) * unit).max(0.75);
+                    let radius =
+                        ((0.9 + 2.2 * random(5).powi(3)) * (1.5 - 0.8 * depth) * unit).max(0.8);
                     for py in
                         (flake[1] - radius).max(0.0) as usize..(flake[1] + radius + 1.0) as usize
                     {
@@ -203,8 +290,8 @@ impl Precipitation {
                                 pixels,
                                 px,
                                 py,
-                                [222.0, 234.0, 245.0],
-                                0.65 * fade * (1.0 - distance / (radius + 0.5)).clamp(0.0, 1.0),
+                                [222.0, 234.0, 245.0].map(|c| c * self.lit),
+                                0.9 * fade * (1.0 - distance / (radius + 0.5)).clamp(0.0, 1.0),
                             );
                         }
                     }
@@ -228,11 +315,11 @@ impl Precipitation {
                 }
                 continue;
             }
-            // Only drops travelling into the canopy survive as a splash at that drop's endpoint.
+            // Falling rain can spatter either window, with more impacts on the windward side.
             if self.snow
                 || !self.canopy
                 || !(0.0..life).contains(&age)
-                || random(4) >= (self.incidence(x, y) / 19.0).min(1.0)
+                || random(4) >= (self.incidence(x, y) / 19.0).clamp(0.15, 1.0)
             {
                 continue;
             }
@@ -277,6 +364,8 @@ mod tests {
             (WeatherOverride::Storm, (0.94, 1.0, 1.0)),
             (WeatherOverride::Snow, (0.93, 0.0, 0.0)),
             (WeatherOverride::Fog, (0.70, 0.0, 0.0)),
+            (WeatherOverride::Polluted, (0.78, 0.0, 0.0)),
+            (WeatherOverride::PollutedStorm, (0.97, 1.0, 1.0)),
             (
                 WeatherOverride::Auto,
                 (natural.coverage, natural.storm, natural.rain),
@@ -290,7 +379,7 @@ mod tests {
         }
         let mut ice = natural;
         WeatherOverride::Storm.apply(&mut ice, 127);
-        assert_eq!((ice.storm, ice.rain, ice.snow), (1.0, 0.0, 1.0));
+        assert_eq!((ice.storm, ice.rain, ice.snow), (0.0, 0.0, 1.0));
     }
 
     #[test]
@@ -319,8 +408,7 @@ mod tests {
             Precipitation::sample(view, &shell, &weather, 1000.0, [0.0, 0.0, speed], 1.0, None)
         };
         assert!(!rain(ViewMode::External, 60.0).unwrap().canopy);
-        assert!(rain(ViewMode::TopTurret, 60.0).is_some());
-        assert!(rain(ViewMode::Rear, -60.0).is_some());
+        assert!(!rain(ViewMode::TopTurret, 60.0).unwrap().canopy);
         let dry = vec![0u32; 320 * 158];
         let mut front = dry.clone();
         rain(ViewMode::Front, 60.0)
@@ -337,10 +425,13 @@ mod tests {
         rain(ViewMode::Rear, -60.0)
             .unwrap()
             .draw(&mut rear, 320, 158, 2.0);
-        assert_ne!(rear, dry, "rear view still sees airborne drops");
-        assert_eq!(
-            rain(ViewMode::Rear, -60.0).unwrap().incidence(0.5, 0.5),
-            0.0
+        let mut rear_without_splashes = dry.clone();
+        rain(ViewMode::External, -60.0)
+            .unwrap()
+            .draw(&mut rear_without_splashes, 320, 158, 2.0);
+        assert_ne!(
+            rear, rear_without_splashes,
+            "rain spatter reaches the rear window"
         );
         weather.storm = 1.0;
         weather.rain = 0.0;
@@ -377,5 +468,170 @@ mod tests {
                     .expect("alien liquid hits the glass");
             assert_ne!(splash.tint, [175.0, 202.0, 219.0]);
         }
+    }
+
+    #[test]
+    fn polluted_weather_keeps_its_mist_during_acid_storms() {
+        let shell = Shell {
+            model: crate::modern3d::POLLUTED_AIR,
+            centre: [0, -1_000_000, 0],
+            radius: 999_500,
+            outer: 1_020_000,
+            rgb: [0; 3],
+            light: [0; 3],
+        };
+        let rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut saw_dry = false;
+        let mut saw_storm = false;
+        for step in 0..720 {
+            let weather =
+                crate::modern3d::weather(447, None, 42, None, 0.12, f64::from(step) * 300.0, rows)
+                    .unwrap();
+            assert!(weather.mist >= 0.9);
+            let fall = Precipitation::sample(
+                ViewMode::Front,
+                &shell,
+                &weather,
+                1000.0,
+                [0.0; 3],
+                0.0,
+                None,
+            );
+            if weather.storm > 0.0 {
+                let rain = fall.expect("acid rain even between cloud patches");
+                assert!(rain.strength() > 0.9 && !rain.snow());
+                assert!(rain.tint[1] > rain.tint[0] && rain.tint[0] > rain.tint[2]);
+                saw_storm = true;
+            } else {
+                assert!(fall.is_none());
+                saw_dry = true;
+            }
+        }
+        assert!(saw_dry && saw_storm);
+    }
+
+    #[test]
+    fn weather_cycles_through_precipitation_strengths_and_shades_the_clouds() {
+        let mut shell = Shell {
+            model: 129,
+            centre: [0, -1_000_000, 0],
+            radius: 999_500,
+            outer: 1_020_000,
+            rgb: [0; 3],
+            light: [0; 3],
+        };
+        let rows = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+        for (model, snow) in [(129, false), (127, true)] {
+            shell.model = model;
+            let mut counts = [0; 4];
+            let mut storms = 0;
+            for step in 0..720 {
+                let mut climate = crate::modern3d::weather(
+                    model,
+                    Some(9),
+                    42,
+                    Some(290),
+                    0.12,
+                    f64::from(step) * 300.0,
+                    rows,
+                )
+                .unwrap();
+                // Sample under the front. A separate check exercises storms in
+                // a gap in the cloud field, even at the snowy pole.
+                if climate.storm > 0.0 {
+                    let mut polar = climate;
+                    polar.rows[1] = [0.0, 1.0, 0.0];
+                    let storm = Precipitation::sample(
+                        ViewMode::Front,
+                        &shell,
+                        &polar,
+                        1000.0,
+                        [0.0; 3],
+                        0.0,
+                        None,
+                    )
+                    .expect("every thunderstorm rains");
+                    assert!(!storm.snow());
+                    storms += 1;
+                }
+                if let Some(fall) = Precipitation::sample(
+                    ViewMode::Front,
+                    &shell,
+                    &climate,
+                    1000.0,
+                    [0.0; 3],
+                    1.0,
+                    None,
+                ) {
+                    if fall.snow() != snow {
+                        continue;
+                    }
+                    counts[if fall.strength() < 0.3 {
+                        1
+                    } else if fall.strength() < 0.7 {
+                        2
+                    } else {
+                        3
+                    }] += 1;
+                    if fall.strength() > 0.7 {
+                        fall.shade_clouds(&mut climate);
+                        assert!(climate.coverage >= if snow { 0.84 } else { 0.94 });
+                        assert!(climate.colour.iter().all(|&c| if snow {
+                            (0.78..0.83).contains(&c)
+                        } else {
+                            c < 0.5
+                        }));
+                    }
+                } else {
+                    counts[0] += 1;
+                }
+            }
+            assert!(counts.iter().all(|&count| count > 0), "{model}: {counts:?}");
+            assert_eq!(storms > 0, !snow);
+        }
+    }
+
+    #[test]
+    fn a_bolt_climbs_from_the_ground_into_the_clouds_and_forks() {
+        let strike = Strike {
+            key: 7,
+            age: 0.01,
+            distance: 900.0,
+        };
+        let weather = Precipitation {
+            seed: 1,
+            strength: 0.0,
+            incoming: [0.0, 0.0, 1.0],
+            tint: [175.0, 202.0, 219.0],
+            snow: false,
+            lit: 1.0,
+            canopy: true,
+            lightning: Some(([0.0, -1_000.0, 0.0], [0.0, 1.0, 0.0], strike)),
+        };
+        let batch = weather.bolt(1.0).expect("the flash draws a bolt");
+        let heights = || {
+            batch
+                .lines
+                .iter()
+                .flat_map(|line| line.positions)
+                .map(|point| point[1])
+        };
+        let low = heights().fold(f32::MAX, f32::min);
+        let high = heights().fold(f32::MIN, f32::max);
+        // From the ground a kilometre below the eye to well into the clouds.
+        assert!(low <= -1_000_000.0, "{low}");
+        assert!(high >= 1_000_000.0, "{high}");
+        // The channel is fourteen segments, two lines each; the forks add more.
+        assert!(batch.lines.len() > 2 * 14, "{}", batch.lines.len());
+        // Once the flash has gone, no bolt is drawn.
+        let late = Precipitation {
+            lightning: Some((
+                [0.0, -1_000.0, 0.0],
+                [0.0, 1.0, 0.0],
+                Strike { age: 0.5, ..strike },
+            )),
+            ..weather
+        };
+        assert!(late.bolt(1.0).is_none());
     }
 }

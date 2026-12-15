@@ -46,8 +46,45 @@ const BLOOM: f32 = 0.6;
 const BACKGROUND_SCALE: usize = 2;
 /// The nearest view depth the original projects (F1479 rejects `z < 64`).
 const NEAR: f32 = 64.0;
+
+/// F1479's projection for a 3-D view of `rows` logical rows: centred on row 79, with
+/// 256 units of focal length over a 160-wide, `rows`-high view.
+pub fn flight_projection(rows: usize) -> ffe_render::Projection {
+    let half = rows as f32 / 2.0;
+    ffe_render::Projection {
+        x_scale: 256.0 / 160.0,
+        y_scale: 256.0 / half,
+        near: NEAR,
+        y_offset: 1.0 - 79.0 / half,
+    }
+}
+
+/// The eye's movement from `previous` to `current` (each camera with the projection it
+/// was drawn with), as the temporal filter's reprojection: a point of this frame's view
+/// space maps to the last frame's by `rotation * p + translation`.
+pub fn reprojection(
+    previous: (crate::camera::Camera, ffe_render::Projection),
+    current: (crate::camera::Camera, ffe_render::Projection),
+) -> ffe_render::Reprojection {
+    let (before, before_projection) = previous;
+    let (now, _) = current;
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // The rows are the view's basis in flight space: a current view-space vector is
+    // expressed in the previous view's rows, and the eye's displacement is too.
+    let rotation =
+        std::array::from_fn(|i| std::array::from_fn(|j| dot(before.axes[i], now.axes[j]) as f32));
+    let moved: [f64; 3] = std::array::from_fn(|k| now.position[k] - before.position[k]);
+    let translation = std::array::from_fn(|i| dot(before.axes[i], moved) as f32);
+    ffe_render::Reprojection {
+        rotation,
+        translation,
+        previous_projection: before_projection,
+    }
+}
 /// A crisp HUD stroke's width, in original pixels: a little under one, so it reads as a fine line.
 const HUD_LINE: f32 = 0.9;
+/// The faintest tint a target box's pane is still filled with.
+const FAINTEST_PANE: f32 = 0.008;
 
 /// One object's FFED3D replacement model: the model slot, and the object's rows and origin in
 /// view space (model units) so the `.X` mesh gets the same transform as the original faces.
@@ -65,6 +102,10 @@ pub struct FacilityParts {
     pub owners: Vec<usize>,
     pub children: Vec<Replacement>,
     pub geometry: Option<crate::modern_station::Geometry>,
+    /// The loose cover of the world it stands on.
+    pub cover: u8,
+    /// What a surface port's lit boards read.
+    pub banner: Option<ffe_render::ColourMap>,
 }
 
 /// A planet's axes in view space (unit rows) and the eye's position in the planet's frame
@@ -90,13 +131,24 @@ pub struct SurfaceLamps {
     pub coordinates: Vec<[f32; 2]>,
 }
 
+/// Temporary material choices from the debug port inspection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortPreview {
+    pub tile_metres: f32,
+    pub concrete: Option<[ffe_render::ColourMap; 2]>,
+}
+
+pub const PORT_CONCRETE_TILE_METRES: f32 = 30.0;
+
 /// What the flight view set aside for the modern engine this frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
+    pub port_preview: Option<PortPreview>,
     /// The drawn objects' faces, one batch per object in the order the original paints them.
     pub batches: Vec<Vec<Solid>>,
     /// Each batch's object model and view-space placement, for FFED3D's replacement models.
     pub batch_models: Vec<Option<Replacement>>,
+    pub batch_ship_skins: std::collections::HashMap<usize, crate::ffed3d::ShipSkin>,
     /// Settlement ground and buildings, each list with the batch it draws in.
     pub city_geometry: Vec<(usize, Vec<ffe_render::MeshInstance>)>,
     /// Settlement domes of glass, with the batch each draws in.
@@ -123,6 +175,8 @@ pub struct World {
     pub clouds: Vec<(usize, ffe_render::Clouds)>,
     /// The light each batch was drawn in (view space, the way the light travels), by batch.
     pub lights: Vec<(usize, [i32; 3])>,
+    /// The hyperspace clouds' and blasts' volumes, by batch.
+    pub volumes: Vec<(usize, Vec<ffe_render::Volume>)>,
     /// How much of the star an object still sees past the planets (0..1), by batch, for the
     /// objects in a planet's shadow.
     pub eclipses: Vec<(usize, f32)>,
@@ -136,6 +190,8 @@ pub struct World {
     pub orbital_bodies: Vec<(usize, crate::modern_terrain::OrbitalBody)>,
     /// The batches that give off light (beams, explosions, a hit's sparks).
     pub glowing: Vec<usize>,
+    /// Batches that hide one another by depth, not by draw order.
+    pub shared_depth: Vec<usize>,
     /// The batches on fire (explosions): their coloured faces burn.
     pub burning: Vec<usize>,
     /// The generated sky, in flight (open space; not inside a planet's haze).
@@ -158,6 +214,15 @@ pub struct World {
     /// `ViewHeightGuard::full_screen`), not the 320x158 flight view; F1479's centre stays on
     /// row 79 either way.
     pub full_screen: bool,
+    /// How the eye moved since the last frame, for the Modern engine's temporal filter.
+    pub reprojection: Option<ffe_render::Reprojection>,
+    /// Snow settled on the ground and objects (0..1), the ground's wetness (0..1) and
+    /// the local up (towards the sky) in view space.
+    pub snow: f32,
+    pub wet: f32,
+    pub up: [f32; 3],
+    /// The Elite II intro's title, redrawn: layers in painter order, in view space.
+    pub title: Vec<ffe_render::Batch>,
     /// The Modern intro draws the title mesh below the cinematic viewport.
     pub intro_wordmark: bool,
     /// The status screen's original ship preview viewport.
@@ -177,8 +242,12 @@ impl World {
         }
     }
 
-    pub(crate) fn preview_contains(x: usize, y: usize) -> bool {
-        (189..318).contains(&x) && (2..131).contains(&y)
+    pub(crate) fn preview_contains(&self, x: usize, y: usize) -> bool {
+        if self.full_screen {
+            (21..299).contains(&x) && (34..172).contains(&y)
+        } else {
+            (189..318).contains(&x) && (2..131).contains(&y)
+        }
     }
 }
 
@@ -240,8 +309,8 @@ fn view_overlay(overlay: &ViewOverlay, pixel: f32) -> ffe_render::Batch {
 }
 
 /// One mote of speed dust: from where it is (`head`) to where it was (`tail`), in view space at
-/// its own scale, how strongly it shows (`alpha`, above 1 when it streams past fast enough to
-/// glow) and how near it is (`near`, 1 at the ship, 0 at the edge of its layer).
+/// its own scale, how strongly it shows (`alpha`, 0 to 1) and how near it is (`near`, 1 at the
+/// ship, 0 at the edge of its layer).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DustStreak {
     pub head: [f32; 3],
@@ -250,9 +319,8 @@ pub struct DustStreak {
     pub near: f32,
 }
 
-/// The speed dust over the world: each streak a fine line, wider the nearer it is, blue-white and
-/// brightest at the mote, fading to nothing along its trail (four steps). Over white at the mote,
-/// a fast streak blooms.
+/// The speed dust over the world: each streak a fine line, a little wider the nearer it is, pale
+/// blue, brightest at the mote and tapering to nothing along its trail (four steps).
 fn dust(streaks: &[DustStreak], pixel: f32) -> ffe_render::Batch {
     const STEPS: usize = 4;
     let mut batch = ffe_render::Batch::default();
@@ -260,16 +328,16 @@ fn dust(streaks: &[DustStreak], pixel: f32) -> ffe_render::Batch {
         let at = |t: f32| -> [f32; 3] {
             std::array::from_fn(|k| streak.head[k] + (streak.tail[k] - streak.head[k]) * t)
         };
-        let width = pixel * (0.35 + 0.65 * streak.near);
-        let bright = streak.alpha.max(0.0);
+        let width = pixel * (0.3 + 0.45 * streak.near);
+        let bright = streak.alpha.clamp(0.0, 1.0);
         for step in 0..STEPS {
             let (from, to) = (step as f32 / STEPS as f32, (step + 1) as f32 / STEPS as f32);
-            let fade = 1.0 - from;
-            let light = (bright * fade).min(1.6);
+            let fade = (1.0 - from) * (1.0 - from).sqrt();
             batch.lines.push(ffe_render::Line {
                 positions: [at(from), at(to)],
-                colour: [0.82 * light, 0.88 * light, light, (bright * fade).min(1.0)],
-                width,
+                // Straight alpha: dimming the colour as well would count it twice.
+                colour: [0.74, 0.83, 1.0, bright * fade],
+                width: width * (1.0 - 0.5 * from),
             });
         }
     }
@@ -326,7 +394,7 @@ fn view_bounds_visible(corners: &[[f32; 3]; 8], rows: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replacement_triangles(
+fn replacement_triangles_into(
     mesh: &ffe_convert::xfile::Model,
     placement: &Replacement,
     map: Option<u32>,
@@ -335,7 +403,8 @@ fn replacement_triangles(
     landscaping: Option<&Replacement>,
     viewport_rows: usize,
     offscreen: &mut Vec<[[f32; 3]; 3]>,
-) -> Vec<ffe_render::Triangle> {
+    out: &mut Vec<ffe_render::Triangle>,
+) {
     let place = |p| replacement_point(p, placement, tris);
     // A normal turns with the object's rows; a non-uniform scale bends it the other way.
     let inverse_scale = tris
@@ -357,9 +426,11 @@ fn replacement_triangles(
             [0.0, 0.0, -1.0]
         }
     };
-    let pose = if matches!(placement.model, 227 | 234 | 236)
-        || (preview && (15..=69).contains(&placement.model))
-    {
+    // A ship's mesh moves its own undercarriage (and doors and flaps) by the same
+    // word the original ran its model with.
+    let ship = !placement.facility
+        && (crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&placement.model);
+    let pose = if matches!(placement.model, 227 | 234 | 236) || ship {
         let closed = f32::from(placement.animation_word) / 65_535.0;
         // The cage asset is a closed-open-closed loop. Sample its opening
         // half so the original door word controls a single direction.
@@ -418,7 +489,7 @@ fn replacement_triangles(
                 normals: normals.map(|normals| normals.map(turn)),
             })
         })
-        .collect()
+        .for_each(|triangle| out.push(triangle));
 }
 
 // The atlas includes lawns, paths and building skins. Only broad, nearly
@@ -435,6 +506,7 @@ fn retain_mesh(
     placement: &Replacement,
     tris: &crate::ffed3d::Tris,
     landscaping: Option<&Replacement>,
+    occlusion: bool,
 ) -> Option<std::sync::Arc<ffe_render::StaticMesh>> {
     let mut vertices = Vec::with_capacity(mesh.triangles.len() * 3);
     let mut bounds = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
@@ -477,6 +549,9 @@ fn retain_mesh(
                 relief: [0.0; 3],
             });
         }
+    }
+    if occlusion {
+        crate::modern_occlusion::bake(&mut vertices, bounds, 0.3);
     }
     Some(std::sync::Arc::new(ffe_render::StaticMesh {
         vertices,
@@ -624,7 +699,11 @@ fn station_interior(model: u32) -> bool {
     matches!(model, 227 | 233..=236)
 }
 
-fn lift_cabin(placement: &Replacement, batch: &mut ffe_render::Batch) {
+/// Half the width and height of the shut leaves in the art's lift door.
+const DOOR_LEAVES: [f32; 2] = [57_340.0, 24_575.0];
+
+/// Plain Modern's lift cabin. `leaves` is the door texture's colour map.
+fn lift_cabin(placement: &Replacement, leaves: Option<u32>, batch: &mut ffe_render::Batch) {
     let point = |p: [f32; 3]| {
         std::array::from_fn(|i| {
             placement.origin[i]
@@ -701,32 +780,41 @@ fn lift_cabin(placement: &Replacement, batch: &mut ffe_render::Batch) {
     if placement.animation_word == u16::MAX {
         // The wait frame used to inherit the closed bulkhead from the
         // previous software frame. Draw it explicitly in the GPU cabin.
-        let z = door - 250.0;
-        for (lo, hi) in [(left, -160.0), (160.0, right)] {
-            panel(
-                [
-                    [lo, floor, z],
-                    [hi, floor, z],
-                    [hi, ceiling, z],
-                    [lo, ceiling, z],
-                ],
-                [2.0, 3.0],
-                [0.27, 0.33, 0.40],
-                false,
-            );
-        }
-        for x in [-18_000.0, 18_000.0] {
-            panel(
-                [
-                    [x - 2300.0, 11_000.0, z - 180.0],
-                    [x + 2300.0, 11_000.0, z - 180.0],
-                    [x + 2300.0, 12_400.0, z - 180.0],
-                    [x - 2300.0, 12_400.0, z - 180.0],
-                ],
-                [1.0; 2],
-                [0.78, 0.36, 0.09],
-                true,
-            );
+        let z = door - 100.0;
+        panel(
+            [
+                [left, floor, z],
+                [right, floor, z],
+                [right, ceiling, z],
+                [left, ceiling, z],
+            ],
+            [4.0, 3.0],
+            [0.27, 0.33, 0.40],
+            false,
+        );
+        // The shut leaves, where and as large as the art's own.
+        if let Some(map) = leaves {
+            let [x, y] = DOOR_LEAVES;
+            let z = door - 250.0;
+            let corners = [[-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]];
+            let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+            for face in [[0, 1, 2], [0, 2, 3]] {
+                batch.triangles.push(ffe_render::Triangle {
+                    positions: face.map(|i| point(corners[i])),
+                    // Matched to the art's leaves under the cabin's lamps.
+                    colours: [[1.18, 1.36, 1.55, 1.0]; 3],
+                    texture: Some(ffe_render::FaceTexture {
+                        map,
+                        palette: 0,
+                        uvs: face.map(|i| uv[i]),
+                        colour: true,
+                        field: [0.0; 3],
+                        terrain_z: [0.0; 3],
+                    }),
+                    fire: None,
+                    normals: None,
+                });
+            }
         }
     }
 }
@@ -758,6 +846,7 @@ fn terrain_light(world: &World, batch: usize) -> Option<ffe_render::Light> {
         ambient: FFED3D_AMBIENT,
         ship: false,
         building: false,
+        hull: None,
     })
 }
 
@@ -776,6 +865,7 @@ fn replacement_light(world: &World, batch: usize, model: u32) -> Option<ffe_rend
             ambient: if world.ship_preview { 0.57 } else { 0.38 },
             ship: false,
             building: false,
+            hull: None,
         });
     }
     let (_, vector) = world.lights.iter().find(|(over, _)| *over == batch)?;
@@ -799,6 +889,16 @@ fn replacement_light(world: &World, batch: usize, model: u32) -> Option<ffe_rend
                 .as_ref()
                 .map_or(1.0, |star| horizon_visibility(world, star)),
         );
+    let hull = world
+        .facility_parts
+        .get(&batch)
+        .is_some_and(|parts| {
+            matches!(
+                parts.geometry,
+                Some(crate::modern_station::Geometry::Orbital { .. })
+            )
+        })
+        .then(|| station_surroundings(world));
     Some(ffe_render::Light {
         direction: world
             .star
@@ -813,7 +913,38 @@ fn replacement_light(world: &World, batch: usize, model: u32) -> Option<ffe_rend
             .get(batch)
             .and_then(Option::as_ref)
             .is_some_and(|placement| placement.facility && !station_interior(placement.model)),
+        hull,
     })
+}
+
+/// What a space station's hull mirrors: the planet that fills most of its sky, if any.
+fn station_surroundings(world: &World) -> ffe_render::Surroundings {
+    let shells = world.atmospheres.iter().map(|(_, shell)| {
+        let centre = shell.centre.map(f64::from);
+        (centre, shell.radius as f64, shell.rgb)
+    });
+    let globes = world
+        .orbital_bodies
+        .iter()
+        .map(|(_, body)| (body.centre, body.radius, body.colour));
+    let mut around = ffe_render::Surroundings::default();
+    for (centre, radius, rgb) in globes.chain(shells) {
+        let distance = centre.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if distance <= 0.0 {
+            continue;
+        }
+        let size = (radius / distance).min(0.995) as f32;
+        if size > around.size {
+            around = ffe_render::Surroundings {
+                planet: centre.map(|v| (v / distance) as f32),
+                size,
+                // Art colours are brighter than a planet seen whole: its clouds and
+                // oceans average to a soft, bluish grey-green.
+                colour: [0, 1, 2].map(|k| f32::from(rgb[k]) / 255.0 * 0.55 + [0.05, 0.08, 0.13][k]),
+            };
+        }
+    }
+    around
 }
 
 /// A HUD shape the modern engine draws as anti-aliased strokes at the output's resolution in place
@@ -857,11 +988,10 @@ impl HudShape {
         Self::filled(rgb, alpha, arc(centre, radius, 0.0, 348.0))
     }
 
-    /// F1111's fixed gunsight, secondary bitmap 97 (61x61) with its top left at `at`: a ring of
-    /// radius 28.8 about the bitmap's centre pixel, in four arcs 34 degrees long on the cross
-    /// hairs and four 6-degree ones between them, and the cross hairs from 10 to 30 pixels out
-    /// with three-pixel ticks 13, 18 and 23 out.
-    pub fn gunsight(at: [f32; 2], rgb: [u8; 3]) -> Self {
+    /// The Modern fixed gunsight uses bitmap 97's centre and broken-ring silhouette.
+    /// The strokes are slightly translucent and white, with no dark keyline, so the sight
+    /// reads as light projected on the view rather than a bordered decal.
+    pub fn gunsight(at: [f32; 2]) -> [Self; 2] {
         let centre = [at[0] + 30.5, at[1] + 30.5];
         let line = |a: [f32; 2], b: [f32; 2]| {
             vec![
@@ -869,21 +999,31 @@ impl HudShape {
                 [centre[0] + b[0], centre[1] + b[1]],
             ]
         };
-        let mut strokes = Vec::new();
+        let mut primary = Vec::new();
+        let mut graduations = Vec::new();
         for sign in [-1.0f32, 1.0] {
-            strokes.push(line([0.0, sign * 10.0], [0.0, sign * 30.0]));
-            strokes.push(line([sign * 10.0, 0.0], [sign * 30.0, 0.0]));
-            for out in [13.0, 18.0, 23.0] {
-                strokes.push(line([-1.0, sign * out], [1.0, sign * out]));
-                strokes.push(line([sign * out, -1.0], [sign * out, 1.0]));
+            primary.push(line([0.0, sign * 11.0], [0.0, sign * 30.0]));
+            primary.push(line([sign * 11.0, 0.0], [sign * 30.0, 0.0]));
+            for (out, half) in [(13.0, 1.35), (18.0, 0.8), (23.0, 1.05)] {
+                graduations.push(line([-half, sign * out], [half, sign * out]));
+                graduations.push(line([sign * out, -half], [sign * out, half]));
             }
         }
-        for k in 0..8 {
-            let middle = k as f32 * 45.0;
-            let half = if k % 2 == 0 { 17.0 } else { 3.0 };
-            strokes.push(arc(centre, 28.8, middle - half, middle + half));
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            primary.push(arc(centre, 28.8, angle - 17.0, angle + 17.0));
+            graduations.push(arc(centre, 28.8, angle + 42.0, angle + 48.0));
         }
-        Self::lines(rgb, strokes)
+        let graduations = Self {
+            alpha: 0.64,
+            width: 0.48,
+            ..Self::lines([196, 230, 245], graduations)
+        };
+        let primary = Self {
+            alpha: 0.80,
+            width: 0.66,
+            ..Self::lines([240, 250, 255], primary)
+        };
+        [graduations, primary]
     }
 
     /// F1112's velocity marker, secondary bitmap 98 (35x35) with its top left at `at`: four corner
@@ -906,6 +1046,58 @@ impl HudShape {
             })
             .collect();
         [Self::lines(ring, arcs), Self::lines(spoke, spokes)]
+    }
+
+    /// A head-up display's target reticle, `half` pixels each way from `centre`: a faint tinted
+    /// pane with cut corners, a thin edge round it, and bright corner brackets with a soft glow.
+    /// `strength` (0 to 1) dims the whole of it.
+    pub fn reticle(centre: [f32; 2], half: f32, rgb: [u8; 3], strength: f32) -> Vec<Self> {
+        let cut = (half * 0.18).min(3.0);
+        let arm = (half * 0.45).max(cut + 1.0);
+        let [x, y] = centre;
+        let corners = [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let brackets: Vec<Vec<[f32; 2]>> = corners
+            .iter()
+            .map(|&[sx, sy]| {
+                vec![
+                    [x + sx * half, y + sy * (half - arm)],
+                    [x + sx * half, y + sy * (half - cut)],
+                    [x + sx * (half - cut), y + sy * half],
+                    [x + sx * (half - arm), y + sy * half],
+                ]
+            })
+            .collect();
+        let near = half - cut;
+        let mut pane = vec![
+            [x - near, y - half],
+            [x + near, y - half],
+            [x + half, y - near],
+            [x + half, y + near],
+            [x + near, y + half],
+            [x - near, y + half],
+            [x - half, y + near],
+            [x - half, y - near],
+        ];
+        // A large box's pane is fainter, so that it does not veil the view. The largest one's
+        // would change no pixel by more than a level or two for all its area, so it has none.
+        let tint = 0.07 * strength * (12.0 / half).min(1.0);
+        let tint = (tint >= FAINTEST_PANE).then(|| Self::filled(rgb, tint, pane.clone()));
+        pane.push(pane[0]);
+        let edge = Self {
+            alpha: 0.22 * strength,
+            width: HUD_LINE * 0.55,
+            ..Self::lines(rgb, vec![pane])
+        };
+        let glow = Self {
+            alpha: 0.20 * strength,
+            width: HUD_LINE * 3.0,
+            ..Self::lines(rgb, brackets.clone())
+        };
+        let bright = Self {
+            alpha: 0.85 * strength,
+            ..Self::lines(rgb, brackets)
+        };
+        tint.into_iter().chain([edge, glow, bright]).collect()
     }
 
     /// A circle about a pixel's centre.
@@ -945,10 +1137,56 @@ fn arc(centre: [f32; 2], radius: f32, from: f32, to: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// The columns of the row whose middle is `middle` that lie within `reach` of the line from
+/// `a` to `b`.
+fn stroke_columns(a: [f32; 2], b: [f32; 2], middle: f32, reach: f32) -> Option<[f32; 2]> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (from, to) = if dy.abs() < 1e-3 {
+        if (a[1] - middle).abs() > reach + 1e-3 {
+            return None;
+        }
+        (0.0, 1.0)
+    } else {
+        let low = (middle - reach - a[1]) / dy;
+        let high = (middle + reach - a[1]) / dy;
+        (low.min(high).max(0.0), low.max(high).min(1.0))
+    };
+    if from > to {
+        return None;
+    }
+    let (u, v) = (a[0] + dx * from, a[0] + dx * to);
+    Some([u.min(v) - reach, u.max(v) + reach])
+}
+
+/// The stretch of a row, `middle` down, that lies more than `depth` inside every edge of the
+/// polygon `fill`, which `turn`s one way or the other.
+fn fill_columns(fill: &[[f32; 2]], turn: f32, middle: f32, depth: f32) -> Option<[f32; 2]> {
+    let mut span = [f32::MIN, f32::MAX];
+    for (a, b) in fill.iter().zip(fill.iter().cycle().skip(1)) {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let length = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        if length <= 0.0 {
+            continue;
+        }
+        // How far inside this edge a point of the row is: `at + slope * x`.
+        let slope = -turn * d[1] / length;
+        let at = turn * (d[0] * (middle - a[1]) + d[1] * a[0]) / length;
+        if slope > 1e-6 {
+            span[0] = span[0].max((depth - at) / slope);
+        } else if slope < -1e-6 {
+            span[1] = span[1].min((depth - at) / slope);
+        } else if at + slope * a[0] <= depth {
+            return None;
+        }
+    }
+    (span[0] <= span[1]).then_some(span)
+}
+
 /// Draw the HUD's crisp shapes into `rect` of `target` (`width` pixels a row), above the console:
 /// each stroke a round-ended line of its shape's width ([`HUD_LINE`] unless set) and each fill a
-/// convex polygon, edges anti-aliased. A
-/// shape's strokes are covered together, so where they cross the colour is laid down once.
+/// convex polygon, edges anti-aliased. A shape's strokes are covered together, so where they
+/// cross the colour is laid down once. Each row is worked only where the shape reaches it, so
+/// that a large outline costs by its length and not by the area it goes round.
 pub(crate) fn draw_hud(
     shapes: &[HudShape],
     target: &mut [u32],
@@ -962,6 +1200,9 @@ pub(crate) fn draw_hud(
     );
     let bottom = rect.y + rect.height * VIEW_ROWS / LOGICAL_HEIGHT;
     let place = |p: &[f32; 2]| [rect.x as f32 + p[0] * sx, rect.y as f32 + p[1] * sy];
+    // One row's coverage, and the columns of it that were written.
+    let mut cover: Vec<f32> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     for shape in shapes {
         let half = (sx * shape.width).max(1.0) * 0.5;
         let strokes: Vec<Vec<[f32; 2]>> = shape
@@ -987,18 +1228,37 @@ pub(crate) fn draw_hud(
             continue;
         }
         let across = right - left;
-        let mut cover = vec![0.0f32; across * (lower - top)];
-        for pair in strokes.iter().flat_map(|stroke| stroke.windows(2)) {
-            let (a, b) = (pair[0], pair[1]);
-            let x0 = ((a[0].min(b[0]) - reach).floor().max(left as f32)) as usize;
-            let x1 = ((a[0].max(b[0]) + reach).ceil().max(0.0) as usize).min(right);
-            let y0 = ((a[1].min(b[1]) - reach).floor().max(top as f32)) as usize;
-            let y1 = ((a[1].max(b[1]) + reach).ceil().max(0.0) as usize).min(lower);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let length = d[0] * d[0] + d[1] * d[1];
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let p = [x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]];
+        cover.clear();
+        cover.resize(across, 0.0);
+        let edges = || fill.iter().zip(fill.iter().cycle().skip(1));
+        let turn: f32 = edges().map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+        let turn = turn.signum();
+        let columns = |[from, to]: [f32; 2]| {
+            let from = (from.floor().max(left as f32) as usize).min(right);
+            let to = (to.ceil().max(0.0) as usize).min(right);
+            (from, to.max(from))
+        };
+        let rgb = shape.rgb.map(f32::from);
+        // The pixel last mixed: under it, the coverage and the result. A fill lays the same
+        // coverage over long runs of the same pixel, mixed once for the run.
+        let mut last = (0u32, f32::NAN.to_bits(), 0u32);
+        for y in top..lower {
+            let start = y * width + left;
+            let Some(pixels) = target.get_mut(start..start + across) else {
+                continue;
+            };
+            let middle = y as f32 + 0.5;
+            spans.clear();
+            for pair in strokes.iter().flat_map(|stroke| stroke.windows(2)) {
+                let (a, b) = (pair[0], pair[1]);
+                let Some(span) = stroke_columns(a, b, middle, reach) else {
+                    continue;
+                };
+                let (from, to) = columns(span);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let length = d[0] * d[0] + d[1] * d[1];
+                for x in from..to {
+                    let p = [x as f32 + 0.5 - a[0], middle - a[1]];
                     let t = if length > 0.0 {
                         ((p[0] * d[0] + p[1] * d[1]) / length).clamp(0.0, 1.0)
                     } else {
@@ -1006,19 +1266,24 @@ pub(crate) fn draw_hud(
                     };
                     let (ex, ey) = (p[0] - d[0] * t, p[1] - d[1] * t);
                     let coverage = (half + 0.5 - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0);
-                    let cell = &mut cover[(y - top) * across + x - left];
-                    *cell = cell.max(coverage);
+                    cover[x - left] = cover[x - left].max(coverage);
                 }
+                spans.push((from, to));
             }
-        }
-        if fill.len() >= 3 {
             // A convex polygon covers a pixel by how far inside its nearest edge it is.
-            let edges = || fill.iter().zip(fill.iter().cycle().skip(1));
-            let turn: f32 = edges().map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
-            let turn = turn.signum();
-            for (row, line) in cover.chunks_mut(across).enumerate() {
-                for (column, cell) in line.iter_mut().enumerate() {
-                    let p = [(left + column) as f32 + 0.5, (top + row) as f32 + 0.5];
+            let reached = (fill.len() >= 3)
+                .then(|| fill_columns(&fill, turn, middle, -0.5))
+                .flatten();
+            if let Some([from, to]) = reached {
+                let (from, to) = columns([from - 1.0, to + 1.0]);
+                // Well inside every edge the cover is whole, and needs no working out.
+                let (whole_from, whole_to) = fill_columns(&fill, turn, middle, 0.5)
+                    .map_or((from, from), |[a, b]| columns([a + 1.0, b - 1.0]));
+                let (whole_from, whole_to) = (whole_from.max(from), whole_to.min(to));
+                let whole_to = whole_to.max(whole_from);
+                cover[whole_from - left..whole_to - left].fill(1.0);
+                for x in (from..whole_from).chain(whole_to..to) {
+                    let p = [x as f32 + 0.5, middle];
                     let mut inside = f32::MAX;
                     for (a, b) in edges() {
                         let d = [b[0] - a[0], b[1] - a[1]];
@@ -1032,38 +1297,47 @@ pub(crate) fn draw_hud(
                             break;
                         }
                     }
-                    *cell = cell.max((inside + 0.5).clamp(0.0, 1.0));
+                    cover[x - left] = cover[x - left].max((inside + 0.5).clamp(0.0, 1.0));
                 }
+                spans.push((from, to));
             }
-        }
-        let rgb = shape.rgb.map(f32::from);
-        for (row, line) in cover.chunks(across).enumerate() {
-            let start = (top + row) * width + left;
-            let Some(pixels) = target.get_mut(start..start + across) else {
-                continue;
-            };
-            for (pixel, &covered) in pixels.iter_mut().zip(line) {
-                let c = covered * shape.alpha;
-                if c <= 0.0 {
-                    continue;
+            // Lay the colour down once over each written column, and clear it for the next row.
+            spans.sort_unstable();
+            let mut done = left;
+            for &(from, to) in &spans {
+                for x in from.max(done)..to {
+                    let c = std::mem::take(&mut cover[x - left]) * shape.alpha;
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    let pixel = &mut pixels[x - left];
+                    let under = *pixel;
+                    if (under, c.to_bits()) == (last.0, last.1) {
+                        *pixel = last.2;
+                        continue;
+                    }
+                    let old = [(*pixel >> 16) & 0xff, (*pixel >> 8) & 0xff, *pixel & 0xff];
+                    let mixed: [u32; 3] = std::array::from_fn(|k| {
+                        (old[k] as f32 + (rgb[k] - old[k] as f32) * c) as u32
+                    });
+                    let alpha = if layer {
+                        crate::display::layer_alpha(*pixel, (c * 65536.0) as u32)
+                    } else {
+                        0
+                    };
+                    *pixel = alpha | (mixed[0] << 16) | (mixed[1] << 8) | mixed[2];
+                    last = (under, c.to_bits(), *pixel);
                 }
-                let old = [(*pixel >> 16) & 0xff, (*pixel >> 8) & 0xff, *pixel & 0xff];
-                let mixed: [u32; 3] =
-                    std::array::from_fn(|k| (old[k] as f32 + (rgb[k] - old[k] as f32) * c) as u32);
-                let alpha = if layer {
-                    crate::display::layer_alpha(*pixel, (c * 65536.0) as u32)
-                } else {
-                    0
-                };
-                *pixel = alpha | (mixed[0] << 16) | (mixed[1] << 8) | mixed[2];
+                done = done.max(to);
             }
         }
     }
 }
 
 /// The generated sky for one frame: each flight-space axis in view space (how the camera is
-/// turned), the space colour the original fills the sky with (shown through the frame, and the
-/// generated sky's base), and whether the stars are on (the "Background stars" option).
+/// turned), the colour the frame holds where the sky is to be seen (the original's space colour;
+/// Modern never shows it, so the "Space colour" option does not change its space), and whether
+/// the stars are on (the "Background stars" option).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkyView {
     pub rows: [[f32; 3]; 3],
@@ -1165,7 +1439,22 @@ fn water_material(
     daylight: Option<f32>,
     glow: [f32; 3],
 ) -> ffe_render::Water {
-    let mut water = ffe_render::Water::default();
+    let mut water = ffe_render::Water {
+        snow: world.snow,
+        wet: world.wet,
+        rain: world.precipitation.map_or(
+            0.0,
+            |fall| {
+                if fall.snow() {
+                    0.0
+                } else {
+                    fall.strength()
+                }
+            },
+        ),
+        up: world.up,
+        ..ffe_render::Water::default()
+    };
     let Some((index, scale)) = world.local_atmosphere else {
         return water;
     };
@@ -1188,7 +1477,8 @@ fn water_material(
     if let Some(climate) = climate {
         water.rows = climate.rows;
     }
-    water.wind = 0.23 + 0.77 * storm;
+    let density = atmosphere(shell, [1.0; 3], None, None, true).density;
+    water.wind = ((0.23 + 0.77 * storm) * density.max(0.0).sqrt()).min(1.0);
     water.sun = world.star.as_ref().map_or([0.0; 4], |star| {
         let [x, y, z] = star.direction;
         [
@@ -1207,6 +1497,7 @@ fn water_material(
         local.moonlight * (1.0 - day * 0.89) * (1.0 - cloud * 0.75),
     ];
     water.tide = local.tide;
+    water.gravity = local.gravity;
     water.centre = shell.centre.map(|v| v as f32);
     water.metres_per_unit = scale / 1000.0;
     water.liquid = climate.map_or(1.0, |weather| {
@@ -1220,6 +1511,24 @@ fn local_daylight(world: &World) -> Option<f32> {
     let angle = elevation.asin() - horizon.asin();
     let t = ((angle + 0.17) / 0.20).clamp(0.0, 1.0);
     Some(0.065 + 0.935 * t * t * (3.0 - 2.0 * t))
+}
+
+/// The lit share of a moon or planet's disc seen from the eye (0 new, 1 full, half lit at
+/// quarter phase): the phase angle is between the star and the eye, seen from the body.
+/// `sun` is the star's view-space direction and `centre` the body's, with the eye at the origin.
+fn lit_fraction(sun: [f32; 3], centre: [f64; 3]) -> f32 {
+    let length = centre.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let sun_length = sun.iter().map(|s| s * s).sum::<f32>().sqrt();
+    if length <= 0.0 || sun_length <= 0.0 {
+        return 1.0;
+    }
+    let towards_eye = centre.map(|c| (-c / length) as f32);
+    let cosine = sun
+        .iter()
+        .zip(towards_eye)
+        .map(|(s, e)| s / sun_length * e)
+        .sum::<f32>();
+    (1.0 + cosine) / 2.0
 }
 
 fn horizon_visibility(world: &World, star: &Star) -> f32 {
@@ -1320,12 +1629,12 @@ fn surface_starlight(world: &World) -> [f32; 3] {
             });
         let neutral = if blue_air {
             atmospheric_horizon(world, star).map_or(0.0, |(elevation, _)| {
-                crate::modern_weather::smooth(0.02, 0.35, elevation)
+                crate::modern_weather::smooth(0.02, 0.75, elevation)
             })
         } else {
             0.0
         };
-        daylight_spectrum(star, neutral * 0.90)
+        daylight_spectrum(star, neutral * 0.70)
     })
 }
 
@@ -1341,20 +1650,215 @@ pub struct Gpu3d {
     /// What went wrong reading the console, for the log.
     pub panel_problem: Option<String>,
     intro_banner: Option<([usize; 2], Vec<u32>)>,
+    /// What plays on the station screens.
+    screens: crate::enhancements::station_interiors::channel::Player,
     #[cfg(windows)]
     live_intro_banner: Option<([usize; 2], ffe_render::wgpu::TextureView)>,
     /// When the GPU view first drew, the clock its fire flickers by (presentation only).
     started: Option<std::time::Instant>,
+    /// A fixed animation time for captures and tests, instead of the clock.
+    time_override: Option<f32>,
     /// Each view row's and column's logical pixel, for the current view size.
     rows: Vec<usize>,
     columns: Vec<usize>,
+}
+
+/// A station's or ship's own art for the station screens: the model and its fittings,
+/// unturned about the origin.
+fn screen_craft(
+    cache: &mut MapCache,
+    model: u32,
+) -> Option<crate::enhancements::station_interiors::welcome::Craft> {
+    let models = cache.models.as_mut()?;
+    let root = Replacement {
+        model,
+        animation_word: 0,
+        facility: false,
+        rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        origin: [0.0; 3],
+    };
+    let mut pieces = vec![root];
+    if matches!(model, 72..=78 | 80) {
+        pieces.extend(crate::modern_station::parts(root, 1.0, 0.0, 0.0));
+    }
+    let mut craft = crate::enhancements::station_interiors::welcome::Craft::default();
+    for piece in pieces {
+        let tris = models.tris(piece.model);
+        let skin = models.skin(piece.model, 0);
+        let Some(mesh) = models.mesh(piece.model) else {
+            // Without the model itself there is nothing worth showing.
+            if piece.model == model {
+                return None;
+            }
+            continue;
+        };
+        let map = skin.map(|skin| {
+            craft
+                .colour_maps
+                .iter()
+                .position(|known| known.id == skin.id)
+                .unwrap_or_else(|| {
+                    craft.colour_maps.push(skin);
+                    craft.colour_maps.len() - 1
+                }) as u32
+        });
+        // Tens of thousands of faces are too many to rebuild for every picture.
+        let kept = map
+            .filter(|_| mesh.triangles.len() >= 512)
+            .zip(retain_mesh(mesh, &piece, &tris, None, false));
+        if let Some((map, kept)) = kept {
+            craft.meshes.push(ffe_render::MeshInstance {
+                mesh: kept,
+                rows: piece.rows,
+                origin: piece.origin,
+                map,
+                landscaping: None,
+                woodland: None,
+                geology: None,
+                relief_weight: 0.0,
+                windows: 0,
+                opacity: 1.0,
+                shadow_only: false,
+                indices: None,
+            });
+            continue;
+        }
+        replacement_triangles_into(
+            mesh,
+            &piece,
+            map,
+            &tris,
+            true,
+            None,
+            VIEW_ROWS,
+            &mut Vec::new(),
+            &mut craft.triangles,
+        );
+    }
+    Some(craft)
+}
+
+/// The station screens' art, from the player's FFED3D models.
+struct ScreenArt<'a>(&'a mut MapCache);
+
+impl crate::enhancements::station_interiors::channel::Art for ScreenArt<'_> {
+    fn has(&mut self, model: u32) -> bool {
+        self.0
+            .models
+            .as_mut()
+            .is_some_and(|models| models.mesh(model).is_some())
+    }
+
+    fn craft(
+        &mut self,
+        model: u32,
+    ) -> Option<crate::enhancements::station_interiors::welcome::Craft> {
+        screen_craft(self.0, model)
+    }
+
+    fn cargo(
+        &mut self,
+    ) -> Option<std::sync::Arc<crate::enhancements::station_interiors::cargo::Cargo>> {
+        self.0.cargo()
+    }
+}
+
+impl MapCache {
+    /// The bought boxes and containers, read from the art when first asked for.
+    fn cargo(
+        &mut self,
+    ) -> Option<std::sync::Arc<crate::enhancements::station_interiors::cargo::Cargo>> {
+        use crate::enhancements::station_interiors::cargo::Cargo;
+        if let Some(cargo) = &self.cargo {
+            return cargo.clone();
+        }
+        let source = self.surface_art.clone()?;
+        let load = move || match Cargo::load(&source)? {
+            Ok(cargo) => Some(cargo),
+            Err(error) => {
+                eprintln!("Station interiors: {error}");
+                None
+            }
+        };
+        let cargo = if self.streaming {
+            let pending = self.cargo_arriving.get_or_insert_with(|| {
+                let (send, receive) = std::sync::mpsc::channel();
+                std::thread::spawn(move || send.send(load()));
+                receive
+            });
+            match pending.try_recv() {
+                Ok(cargo) => cargo,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            }
+        } else {
+            load()
+        };
+        self.cargo_arriving = None;
+        self.cargo = Some(cargo.clone());
+        cargo
+    }
+
+    /// The signs of the station `channel` is for, lettered when it changes.
+    fn signs(
+        &mut self,
+        channel: &crate::enhancements::station_interiors::Channel,
+    ) -> ffe_render::ColourMap {
+        use crate::enhancements::station_interiors::signs;
+        let key = signs::key(channel);
+        match &self.signs {
+            Some((known, map)) if *known == key => map.clone(),
+            _ => {
+                let map = signs::picture(channel);
+                self.signs = Some((key, map.clone()));
+                map
+            }
+        }
+    }
+}
+
+impl Gpu3d {
+    /// Redraw the station screens' pictures when this frame shows them and they are due.
+    fn update_screens(&mut self, world: &World, time: f32) {
+        // Only the bay has screens: the lift's other stages leave the picture alone.
+        let Some(channel) = world.facility_parts.iter().find_map(|(&index, parts)| {
+            let bay = world
+                .batch_models
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|root| root.model == ffe_core::lift::BAY);
+            match parts.geometry.as_ref() {
+                Some(crate::modern_station::Geometry::Interior { channel, .. }) if bay => {
+                    channel.as_ref()
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        let live = self.maps.streaming;
+        let pictures = self
+            .screens
+            .pictures(channel, time, &mut ScreenArt(&mut self.maps), live);
+        if let Some(Ok(renderer)) = self.renderer.as_mut() {
+            for (index, scene, art) in pictures {
+                renderer.render_screen(index, &scene, Some(&art));
+            }
+        }
+    }
 }
 
 /// The bitmaps' maps for the GPU, by bitmap id: the owner's upscaled art where the export has it
 /// (read again when it changes), else the original indices enlarged with Scale2x.
 #[derive(Default)]
 pub struct MapCache {
+    /// What the picture may cost (the launcher's Performance choices).
+    pub quality: crate::quality::Quality,
+    /// The size the picture is drawn at to hold the frame rate (see `Quality::dynamic`).
+    dynamic: crate::quality::DynamicScale,
     foundations: crate::modern_station::FoundationCache,
+    /// The port's paving, built once in its own space (see `PavementCache`).
+    pavement: crate::modern_station::PavementCache,
     building_lights:
         std::collections::HashMap<(u32, i32), crate::modern_building_lights::BuildingLights>,
     retained_meshes:
@@ -1373,11 +1877,124 @@ pub struct MapCache {
     /// brought to a mean brightness of one half so the face's own colour tints it.
     terrain: std::collections::HashMap<u32, Option<ffe_render::ColourMap>>,
     surface_art: Option<crate::art_source::ArtSource>,
+    /// enhancement-27's door and surfaces, the owner's `assets/Interiors` over the game's.
+    interior_art: Option<Vec<ffe_render::ColourMap>>,
+    /// enhancement-27's bought boxes and containers, once looked for.
+    cargo: Option<Option<std::sync::Arc<crate::enhancements::station_interiors::cargo::Cargo>>>,
+    cargo_arriving: Option<
+        std::sync::mpsc::Receiver<
+            Option<std::sync::Arc<crate::enhancements::station_interiors::cargo::Cargo>>,
+        >,
+    >,
+    /// enhancement-27's plants, once looked for.
+    /// enhancement-27's signs for the station last seen, and what they were made from.
+    signs: Option<(u64, ffe_render::ColourMap)>,
+    /// enhancement-27's rooms as last built.
+    interiors: crate::enhancements::station_interiors::Built,
     surfaces: std::collections::HashMap<usize, Option<[ffe_render::ColourMap; 2]>>,
-    city_maps: std::collections::HashMap<u32, ffe_render::ColourMap>,
+    city_maps: std::collections::HashMap<(u32, u32), ffe_render::ColourMap>,
+    /// City textures being read on their own threads while the window draws.
+    city_arriving:
+        std::collections::HashMap<(u32, u32), std::sync::mpsc::Receiver<ffe_render::ColourMap>>,
+    /// Whether this frame is for the window, so city art may arrive over several.
+    streaming: bool,
     scenery: Option<crate::modern_flora::Scenery>,
     terrain_tile_texture: Option<ffe_render::ColourMap>,
     orbital_meshes: crate::modern_terrain::OrbitalMeshes,
+}
+
+/// The largest city texture (pixels), from the player's Texture quality setting.
+static TEXTURE_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2048);
+
+/// Texture budget by view-space distance in millimetres.
+fn distance_texture_tier(origin: [f32; 3]) -> u32 {
+    distance_texture_tier_uncapped(origin)
+        .min(TEXTURE_CAP.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn distance_texture_tier_uncapped(origin: [f32; 3]) -> u32 {
+    let squared = planet_dot(origin, origin);
+    // City art lives in the renderer's 2048-pixel large array, so a 4096 atlas was only ever
+    // resampled down to 2048 on the render thread (about 100 ms each). Make it 2048 here.
+    if squared <= 100_000.0_f32.powi(2) {
+        2048
+    } else if squared <= 200_000.0_f32.powi(2) {
+        1024
+    } else {
+        512
+    }
+}
+
+fn city_texture_key(mesh: &ffe_render::MeshInstance) -> (u32, u32) {
+    let tier = if crate::modern_props::has_authored_texture(mesh.map) {
+        let [low, high] = mesh.view_bounds();
+        distance_texture_tier(std::array::from_fn(|axis| {
+            low[axis].max(-high[axis]).max(0.0)
+        }))
+    } else {
+        0
+    };
+    (mesh.map, tier)
+}
+
+/// The texture of a city mesh's slot, marked for the renderer's city layers.
+/// For the window one not yet read is read on its own thread and left out until
+/// it arrives, so that a new town does not stall a frame.
+fn city_map(
+    maps: &mut std::collections::HashMap<(u32, u32), ffe_render::ColourMap>,
+    arriving: &mut std::collections::HashMap<
+        (u32, u32),
+        std::sync::mpsc::Receiver<ffe_render::ColourMap>,
+    >,
+    art: Option<&crate::art_source::ArtSource>,
+    streaming: bool,
+    key: (u32, u32),
+) -> Option<ffe_render::ColourMap> {
+    if let Some(map) = maps.get(&key) {
+        return Some(map.clone());
+    }
+    let art = art.cloned();
+    let read = move || {
+        let (slot, tier) = key;
+        if std::env::var_os("FFE_PROFILE_MODERN").is_some() {
+            eprintln!("MODERN city art slot {slot} tier {tier} start");
+        }
+        let map = if tier == 0 {
+            crate::modern_city::city_texture(slot, art.as_ref())
+        } else {
+            crate::modern_props::texture_at(slot, art.as_ref(), tier)
+        };
+        ffe_render::ColourMap {
+            id: map.id | ffe_render::CITY_MAP,
+            ..map
+        }
+    };
+    let map = if streaming {
+        let receive = arriving.entry(key).or_insert_with(|| {
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || send.send(read()));
+            receive
+        });
+        match receive.try_recv() {
+            Ok(map) => map,
+            Err(error) => {
+                if error == std::sync::mpsc::TryRecvError::Disconnected {
+                    arriving.remove(&key);
+                }
+                let (slot, budget) = key;
+                return [512_u32, 1024, 2048, 4096]
+                    .into_iter()
+                    .filter_map(|tier| maps.get(&(slot, tier)).map(|map| (tier, map)))
+                    .min_by_key(|(tier, _)| (tier.abs_diff(budget), *tier))
+                    .map(|(_, map)| map.clone());
+            }
+        }
+    } else {
+        read()
+    };
+    arriving.remove(&key);
+    maps.insert(key, map.clone());
+    Some(map)
 }
 
 impl MapCache {
@@ -1394,15 +2011,31 @@ impl MapCache {
             "rock",
             "port-grass",
             "port-pavers",
+            "terrain-grass",
         ][material];
         let load = |index: usize, suffix: &str| {
             let bytes = self
                 .surface_art
                 .as_ref()?
-                .read(&format!("Materials/{name}-{suffix}.png"))?;
+                .read(&format!("Materials/{name}/{suffix}.png"))?;
             let (width, height, rgba) = crate::ffed3d::decode_png(&bytes).ok()?;
             Some(ffe_render::ColourMap {
-                id: (12 << 40) | (material as u64 * 2 + index as u64),
+                id: (12 << 40)
+                    | (material as u64 * 2 + index as u64)
+                    | match material {
+                        0 | 1 => ffe_render::LARGE_MAP | ffe_render::SURFACE_DETAIL,
+                        5 => {
+                            ffe_render::LARGE_MAP
+                                | ffe_render::SURFACE_DETAIL
+                                | ffe_render::ROCK_DETAIL
+                        }
+                        8 => {
+                            ffe_render::LARGE_MAP
+                                | ffe_render::SURFACE_DETAIL
+                                | ffe_render::GRASS_DETAIL
+                        }
+                        _ => 0,
+                    },
                 width,
                 height,
                 rgba: rgba.into(),
@@ -1455,6 +2088,11 @@ impl Gpu3d {
         self.renderer().is_ok()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn initialized(&self) -> bool {
+        self.renderer.as_ref().is_some_and(Result::is_ok)
+    }
+
     /// Whether FFED3D's 3-D console was read and will be drawn.
     pub fn has_panel(&self) -> bool {
         self.panel.is_some()
@@ -1468,15 +2106,19 @@ impl Gpu3d {
         }
     }
 
-    /// Read the owner's images (`assets.bin` or the `assets` folder): their replacements of
+    /// Read the owner's images (`asset.bin` or the `assets` folder): their replacements of
     /// FFED3D's textures and their upscales of the original bitmaps.
     pub fn set_art_source(&mut self, source: crate::art_source::ArtSource) {
         self.maps.retained_meshes.clear();
+        self.screens = Default::default();
         self.owner_art = Some(source.clone());
         self.maps.art.set_source(source.clone());
         self.maps.surface_art = Some(source.clone());
+        self.maps.interior_art = None;
+        self.maps.cargo = None;
         self.maps.surfaces.clear();
         self.maps.city_maps = Default::default();
+        self.maps.city_arriving = Default::default();
         self.maps.owner = Some(crate::ffed3d::Textures::from_source(source));
         if self.maps.models.is_none() {
             self.maps.models = self
@@ -1486,11 +2128,19 @@ impl Gpu3d {
         }
     }
 
+    pub(crate) fn reload_model_art(&mut self) {
+        if let Some(models) = &mut self.maps.models {
+            models.reload();
+        }
+        self.maps.retained_meshes.clear();
+    }
+
     /// Draw the textured faces with the `texNNN` textures of the FFED3D installed at `root`.
     /// Returns whether it has a texture folder. Also reads FFED3D's 3-D console
     /// ([`crate::ffed3d::Panel`]), reporting any failure through [`Self::panel_problem`].
     pub fn set_ffed3d_dir(&mut self, root: &std::path::Path) -> bool {
         self.maps.retained_meshes.clear();
+        self.screens = Default::default();
         let textures = crate::ffed3d::Textures::new(root);
         let found = textures.found();
         self.maps.ffed3d = Some(textures);
@@ -1521,9 +2171,27 @@ impl Gpu3d {
         problems
     }
 
+    /// Choose what the picture costs. The renderer's own choices (multisampling and the shadow
+    /// map) are fixed when it opens, so a change to them reaches a renderer already open at the
+    /// next start; the rest apply from the next frame.
+    pub fn set_quality(&mut self, quality: crate::quality::Quality) {
+        self.maps.quality = quality;
+        TEXTURE_CAP.store(
+            quality.textures.size(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Build the animated parts at a fixed time (seconds) instead of the clock since
+    /// the view opened: a capture can then be compared byte for byte between runs.
+    pub fn set_time(&mut self, time: Option<f32>) {
+        self.time_override = time;
+    }
+
     pub(crate) fn renderer(&mut self) -> &mut Result<ffe_render::Renderer, String> {
+        let quality = self.maps.quality.renderer();
         self.renderer.get_or_insert_with(|| {
-            let mut renderer = ffe_render::Renderer::new();
+            let mut renderer = ffe_render::Renderer::with_quality(quality);
             // Modern only: a filmic shoulder and an adapting eye (`FFE_MODERN_GRADE=off`
             // draws the picture as before, for comparing). Presentation only.
             let graded = std::env::var_os("FFE_MODERN_GRADE").is_none_or(|value| value != "off");
@@ -1532,6 +2200,13 @@ impl Gpu3d {
             }
             renderer
         })
+    }
+
+    /// The renderer's device is gone.
+    // Only the Windows presenter asks.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn renderer_lost(&self) -> bool {
+        matches!(&self.renderer, Some(Ok(renderer)) if renderer.lost())
     }
 
     pub(crate) fn reset_renderer(&mut self) {
@@ -1549,11 +2224,12 @@ impl Gpu3d {
         view_width: usize,
         view_height: usize,
     ) -> (ffe_render::Scene, f32) {
-        let time = self
-            .started
-            .get_or_insert_with(std::time::Instant::now)
-            .elapsed()
-            .as_secs_f32();
+        let time = self.time_override.unwrap_or_else(|| {
+            self.started
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                .as_secs_f32()
+        });
         let scene = scene(
             world,
             self.panel.as_ref(),
@@ -1592,18 +2268,72 @@ impl Gpu3d {
         (scene, time)
     }
 
+    /// Draw `world` as the window does, without reading it back, and wait for
+    /// the GPU: the time to build the scene, to encode and submit it, and the
+    /// GPU's remaining time. For the city benchmark (`tests/city_bench.rs`).
+    #[doc(hidden)]
+    pub fn draw_unread(
+        &mut self,
+        world: &World,
+        width: usize,
+        height: usize,
+    ) -> Result<[std::time::Duration; 3], String> {
+        let started = std::time::Instant::now();
+        self.maps.streaming = true;
+        let (scene, time) = self.build_scene(world, width, height * world.rows() / LOGICAL_HEIGHT);
+        self.renderer().as_mut().map_err(|error| error.clone())?;
+        self.update_screens(world, time);
+        let build = started.elapsed();
+        let started = std::time::Instant::now();
+        let renderer = self.renderer().as_mut().map_err(|error| error.clone())?;
+        renderer.stream_city_art(true);
+        renderer.set_reprojection(world.reprojection);
+        let _ = renderer.render_texture(&scene);
+        let encode = started.elapsed();
+        let started = std::time::Instant::now();
+        // FFE_BENCH_PIPELINED=1 judges a frame as the window does: the CPU goes on to the next
+        // frame while the GPU draws, stopping only when two are still in flight (the
+        // presentation queue's latency). The third time is then the wait for a free slot.
+        if std::env::var_os("FFE_BENCH_PIPELINED").is_some() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static IN_FLIGHT: std::sync::LazyLock<std::sync::Arc<AtomicUsize>> =
+                std::sync::LazyLock::new(Default::default);
+            IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            let counter = IN_FLIGHT.clone();
+            renderer.queue().on_submitted_work_done(move || {
+                counter.fetch_sub(1, Ordering::SeqCst);
+            });
+            while IN_FLIGHT.load(Ordering::SeqCst) > 2 {
+                let _ = renderer
+                    .device()
+                    .poll(ffe_render::wgpu::PollType::wait_indefinitely());
+            }
+        } else {
+            let _ = renderer
+                .device()
+                .poll(ffe_render::wgpu::PollType::wait_indefinitely());
+        }
+        Ok([build, encode, started.elapsed()])
+    }
+
     #[cfg(windows)]
     pub(crate) fn render_live(
         &mut self,
         world: &World,
         rect: Rect,
+        stream_city_art: bool,
     ) -> Result<(ffe_render::wgpu::TextureView, f32), String> {
+        self.maps.streaming = stream_city_art;
         let (scene, time) = self.build_scene(
             world,
             rect.width,
             rect.height * world.rows() / LOGICAL_HEIGHT,
         );
+        self.renderer().as_mut().map_err(|error| error.clone())?;
+        self.update_screens(world, time);
         let renderer = self.renderer().as_mut().map_err(|error| error.clone())?;
+        renderer.stream_city_art(stream_city_art);
+        renderer.set_reprojection(world.reprojection);
         let texture = if world.ship_preview {
             renderer.render_overlay_texture(&scene)
         } else {
@@ -1629,6 +2359,7 @@ impl Gpu3d {
             .is_none_or(|(cached, _)| *cached != size)
         {
             let renderer = self.renderer().as_mut().map_err(|error| error.clone())?;
+            renderer.set_reprojection(None);
             let view = renderer.render_art_texture(&intro_mesh::banner_scene(size));
             self.live_intro_banner = Some((size, view));
         }
@@ -1661,11 +2392,18 @@ impl Gpu3d {
         let profile = std::env::var_os("FFE_PROFILE_MODERN")
             .is_some()
             .then(std::time::Instant::now);
+        self.maps.streaming = false;
         let (scene, time) = self.build_scene(world, view_width, view_height);
+        if self.renderer().is_err() {
+            return Ok(());
+        }
+        self.update_screens(world, time);
         let Ok(renderer) = self.renderer() else {
             return Ok(());
         };
         let scene_ms = profile.map(|start| start.elapsed().as_secs_f64() * 1000.0);
+        renderer.stream_city_art(false);
+        renderer.set_reprojection(world.reprojection);
         let mut pixels = if world.ship_preview {
             renderer.render_overlay(&scene)?
         } else {
@@ -1720,7 +2458,7 @@ impl Gpu3d {
                 continue;
             }
             for ((pixel, &x), &shown) in destination.iter_mut().zip(&self.columns).zip(source) {
-                if world.ship_preview && !World::preview_contains(x, y) {
+                if world.ship_preview && !world.preview_contains(x, y) {
                     continue;
                 }
                 if drawn[x] == before[x] || crisp.is_some_and(|crisp| crisp[x] == Some(drawn[x])) {
@@ -1766,6 +2504,12 @@ impl Gpu3d {
     }
 }
 
+/// The Elite II intro's scorch where a laser bolt strikes the ground, which Modern draws as a
+/// fireball in place of its flat-coloured rings.
+fn exploding(model: u32) -> bool {
+    matches!(model, 1118)
+}
+
 /// A point of light for the GPU: the original's dot sizes (particle diameters) in this view's
 /// pixels, a one-pixel dot (and a star) a little over half an original pixel across, so it stays
 /// a point at any resolution.
@@ -1789,6 +2533,28 @@ fn light(
         photosphere: false,
         streak: 0.0,
         depth_test_at_source: false,
+    }
+}
+
+/// A model's light as a lamp: a bulb smaller than the original's flat disc, at least a few
+/// original pixels of glow round it, and a glint.
+fn lamp(light: ffe_render::Sprite, pixel: f32) -> ffe_render::Sprite {
+    let across = (light.size * 0.3).clamp(1.2 * pixel, 3.5 * pixel);
+    ffe_render::Sprite {
+        size: across,
+        halo_size: light
+            .halo_size
+            .max(light.size * 1.2)
+            .max(across * 4.0)
+            .min(20.0 * pixel),
+        halo: if light.halo_size > 0.0 {
+            light.halo
+        } else {
+            light.colour
+        },
+        // The streak only shows on a large (near, bright) light.
+        streak: if light.size > 8.0 * pixel { 0.12 } else { 0.01 },
+        ..light
     }
 }
 
@@ -1908,6 +2674,67 @@ fn core(star: &Star, pixel: f32, projection: &ffe_render::Projection) -> ffe_ren
 /// points across its disc (its middle and two rings of six), each tested against the faces of
 /// every batch but the bodies' (whose share [`Star::seen`] already counts). A batch whose
 /// bounding sphere no ray passes near is skipped.
+/// Calls `visit` on each face of batch `index` in the order [`unblocked`] tests them,
+/// stopping when it returns true: the original solids, then the FFED3D replacement's
+/// triangles and meshes (a mesh whose bounding sphere no ray passes near is skipped).
+#[allow(clippy::too_many_arguments)]
+fn visit_batch_faces(
+    world: &World,
+    rendered: &[ffe_render::Batch],
+    index: usize,
+    solids: &[Solid],
+    ahead: [f32; 3],
+    angle: f32,
+    visit: &mut impl FnMut(&[[f32; 3]]) -> bool,
+) -> bool {
+    let length = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut scratch: smallvec::SmallVec<[[f32; 3]; 4]> = smallvec::SmallVec::new();
+    for solid in solids
+        .iter()
+        .filter(|s| s.sprite.is_none() && s.flame.is_none() && !s.path && s.views.len() >= 3)
+    {
+        scratch.clear();
+        scratch.extend(solid.views.iter().map(|v| v.map(|c| c as f32)));
+        if visit(&scratch) {
+            return true;
+        }
+    }
+    let Some(batch) = rendered.get(index).filter(|_| {
+        world
+            .facility_parts
+            .get(&index)
+            .is_some_and(|parts| parts.geometry.is_some())
+    }) else {
+        return false;
+    };
+    for face in &batch.triangles {
+        if visit(&face.positions) {
+            return true;
+        }
+    }
+    for mesh in &batch.meshes {
+        let [lo, hi] = mesh.mesh.bounds;
+        let centre = mesh.point(std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5));
+        let radius = length(hi) + length(lo);
+        let along = dot(centre, ahead);
+        let miss = length(std::array::from_fn(|k| centre[k] - ahead[k] * along));
+        if along + radius <= 0.0 || miss > radius + along * angle * 1.5 {
+            continue;
+        }
+        let mut points = [[0.0f32; 3]; 3];
+        for vertices in mesh.mesh.vertices.chunks_exact(3) {
+            for (slot, vertex) in points.iter_mut().zip(vertices) {
+                *slot = mesh.point(mesh.vertex_position(vertex));
+            }
+            if visit(&points) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn unblocked(world: &World, star: &Star, rendered: &[ffe_render::Batch]) -> f32 {
     let length = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
     let cross = |a: [f32; 3], b: [f32; 3]| {
@@ -1946,42 +2773,29 @@ fn unblocked(world: &World, star: &Star, rendered: &[ffe_render::Batch]) -> f32 
         if world.bodies.contains(&index) {
             continue;
         }
-        let mut faces: Vec<Vec<[f32; 3]>> = solids
-            .iter()
-            .filter(|s| s.sprite.is_none() && s.flame.is_none() && !s.path && s.views.len() >= 3)
-            .map(|s| s.views.iter().map(|v| v.map(|c| c as f32)).collect())
-            .collect();
-        if let Some(batch) = rendered.get(index).filter(|_| {
-            world
-                .facility_parts
-                .get(&index)
-                .is_some_and(|parts| parts.geometry.is_some())
-        }) {
-            faces.extend(batch.triangles.iter().map(|face| face.positions.into()));
-            for mesh in &batch.meshes {
-                let [lo, hi] = mesh.mesh.bounds;
-                let centre = mesh.point(std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5));
-                let radius = length(hi) + length(lo);
-                let along = dot(centre, ahead);
-                let miss = length(std::array::from_fn(|k| centre[k] - ahead[k] * along));
-                if along + radius <= 0.0 || miss > radius + along * angle * 1.5 {
-                    continue;
+        // The face points, summed in their order for the bounding sphere's centre,
+        // then its radius: the same arithmetic as before, without a Vec per face.
+        let mut count = 0usize;
+        let mut sum = [0.0f32; 3];
+        visit_batch_faces(world, rendered, index, solids, ahead, angle, &mut |face| {
+            for point in face {
+                for (total, value) in sum.iter_mut().zip(point) {
+                    *total += *value;
                 }
-                faces.extend(mesh.mesh.vertices.chunks_exact(3).map(|vertices| {
-                    vertices
-                        .iter()
-                        .map(|vertex| mesh.point(mesh.vertex_position(vertex)))
-                        .collect()
-                }));
+                count += 1;
             }
-        }
-        let points = faces.iter().flatten();
-        let count = faces.iter().map(Vec::len).sum::<usize>().max(1) as f32;
-        let centre: [f32; 3] =
-            std::array::from_fn(|i| points.clone().map(|p| p[i]).sum::<f32>() / count);
-        let radius = points
-            .map(|p| length(std::array::from_fn(|i| p[i] - centre[i])))
-            .fold(0.0, f32::max);
+            false
+        });
+        let count = count.max(1) as f32;
+        let centre = sum.map(|value| value / count);
+        let mut radius = 0.0f32;
+        visit_batch_faces(world, rendered, index, solids, ahead, angle, &mut |face| {
+            for point in face {
+                let away = std::array::from_fn(|i| point[i] - centre[i]);
+                radius = radius.max(length(away));
+            }
+            false
+        });
         // The nearest any ray passes to the centre, against the radius and the rays' spread.
         let along = dot(centre, ahead);
         if along + radius <= 0.0 {
@@ -1991,33 +2805,43 @@ fn unblocked(world: &World, star: &Star, rendered: &[ffe_render::Batch]) -> f32 
         if miss > radius + along.abs() * angle * 1.5 {
             continue;
         }
-        for (ray, hit) in rays.iter().zip(blocked.iter_mut()) {
-            if *hit {
-                continue;
-            }
-            *hit = faces.iter().any(|face| {
-                face[1..].windows(2).any(|pair| {
+        visit_batch_faces(world, rendered, index, solids, ahead, angle, &mut |face| {
+            // The face's own vectors are the same for every ray: work them out
+            // once instead of once per ray.
+            let a = face[0];
+            let s = a.map(|v| -v);
+            for pair in face[1..].windows(2) {
+                let (b, c) = (pair[0], pair[1]);
+                let e1 = std::array::from_fn(|i| b[i] - a[i]);
+                let e2 = std::array::from_fn(|i| c[i] - a[i]);
+                let q = cross(s, e1);
+                let e2q = dot(e2, q);
+                for (ray, hit) in rays.iter().zip(blocked.iter_mut()) {
+                    if *hit {
+                        continue;
+                    }
                     // Moller-Trumbore from the eye along the ray.
-                    let (a, b, c) = (face[0], pair[0], pair[1]);
-                    let e1 = std::array::from_fn(|i| b[i] - a[i]);
-                    let e2 = std::array::from_fn(|i| c[i] - a[i]);
                     let p = cross(*ray, e2);
                     let det = dot(e1, p);
                     if det.abs() < 1.0e-9 {
-                        return false;
+                        continue;
                     }
                     let inverse = 1.0 / det;
-                    let s = a.map(|v| -v);
                     let u = dot(s, p) * inverse;
                     if !(0.0..=1.0).contains(&u) {
-                        return false;
+                        continue;
                     }
-                    let q = cross(s, e1);
                     let v = dot(*ray, q) * inverse;
-                    v >= 0.0 && u + v <= 1.0 && dot(e2, q) * inverse > 0.0
-                })
-            });
-        }
+                    if v >= 0.0 && u + v <= 1.0 && e2q * inverse > 0.0 {
+                        *hit = true;
+                    }
+                }
+                if blocked.iter().all(|&hit| hit) {
+                    return true;
+                }
+            }
+            false
+        });
         if blocked.iter().all(|&hit| hit) {
             return 0.0;
         }
@@ -2138,6 +2962,7 @@ fn fire_flame(views: &[[i32; 3]], rgb: [f32; 3]) -> ffe_render::Flame {
             edge,
             seed,
             body: true,
+            ..Default::default()
         }
     } else {
         let inset = axis.map(|c| c * wide * 0.5);
@@ -2150,6 +2975,7 @@ fn fire_flame(views: &[[i32; 3]], rgb: [f32; 3]) -> ffe_render::Flame {
             edge,
             seed,
             body: true,
+            ..Default::default()
         }
     }
 }
@@ -2158,9 +2984,10 @@ fn fire_flame(views: &[[i32; 3]], rgb: [f32; 3]) -> ffe_render::Flame {
 type OutlineTriangle = ([[i32; 3]; 3], [[f32; 2]; 3]);
 
 /// A complex polygon's loops (view space, one after another with `loops` their lengths) as
-/// triangles on the polygon's plane, ear-clipped so concave shapes fill correctly (a loop that
-/// crosses itself falls back to a fan), each corner with its place across the whole outline
-/// (0..1 both ways, for fire).
+/// triangles on the polygon's plane, ear-clipped so concave shapes fill correctly, each corner
+/// with its place across the whole outline (0..1 both ways, for fire). A shape with holes, or one
+/// whose outline touches or crosses itself (as a marking the original has trimmed does), is
+/// filled in spans as the original fills it.
 fn fill_outline(views: &[[i32; 3]], loops: &[usize]) -> Vec<OutlineTriangle> {
     let points: Vec<[f64; 3]> = views.iter().map(|v| v.map(f64::from)).collect();
     let Some(&first) = points.first() else {
@@ -2211,13 +3038,11 @@ fn fill_outline(views: &[[i32; 3]], loops: &[usize]) -> Vec<OutlineTriangle> {
     let place = |p: [f64; 2]| {
         std::array::from_fn(|k| ((p[k] - low[k]) / (high[k] - low[k]).max(1.0e-9)) as f32)
     };
-    if loops.len() > 1 {
+    if loops.len() > 1 || !simple_outline(&flat) {
         // The original fills alternate spans across all contours together.
         // Split at each contour vertex so the paired edges form trapezoids;
         // tessellating each ring on its own would fill the holes in letters.
         let mut levels: Vec<_> = flat.iter().map(|p| p[1]).collect();
-        levels.sort_by(f64::total_cmp);
-        levels.dedup();
         let mut edges = Vec::new();
         let mut start = 0;
         for &count in loops {
@@ -2230,6 +3055,16 @@ fn fill_outline(views: &[[i32; 3]], loops: &[usize]) -> Vec<OutlineTriangle> {
             }
             start = end;
         }
+        // Where edges cross, their order changes: a band ends there too.
+        for (i, &[a, b]) in edges.iter().enumerate() {
+            for &[c, d] in &edges[i + 1..] {
+                if let Some(y) = crossing(flat[a], flat[b], flat[c], flat[d]) {
+                    levels.push(y);
+                }
+            }
+        }
+        levels.sort_by(f64::total_cmp);
+        levels.dedup();
         let ratio = |[a, b]: [usize; 2], y: f64| (y - flat[a][1]) / (flat[b][1] - flat[a][1]);
         let x_at =
             |[a, b]: [usize; 2], y| flat[a][0] + ratio([a, b], y) * (flat[b][0] - flat[a][0]);
@@ -2276,6 +3111,52 @@ fn fill_outline(views: &[[i32; 3]], loops: &[usize]) -> Vec<OutlineTriangle> {
         }
     }
     out
+}
+
+/// Where segments `a`-`b` and `c`-`d` cross inside both: the second coordinate of the point.
+fn crossing(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<f64> {
+    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let (c_side, d_side) = (side(a, b, c), side(a, b, d));
+    (c_side * d_side < 0.0 && side(c, d, a) * side(c, d, b) < 0.0)
+        .then(|| c[1] + (d[1] - c[1]) * c_side / (c_side - d_side))
+}
+
+/// Whether a loop's edges meet only at the corners they share, as ear clipping needs.
+fn simple_outline(points: &[[f64; 2]]) -> bool {
+    let n = points.len();
+    let size = points
+        .iter()
+        .flatten()
+        .fold(1.0f64, |size, v| size.max(v.abs()));
+    let near = size * 1.0e-6;
+    // Whether `p` lies on the segment `a`-`b`.
+    let on = |p: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let long = d[0] * d[0] + d[1] * d[1];
+        let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / long.max(1.0e-12);
+        let t = t.clamp(0.0, 1.0);
+        (p[0] - a[0] - d[0] * t).hypot(p[1] - a[1] - d[1] * t) <= near
+    };
+    (0..n).all(|i| {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        // Doubling straight back on the next edge.
+        let c = points[(i + 2) % n];
+        let apart =
+            (a[0] - b[0]).hypot(a[1] - b[1]) > near && (c[0] - b[0]).hypot(c[1] - b[1]) > near;
+        if n > 3 && apart && (on(c, a, b) || on(a, b, c)) {
+            return false;
+        }
+        (i + 2..n).filter(|&j| (j + 1) % n != i).all(|j| {
+            let (c, d) = (points[j], points[(j + 1) % n]);
+            crossing(a, b, c, d).is_none()
+                && !on(c, a, b)
+                && !on(d, a, b)
+                && !on(a, c, d)
+                && !on(b, c, d)
+        })
+    })
 }
 
 /// Give the original title contours real depth in their animated plane.
@@ -2477,9 +3358,41 @@ pub enum WeatherOverride {
     Storm,
     Snow,
     Fog,
+    Polluted,
+    PollutedStorm,
 }
 
 impl WeatherOverride {
+    /// The modes `weather` and the debug cycle offer, in order.
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
+        Self::Clear,
+        Self::Rain,
+        Self::Storm,
+        Self::Snow,
+        Self::Fog,
+        Self::Polluted,
+        Self::PollutedStorm,
+    ];
+
+    /// The name the debug console takes, and the one the message shows.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Clear => "clear",
+            Self::Rain => "rain",
+            Self::Storm => "storm",
+            Self::Snow => "snow",
+            Self::Fog => "fog",
+            Self::Polluted => "polluted",
+            Self::PollutedStorm => "polluted-storm",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
     pub fn cycle(&mut self) -> &'static str {
         let (next, label) = match self {
             Self::Auto => (Self::Clear, "Weather debug: clear"),
@@ -2487,13 +3400,18 @@ impl WeatherOverride {
             Self::Rain => (Self::Storm, "Weather debug: storm"),
             Self::Storm => (Self::Snow, "Weather debug: snow"),
             Self::Snow => (Self::Fog, "Weather debug: fog"),
-            Self::Fog => (Self::Auto, "Weather debug: automatic"),
+            Self::Fog => (Self::Polluted, "Weather debug: polluted"),
+            Self::Polluted => (Self::PollutedStorm, "Weather debug: polluted storm"),
+            Self::PollutedStorm => (Self::Auto, "Weather debug: automatic"),
         };
         *self = next;
         label
     }
 
     pub(crate) fn apply(self, clouds: &mut ffe_render::Clouds, model: u32) {
+        if matches!(self, Self::Polluted | Self::PollutedStorm) {
+            clouds.colour = POLLUTED_CLOUD;
+        }
         let wet = supports_rain(model, clouds.vegetation);
         let snow = supports_snow(model, clouds.vegetation);
         (
@@ -2506,19 +3424,24 @@ impl WeatherOverride {
             Self::Auto => return,
             Self::Clear => (0.0, 0.0, 0.0, 0.0, 0.0),
             Self::Rain => (0.93, 0.0, f32::from(wet), 0.0, 0.22),
-            Self::Storm => (0.94, 1.0, f32::from(wet), f32::from(snow), 0.6),
+            Self::Storm if wet => (0.94, 1.0, 1.0, 0.0, 0.6),
+            Self::Storm => (0.94, 0.0, 0.0, f32::from(snow), 0.6),
             Self::Snow => (0.93, 0.0, 0.0, f32::from(snow), 0.38),
             Self::Fog => (0.70, 0.0, 0.0, 0.0, 1.0),
+            Self::Polluted => (0.78, 0.0, 0.0, 0.0, 0.91),
+            Self::PollutedStorm => (0.97, 1.0, 1.0, 0.0, 1.0),
         };
     }
 }
 
 fn supports_rain(model: u32, vegetation: bool) -> bool {
-    model != 127 && (vegetation || temperate_surface(model) || matches!(model, 123 | 124 | 447))
+    // Nothing falls on ice (it snows there) or on a dry dust world.
+    !matches!(model, 127 | 130 | 132 | 133)
+        && (vegetation || temperate_surface(model) || matches!(model, 123 | 124 | 447))
 }
 
 fn supports_snow(model: u32, vegetation: bool) -> bool {
-    !matches!(model, 123 | 124) && (model == 127 || supports_rain(model, vegetation))
+    !matches!(model, 123 | 124 | 447) && (model == 127 || supports_rain(model, vegetation))
 }
 
 /// Derive persistent visual weather from the generated body's model,
@@ -2538,19 +3461,26 @@ pub fn weather(
         return None;
     }
     let (typical, colour) = match model {
-        123 => (0.49, [0.95, 0.82, 0.61]),             // corrosive weather
-        124 => (0.49, [0.86, 0.82, 0.70]),             // methane weather
+        123 => (0.56, [0.94, 0.80, 0.42]),             // corrosive weather
+        124 => (0.56, [0.70, 0.84, 0.58]),             // methane weather
         125 | 126 | 131 => (0.44, [0.98, 0.99, 1.0]),  // oxygen or terraformed
         127 => (0.40, [0.83, 0.91, 1.0]),              // ice
-        128 | 129 => (0.55, [0.98, 0.99, 1.0]),        // water clouds
-        447 => (0.55, [0.91, 0.89, 0.80]),             // polluted
+        128 | 129 => (0.64, [0.98, 0.99, 1.0]),        // water clouds
+        447 => (0.78, POLLUTED_CLOUD),                 // polluted
         130 | 132 | 133 => (0.16, [0.98, 0.78, 0.57]), // thin, dry air
         _ => return None,
     };
     let key = profile.key;
     let phase = seconds / (35.0 * 60.0) + f64::from(key & 0xffff) / 4096.0;
     let cycle = (phase * 0.43).sin() * 0.50 + (phase * 1.08 + 2.2).sin() * 0.20;
-    let storm = ((cycle - 0.10) * 1.7).clamp(0.0, 1.0) as f32;
+    let vegetation = profile.vegetation;
+    let wet = supports_rain(model, vegetation);
+    let frozen = supports_snow(model, vegetation);
+    let storm = if wet {
+        ((cycle - 0.10) * 1.7).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
     let thermal =
         profile
             .temperature
@@ -2558,31 +3488,30 @@ pub fn weather(
     let coverage = (typical * thermal * (profile.air / 0.12).sqrt().clamp(0.55, 1.3)
         + storm * 0.21)
         .clamp(0.04, 0.82);
-    let vegetation = profile.vegetation;
     use crate::modern_world::Kind;
     let (base_fraction, thickness_fraction) = match profile.kind {
         Kind::Wet => (0.065, 0.17),
         Kind::Oxygen | Kind::Terraformed => (0.075, 0.155),
         Kind::Ice => (0.16, 0.09),
         Kind::Dust => (0.055, 0.07),
-        Kind::Polluted => (0.045, 0.23),
+        Kind::Polluted => (0.045, 0.30),
         Kind::Corrosive => (0.12, 0.28),
         Kind::Other => return None,
     };
-    let precipitation = if supports_rain(model, vegetation) || supports_snow(model, vegetation) {
-        // A second seeded weather cycle allows showers between storms and
-        // keeps some storms dry. Storms increase the chance of precipitation.
+    let precipitation = if wet || frozen {
+        // Snow is more frequent on ice worlds. Bias ordinary falls towards
+        // lighter intensities and give thunderstorms a separate rain floor.
         let shower = (phase * 1.91 + f64::from(key >> 16) / 1024.0).sin() as f32;
-        ((shower + storm * 0.55 + coverage * 0.35 - 0.63) / 0.65).clamp(0.0, 1.0)
+        let dry = if model == 127 { 0.42 } else { 0.63 };
+        ((shower + coverage * 0.35 - dry) / 0.56)
+            .clamp(0.0, 1.0)
+            .powf(1.5)
+            .max(storm.sqrt())
     } else {
         0.0
     };
-    let rain = if supports_rain(model, vegetation) {
-        precipitation
-    } else {
-        0.0
-    };
-    let snow = if supports_snow(model, vegetation) {
+    let rain = if wet { precipitation } else { 0.0 };
+    let snow = if frozen && storm == 0.0 {
         precipitation
     } else {
         0.0
@@ -2590,18 +3519,14 @@ pub fn weather(
     let mist = (precipitation * 0.45
         + storm * 0.25
         + (phase * 1.37 + 1.7).sin().max(0.0).powi(4) as f32 * coverage * 0.65)
-        * if supports_rain(model, vegetation) || model == 127 {
-            1.0
-        } else {
-            0.25
-        };
-    Some(ffe_render::Clouds {
+        * if wet || model == 127 { 1.0 } else { 0.25 };
+    let mut clouds = ffe_render::Clouds {
         vegetation,
         snowline: profile.snowline,
         rows,
         seed: (key >> 16) as f32 / 1024.0,
         phase: phase.rem_euclid(std::f64::consts::TAU) as f32,
-        coverage: (coverage + 0.09 * precipitation).min(0.9),
+        coverage: coverage + (0.94 - coverage) * precipitation.sqrt(),
         base_fraction,
         thickness_fraction,
         storm,
@@ -2609,8 +3534,77 @@ pub fn weather(
         snow,
         mist,
         flash: 0.0,
-        colour: colour.map(|channel| channel * (1.0 - 0.20 * precipitation)),
-    })
+        colour,
+    };
+    if model == 447 {
+        let smog = if cycle > 0.25 {
+            WeatherOverride::PollutedStorm
+        } else {
+            WeatherOverride::Polluted
+        };
+        smog.apply(&mut clouds, model);
+    }
+    Some(clouds)
+}
+
+/// FFED3D's AdTek billboard.
+use crate::modern_station::WELCOME_BOARD as ADTEK_BOARD;
+
+/// A lit picture just proud of each face of the AdTek board's screen.
+fn board_faces(
+    placement: &Replacement,
+    tris: &crate::ffed3d::Tris,
+    map: u32,
+) -> Vec<ffe_render::Triangle> {
+    let mut faces = Vec::new();
+    for side in [-1.0_f32, 1.0] {
+        // Bottom left, then round, as seen from that side.
+        let corners = [(-1.0, 0.16), (1.0, 0.16), (1.0, 1.63), (-1.0, 1.63)].map(
+            |(across, high): (f32, f32)| {
+                replacement_point([-side * across * 3.36, high, side * 0.07], placement, tris)
+            },
+        );
+        let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        for face in [[0, 1, 2], [0, 2, 3]] {
+            faces.push(ffe_render::Triangle {
+                positions: face.map(|k| corners[k]),
+                colours: [[1.0; 4]; 3],
+                texture: Some(ffe_render::FaceTexture {
+                    map,
+                    palette: ffe_render::FaceTexture::LIT_SIGN,
+                    uvs: face.map(|k| uv[k]),
+                    colour: true,
+                    field: [0.0; 3],
+                    terrain_z: [0.0; 3],
+                }),
+                fire: None,
+                normals: None,
+            });
+        }
+    }
+    faces
+}
+
+/// Let the world's loose cover blow over the edges of the landing pads, whose
+/// coordinates run from one corner in metres.
+fn drift_pads(faces: &mut [ffe_render::Triangle], cover: u8) {
+    for face in faces {
+        let Some(texture) = &mut face.texture else {
+            continue;
+        };
+        // Pads alone are both depth-lifted and tens of metres across.
+        let size: [f32; 2] =
+            std::array::from_fn(|k| texture.uvs.iter().map(|uv| uv[k]).fold(0.0_f32, f32::max));
+        if cover > 0
+            && texture.field[0] > 0.0
+            && texture.terrain_z[0] >= 0.0
+            && size[0] > 100.0
+            && size[1] > 100.0
+        {
+            let half = size.map(|v| (v * 0.5).round());
+            texture.terrain_z = [f32::from(cover) * 1_048_576.0 + half[0] * 1024.0 + half[1]; 3];
+        }
+    }
 }
 
 /// Weathered concrete on the legacy open-air starport's broad, untextured pad.
@@ -2711,167 +3705,189 @@ fn greenhouse_lamps(
 pub struct GlassShell {
     pub centre: [f32; 3],
     pub axes: [[f32; 3]; 3],
-    /// Panes round the dome: fewer for a dome far off.
-    pub sides: u32,
+    /// Rings of panes (`modern_dome::rings_for`); unused for smoke.
+    pub rings: u32,
+    /// For a puff of smoke rather than a dome: its colour and opacity. Its
+    /// axes are then the lump's three radii.
+    pub smoke: Option<[f32; 4]>,
+    /// A refinery's flare rather than a dome: a flame from `centre` along the
+    /// second axis, as wide as the first axis is long.
+    pub flare: bool,
 }
 
-/// A settlement's dome made like a starport's: the original biodome's own
-/// struts and panes, stretched over the dome's footing and height.
-fn geodesic_shell(
-    dome: &GlassShell,
-    template: &crate::modern_station::GlassDome,
+/// The faces of a unit sphere of 80 triangles, for a puff of smoke.
+fn puff_faces() -> &'static [[[f32; 3]; 3]] {
+    static FACES: std::sync::OnceLock<Vec<[[f32; 3]; 3]>> = std::sync::OnceLock::new();
+    FACES.get_or_init(|| {
+        let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+        let raw = [
+            [-1.0, t, 0.0],
+            [1.0, t, 0.0],
+            [-1.0, -t, 0.0],
+            [1.0, -t, 0.0],
+            [0.0, -1.0, t],
+            [0.0, 1.0, t],
+            [0.0, -1.0, -t],
+            [0.0, 1.0, -t],
+            [t, 0.0, -1.0],
+            [t, 0.0, 1.0],
+            [-t, 0.0, -1.0],
+            [-t, 0.0, 1.0],
+        ];
+        let unit = |v: [f32; 3]| {
+            let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / length)
+        };
+        let corners: Vec<[f32; 3]> = raw.iter().map(|&v| unit(v)).collect();
+        let base = [
+            [0, 11, 5],
+            [0, 5, 1],
+            [0, 1, 7],
+            [0, 7, 10],
+            [0, 10, 11],
+            [1, 5, 9],
+            [5, 11, 4],
+            [11, 10, 2],
+            [10, 7, 6],
+            [7, 1, 8],
+            [3, 9, 4],
+            [3, 4, 2],
+            [3, 2, 6],
+            [3, 6, 8],
+            [3, 8, 9],
+            [4, 9, 5],
+            [2, 4, 11],
+            [6, 2, 10],
+            [8, 6, 7],
+            [9, 8, 1],
+        ];
+        let middle = |a: [f32; 3], b: [f32; 3]| unit([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+        let mut faces = Vec::new();
+        for [a, b, c] in base {
+            let (a, b, c) = (corners[a], corners[b], corners[c]);
+            let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+            faces.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        }
+        faces
+    })
+}
+
+/// A puff of smoke: a lump whose edge fades to nothing, so it reads as a soft
+/// cloud and not as a solid.
+fn smoke_puff(
+    puff: &GlassShell,
+    [r, g, b, alpha]: [f32; 4],
     daylight: f32,
-    pixel: f32,
     batch: &mut ffe_render::Batch,
 ) {
-    let [low, high] = template.bounds.map(|p| p.map(|v| v as f32));
-    let middle = [(low[0] + high[0]) * 0.5, (low[2] + high[2]) * 0.5];
-    let half = [(high[0] - low[0]) * 0.5, (high[2] - low[2]) * 0.5];
-    let rise = (high[1] - low[1]).max(1.0);
-    let place = |p: [f32; 3]| -> [f32; 3] {
-        let at = [
-            (p[0] - middle[0]) / half[0].max(1.0),
-            (p[1] - low[1]) / rise,
-            (p[2] - middle[1]) / half[1].max(1.0),
-        ];
-        std::array::from_fn(|k| {
-            dome.centre[k]
-                + (0..3)
-                    .map(|axis| dome.axes[axis][k] * at[axis])
-                    .sum::<f32>()
-        })
+    let light = 0.3 + 0.7 * daylight.clamp(0.0, 1.0);
+    let toward = {
+        let c = puff.centre;
+        let length = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-6);
+        c.map(|v| -v / length)
     };
-    greenhouse(
-        template,
-        place,
-        dome.centre,
-        daylight.clamp(0.0, 1.0).max(0.18),
-        1.0 - daylight.clamp(0.0, 1.0),
-        pixel,
+    let corner = |unit: [f32; 3]| -> ([f32; 3], [f32; 4]) {
+        let at: [f32; 3] = std::array::from_fn(|k| {
+            puff.centre[k]
+                + (0..3)
+                    .map(|axis| puff.axes[axis][k] * unit[axis])
+                    .sum::<f32>()
+        });
+        let outward = {
+            let d: [f32; 3] = std::array::from_fn(|k| at[k] - puff.centre[k]);
+            let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+            d.map(|v| v / length)
+        };
+        let facing = (outward[0] * toward[0] + outward[1] * toward[1] + outward[2] * toward[2])
+            .abs()
+            .powf(1.4);
+        (at, [r * light, g * light, b * light, alpha * facing])
+    };
+    for face in puff_faces() {
+        let corners = face.map(corner);
+        batch.translucent_faces.push(ffe_render::Triangle {
+            positions: corners.map(|(at, _)| at),
+            colours: corners.map(|(_, colour)| colour),
+            texture: None,
+            fire: None,
+            normals: None,
+        });
+    }
+}
+
+/// The fire at the head of a flare stack: thick orange flame with a yellow
+/// heart, flickering as the explosions' fire does.
+fn flare_flame(flare: &GlassShell) -> ffe_render::Flame {
+    let width = flare.axes[0].iter().map(|v| v * v).sum::<f32>().sqrt();
+    ffe_render::Flame {
+        a: flare.centre,
+        b: std::array::from_fn(|k| flare.centre[k] + flare.axes[1][k]),
+        width,
+        end: width * 0.15,
+        core: [1.0, 0.88, 0.55],
+        edge: [0.95, 0.32, 0.05],
+        seed: flare.axes[0][0].abs().fract() * 97.0,
+        body: true,
+        ..Default::default()
+    }
+}
+
+/// A settlement's clear dome, or one of its puffs of smoke or flares.
+fn glass_shell(
+    dome: &GlassShell,
+    daylight: f32,
+    sun: Option<[f32; 3]>,
+    batch: &mut ffe_render::Batch,
+) {
+    if dome.flare {
+        batch.flames.push(flare_flame(dome));
+        return;
+    }
+    if let Some(smoke) = dome.smoke {
+        smoke_puff(dome, smoke, daylight, batch);
+        return;
+    }
+    crate::modern_dome::draw(
+        &crate::modern_dome::Dome {
+            centre: dome.centre,
+            axes: dome.axes,
+            rings: dome.rings,
+            daylight,
+            sun,
+        },
         batch,
     );
 }
 
-/// The panes and ribs of a settlement's dome.
-fn glass_shell(dome: &GlassShell, daylight: f32, pixel: f32, batch: &mut ffe_render::Batch) {
-    if let Some(template) = crate::modern_station::SHELL_TEMPLATE.get() {
-        geodesic_shell(dome, template, daylight, pixel, batch);
-        return;
-    }
-    let sides = dome.sides.clamp(16, 32);
-    let rings = sides / 4;
-    let point = |ring: u32, side: u32| -> [f32; 3] {
-        let up = std::f32::consts::FRAC_PI_2 * ring as f32 / rings as f32;
-        let round = std::f32::consts::TAU * side as f32 / sides as f32;
-        let at = [up.cos() * round.cos(), up.sin(), up.cos() * round.sin()];
-        std::array::from_fn(|k| {
-            dome.centre[k]
-                + (0..3)
-                    .map(|axis| dome.axes[axis][k] * at[axis])
-                    .sum::<f32>()
-        })
-    };
-    let night = 1.0 - daylight.clamp(0.0, 1.0);
-    // Blue-green by day; the lights inside warm it after dark. Strong enough
-    // to read over pale ground from the air.
-    let pane = [
-        0.20 + 0.42 * night,
-        0.50 - 0.06 * night,
-        0.62 - 0.36 * night,
-        0.20,
-    ];
-    let rib = [0.84, 0.89, 0.93].map(|v| v * (0.30 + 0.70 * daylight.clamp(0.0, 1.0)));
-    let mut line = |a: [f32; 3], b: [f32; 3]| {
-        let depth = (a[2] + b[2]) * 0.5;
-        if a[2] < NEAR || b[2] < NEAR {
-            return;
-        }
-        batch.lines.push(ffe_render::Line {
-            positions: [a, b],
-            colour: [rib[0], rib[1], rib[2], 1.0],
-            width: (pixel * 256.0 * 2400.0 / depth).clamp(1.0, pixel.max(1.0) * 1.8),
-        });
-    };
-    let mut faces = Vec::new();
-    for ring in 0..rings {
-        for side in 0..sides {
-            let [a, b] = [point(ring, side), point(ring, side + 1)];
-            let [c, d] = [point(ring + 1, side), point(ring + 1, side + 1)];
-            // Only the half turned to the eye.
-            let middle: [f32; 3] = std::array::from_fn(|k| (a[k] + b[k] + c[k] + d[k]) * 0.25);
-            let outward: [f32; 3] = std::array::from_fn(|k| middle[k] - dome.centre[k]);
-            if planet_dot(outward, middle) >= 0.0 {
-                continue;
-            }
-            line(a, b);
-            line(a, c);
-            faces.push([a, b, d]);
-            if ring + 1 < rings {
-                faces.push([a, d, c]);
-            }
-        }
-    }
-    batch
-        .translucent_faces
-        .extend(faces.into_iter().map(|positions| ffe_render::Triangle {
-            positions,
-            colours: [pane; 3],
-            texture: Some(ffe_render::FaceTexture::glass()),
-            fire: None,
-            normals: None,
-        }));
-}
-
+/// A starport's greenhouse: the same dome over the original's footing and height.
 fn greenhouse(
     dome: &crate::modern_station::GlassDome,
     place: impl Fn([f32; 3]) -> [f32; 3],
-    centre: [f32; 3],
-    light: f32,
-    night: f32,
-    pixel: f32,
+    daylight: f32,
+    sun: Option<[f32; 3]>,
     batch: &mut ffe_render::Batch,
 ) {
-    let point = |p: [i32; 3]| place(p.map(|v| v as f32));
-    // After dark the lights inside warm the frame and the panes.
-    let mix = |day: [f32; 3], dark: [f32; 3]| -> [f32; 3] {
-        std::array::from_fn(|k| day[k] * (1.0 - night) + dark[k] * night)
+    let [low, high] = dome.bounds.map(|p| p.map(|v| v as f32));
+    let [x, z] = [(low[0] + high[0]) * 0.5, (low[2] + high[2]) * 0.5];
+    let centre = place([x, low[1], z]);
+    let axis = |p: [f32; 3]| -> [f32; 3] {
+        let end = place(p);
+        std::array::from_fn(|k| end[k] - centre[k])
     };
-    for &edge in &dome.edges {
-        let [a, b] = edge.map(point);
-        let depth = ((a[2] + b[2]) * 0.5).max(NEAR);
-        let rgb = mix([0.33, 0.41, 0.43].map(|v| v * light), [0.62, 0.50, 0.34]);
-        batch.lines.push(ffe_render::Line {
-            positions: [a, b],
-            colour: [rgb[0], rgb[1], rgb[2], 1.0],
-            width: (pixel * 256.0 * 460.0 / depth).clamp(0.85, pixel.max(1.0) * 0.85),
-        });
-    }
-    let delta = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|k| a[k] - b[k]);
-    for &pane in &dome.panes {
-        let positions = pane.map(point);
-        let [a, b, c] = positions;
-        let [u, v] = [delta(b, a), delta(c, a)];
-        let normal = [
-            u[1] * v[2] - u[2] * v[1],
-            u[2] * v[0] - u[0] * v[2],
-            u[0] * v[1] - u[1] * v[0],
-        ];
-        let middle = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0);
-        let outward = planet_dot(normal, delta(middle, centre));
-        if outward == 0.0 || planet_dot(normal, middle) * outward.signum() >= 0.0 {
-            continue;
-        }
-        batch.translucent_faces.push(ffe_render::Triangle {
-            positions,
-            colours: [{
-                let [r, g, b] = mix([0.29, 0.50, 0.53], [0.74, 0.52, 0.26]);
-                [r, g, b, 0.11 + 0.07 * night]
-            }; 3],
-            texture: Some(ffe_render::FaceTexture::glass()),
-            fire: None,
-            normals: None,
-        });
-    }
+    crate::modern_dome::draw(
+        &crate::modern_dome::Dome {
+            centre,
+            axes: [
+                axis([high[0], low[1], z]),
+                axis([x, high[1], z]),
+                axis([x, low[1], high[2]]),
+            ],
+            rings: crate::modern_dome::rings_for(f32::MAX),
+            daylight,
+            sun,
+        },
+        batch,
+    );
 }
 
 fn temperate_surface(model: u32) -> bool {
@@ -3142,9 +4158,13 @@ enum FloraKind {
     Bush,
     Rock,
     Cactus,
+    Grass,
 }
 
 const TREE_REACH: f32 = 5200.0;
+/// How far out an airless world's stones are gathered, metres. With no plants
+/// to spend the frame on, its rocks take the reach instead.
+const AIRLESS_ROCK_REACH: f32 = 2200.0;
 
 #[derive(Clone, Copy)]
 struct Plant {
@@ -3175,9 +4195,34 @@ struct FloraGround<'a> {
     plants: bool,
     warm: bool,
     rocky: bool,
+    /// What kind of world this is, which its grass cover follows.
+    kind: crate::modern_world::Kind,
+    /// The body is a barren, airless world, whose ground keeps its impacts.
+    airless: bool,
     tree_reach: f32,
     /// The settlements' built ground, in this ground's units.
     built: Vec<Footprint>,
+    /// The ports' own ground, where no stone lies.
+    ports: Vec<PortGround>,
+}
+
+/// The ground a surface port holds, in this ground's units.
+struct PortGround {
+    origin: [f32; 3],
+    /// The port's unit x and z axes in view space.
+    axes: [[f32; 3]; 2],
+    /// Rectangles along those axes, metres: low and high corners.
+    holds: Vec<[[f64; 2]; 2]>,
+}
+
+impl PortGround {
+    /// Whether the port holds ground within `margin` metres of `at`, which is
+    /// metres from its origin along its axes.
+    fn holds(&self, at: [f64; 2], margin: f64) -> bool {
+        self.holds
+            .iter()
+            .any(|[low, high]| (0..2).all(|k| at[k] > low[k] - margin && at[k] < high[k] + margin))
+    }
 }
 
 /// The ground a settlement has built on, where nothing grows.
@@ -3260,17 +4305,6 @@ impl<'a> SurfacePatch<'a> {
         }
     }
 
-    fn metres(&self, point: [f32; 3]) -> [f64; 2] {
-        surface_metres(
-            point,
-            self.shell.centre.map(|v| v as f64),
-            self.climate.rows,
-            self.basis,
-            self.axes,
-            self.units_per_metre,
-        )
-    }
-
     fn flora(&self) -> FloraGround<'_> {
         let toward = self.shell.light.map(|v| -(v as f32));
         let length = planet_dot(toward, toward).sqrt();
@@ -3283,11 +4317,18 @@ impl<'a> SurfacePatch<'a> {
             units_per_metre: self.units_per_metre,
             sun: (length > 1.0).then(|| toward.map(|v| v / length)),
             seed: self.climate.seed.to_bits(),
-            plants: self.climate.vegetation && self.shell.model != 127,
+            plants: self.climate.vegetation
+                && self.shell.model != 127
+                && self.shell.model != POLLUTED_AIR,
             warm: self.climate.snowline >= 0.82,
-            rocky: self.shell.model == 127 || !self.climate.vegetation,
+            rocky: self.shell.model == 127
+                || self.shell.model == POLLUTED_AIR
+                || !self.climate.vegetation,
+            kind: crate::modern_world::Kind::from_model(self.shell.model),
+            airless: matches!(self.shell.model, 118..=122),
             tree_reach: TREE_REACH,
             built: Vec::new(),
+            ports: Vec::new(),
         }
     }
 
@@ -3299,10 +4340,6 @@ impl<'a> SurfacePatch<'a> {
             .map(|axis| planet_dot(axis, radial) / length)
     }
 
-    fn uv(&self, point: [f32; 3]) -> [f32; 2] {
-        self.metres(point).map(|metres| metres as f32)
-    }
-
     fn radial(&self, point: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|i| point[i] - self.shell.centre[i] as f32)
     }
@@ -3310,6 +4347,23 @@ impl<'a> SurfacePatch<'a> {
     fn height(&self, point: [f32; 3]) -> f32 {
         let radial = self.radial(point);
         (planet_dot(radial, radial).sqrt() - self.shell.radius as f32) / self.units_per_metre
+    }
+
+    /// The level sea surface over a seabed face and the depth below it at each corner, in
+    /// metres: each corner is moved radially out to sea level, the radius the sea line has,
+    /// and the depth is how far the seabed lies under it (never less than none).
+    fn sea_surface(&self, seabed: [[f32; 3]; 3]) -> ([[f32; 3]; 3], [f32; 3]) {
+        let centre = self.shell.centre.map(|v| v as f32);
+        let sea_level = self.shell.radius as f32;
+        let mut surface = seabed;
+        let mut depth = [0.0; 3];
+        for (corner, point) in seabed.into_iter().enumerate() {
+            let radial: [f32; 3] = std::array::from_fn(|k| point[k] - centre[k]);
+            let radius = planet_dot(radial, radial).sqrt().max(1.0e-6);
+            surface[corner] = std::array::from_fn(|k| centre[k] + radial[k] * sea_level / radius);
+            depth[corner] = ((sea_level - radius) / self.units_per_metre).max(0.0);
+        }
+        (surface, depth)
     }
 
     fn land_snow(&self, point: [f32; 3], latitude: f32) -> f32 {
@@ -3454,44 +4508,54 @@ impl<'a> SurfacePatch<'a> {
             {
                 continue;
             }
-            self.river_ribbon([a, b], (flow.sqrt() * 0.008).clamp(2.0, 21.0), triangles);
+            let segment = delta(b, a);
+            let length = planet_dot(segment, segment).sqrt() / self.units_per_metre;
+            self.river_ribbon(
+                crate::modern_terrain::ViewRiver {
+                    mapped: false,
+                    points: [a, b],
+                    width: (flow.sqrt() * 0.008).clamp(2.0, 21.0),
+                    along: [0.0, length],
+                    speed: 1.4,
+                },
+                triangles,
+            );
             count += 1;
         }
     }
 
     fn river_ribbon(
         &self,
-        [a, b]: [[f32; 3]; 2],
-        width: f32,
+        river: crate::modern_terrain::ViewRiver,
         triangles: &mut Vec<ffe_render::Triangle>,
     ) {
+        let [a, b] = river.points;
         let metre = self.units_per_metre;
         let delta = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] - b[i]);
         let centre = std::array::from_fn(|k| (a[k] + b[k]) * 0.5);
         let radial = self.radial(centre);
         let up = radial.map(|v| v / planet_dot(radial, radial).sqrt().max(1.0));
         let across = cross3(up, delta(b, a));
-        let across =
-            across.map(|v| v * (metre * width / planet_dot(across, across).sqrt().max(1.0)));
+        let span = planet_dot(across, across).sqrt();
+        if span <= f32::EPSILON {
+            return;
+        }
+        let across = across.map(|v| v * (metre * river.width / span));
         let edge = |p: [f32; 3], side: f32| {
             std::array::from_fn(|k| p[k] + across[k] * side + up[k] * metre * 0.65)
         };
         let corners = [edge(a, -1.0), edge(b, -1.0), edge(b, 1.0), edge(a, 1.0)];
-        let segment = delta(b, a);
-        let length = planet_dot(segment, segment).sqrt() / metre;
-        let start = self.uv(a)[0] * 0.5 + self.uv(a)[1] * 0.5;
-        let uv = [
-            [start, -1.0],
-            [start + length, -1.0],
-            [start + length, 1.0],
-            [start, 1.0],
-        ];
+        let [start, end] = river.along;
+        let uv = [[start, -1.0], [end, -1.0], [end, 1.0], [start, 1.0]];
         for face in [[0, 1, 2], [0, 2, 3]] {
             let positions = face.map(|k| corners[k]);
             triangles.push(ffe_render::Triangle {
                 positions,
                 colours: [[0.039, 0.118, 0.130, 0.94]; 3],
-                texture: Some(ffe_render::FaceTexture::river(face.map(|k| uv[k]))),
+                texture: Some(ffe_render::FaceTexture::river(
+                    face.map(|k| uv[k]),
+                    river.speed,
+                )),
                 fire: None,
                 normals: Some([up; 3]),
             });
@@ -3667,9 +4731,9 @@ impl<'a> SurfacePatch<'a> {
 }
 
 /// Attach seeded scenery to the stitched terrain that the GPU draws.
-/// Scatter vegetation over the terrain tiles near the eye. The tiles are shared out among a
-/// few threads, since this is a frame's longest single job, and their finds are merged in
-/// tile order, so the result is what one thread would give.
+/// Scatter vegetation over the terrain tiles near the eye. The tiles are shared out over
+/// the worker pool, since this is a frame's longest single job, and their finds are merged
+/// in tile order, so the result is what one thread would give.
 fn tile_features(
     ground: &FloraGround<'_>,
     surface: Option<&SurfacePatch>,
@@ -3706,50 +4770,46 @@ fn tile_features(
                 continue;
             }
             let points = vertices.map(|vertex| mesh.point(mesh.vertex_position(vertex)));
+            // With nothing growing, the colour is the stones': the ground's own.
+            let colour = if ground.plants {
+                [0.10, 0.22, 0.09]
+            } else {
+                std::array::from_fn(|k| vertices.iter().map(|v| v.colour[k]).sum::<f32>() / 3.0)
+            };
+            let greenness = vertices
+                .iter()
+                .map(|vertex| {
+                    let [r, g, b, _] = vertex.colour;
+                    (g - r.max(b)).max(0.0)
+                })
+                .sum::<f32>()
+                / 3.0;
+            let grass_wetness = (0.17 + 3.6 * greenness).min(0.82);
             ground.collect_flora(
                 points,
-                0.17,
+                vertices.map(|vertex| vertex.relief.map(|v| v * mesh.relief_weight)),
+                grass_wetness,
                 field,
                 settlements,
-                [0.10, 0.22, 0.09],
+                colour,
                 found,
                 surface,
             );
         }
     };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(8)
-        .min(near.len());
-    if threads < 2 {
-        for mesh in near {
-            scatter(mesh, flora);
-        }
-        return;
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut found: Vec<(usize, FloraScatter)> = std::thread::scope(|scope| {
-        let work = || {
-            let mut done = Vec::new();
-            loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(mesh) = near.get(index) else {
-                    return done;
-                };
-                let mut found = FloraScatter::default();
-                scatter(mesh, &mut found);
-                done.push((index, found));
-            }
-        };
-        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
-        let mut done = work();
-        for helper in helpers {
-            done.extend(helper.join().expect("a vegetation thread panicked"));
-        }
-        done
-    });
-    found.sort_unstable_by_key(|(index, _)| *index);
-    for (_, tile) in found {
+    // The tiles are shared out over a pool of threads that already exist, and
+    // their finds are merged in tile order. Starting threads here each frame left
+    // the frame waiting on one that had not yet been scheduled.
+    use rayon::prelude::*;
+    let found: Vec<FloraScatter> = near
+        .par_iter()
+        .map(|mesh| {
+            let mut found = FloraScatter::default();
+            scatter(mesh, &mut found);
+            found
+        })
+        .collect();
+    for tile in found {
         for (cell, plant) in tile.cells {
             flora.cells.entry(cell).or_insert(plant);
         }
@@ -3760,6 +4820,8 @@ impl FloraGround<'_> {
     fn flora_reach(&self) -> f32 {
         if self.plants {
             self.tree_reach
+        } else if self.airless {
+            AIRLESS_ROCK_REACH
         } else {
             560.0
         }
@@ -3767,6 +4829,13 @@ impl FloraGround<'_> {
 
     fn radial(&self, point: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|k| (f64::from(point[k]) - self.centre[k]) as f32)
+    }
+
+    /// The unit direction of `point` in the body's own frame.
+    fn local_direction(&self, point: [f32; 3]) -> [f32; 3] {
+        let radial = self.radial(point);
+        let length = planet_dot(radial, radial).sqrt().max(1.0);
+        self.rows.map(|axis| planet_dot(axis, radial) / length)
     }
 
     fn metres(&self, point: [f32; 3]) -> [f64; 2] {
@@ -3780,7 +4849,18 @@ impl FloraGround<'_> {
         )
     }
 
-    /// Whether a settlement has built on the ground at `point`.
+    /// Whether a plant or stone would touch a port's or a town's ground.
+    fn reserved_ground(&self, point: [f32; 3]) -> bool {
+        const CLEAR: f64 = 4.0;
+        self.ports.iter().any(|port| {
+            let offset = std::array::from_fn(|k| point[k] - port.origin[k]);
+            let at = port
+                .axes
+                .map(|axis| f64::from(planet_dot(offset, axis) / self.units_per_metre));
+            port.holds(at, CLEAR)
+        }) || self.built_on(point)
+    }
+
     fn built_on(&self, point: [f32; 3]) -> bool {
         self.built.iter().any(|footprint| {
             let offset = std::array::from_fn(|k| point[k] - footprint.origin[k]);
@@ -3794,6 +4874,9 @@ impl FloraGround<'_> {
     fn collect_flora(
         &self,
         points: [[f32; 3]; 3],
+        // The ground's displacement at each point, in this ground's units:
+        // positive where the drawn surface stands proud of the world's own.
+        relief: [[f32; 3]; 3],
         wet: f32,
         landness: [f32; 3],
         settlements: &[[f32; 3]],
@@ -3801,7 +4884,9 @@ impl FloraGround<'_> {
         scatter: &mut FloraScatter,
         climate: Option<&SurfacePatch>,
     ) {
-        use crate::modern_flora::{rockiness, tree_density, woodland, woodland_cell};
+        use crate::modern_flora::{
+            rockiness, terrain_noise, tree_density, woodland, woodland_cell,
+        };
         let metre = self.units_per_metre;
         let edge = self.flora_reach() * metre;
         if (0..3).any(|axis| {
@@ -3831,23 +4916,36 @@ impl FloraGround<'_> {
         let eye = self.metres([0.0; 3]);
         // These nested grids select subsets of the same 14 m tree lattice.
         // A tree keeps its original cell, seed, position and model at every distance.
-        for (kind, spacing, stride, reach, salt) in [
+        let stone = if self.rocky { 11.0 } else { 33.0 };
+        let mut layers = vec![
             (FloraKind::Tree, 14.0, 1, 1480.0, 0x2c1b_3c6d),
             (FloraKind::Tree, 14.0, 2, 3000.0, 0x2c1b_3c6d),
             (FloraKind::Tree, 14.0, 4, self.tree_reach, 0x2c1b_3c6d),
-            (FloraKind::Bush, 9.0, 1, 245.0, 0x8637_4da1),
+            (FloraKind::Bush, 8.0, 1, 245.0, 0x8637_4da1),
+            (FloraKind::Grass, 1.15, 1, 30.0, 0x4d21_9287),
+            (FloraKind::Grass, 1.15, 2, 100.0, 0x4d21_9287),
+            (FloraKind::Grass, 1.15, 4, 250.0, 0x4d21_9287),
             (
                 FloraKind::Rock,
-                if self.rocky { 11.0 } else { 19.0 },
+                stone,
                 1,
                 if self.rocky { 560.0 } else { 340.0 },
                 0xa16d_845b,
             ),
             (FloraKind::Cactus, 13.0, 1, 410.0, 0x46d2_d70b),
-        ] {
+        ];
+        if self.airless {
+            // Airless ground spreads its stones thinner with distance: each
+            // tier takes a quarter of the lattice the one before left, so the
+            // near field keeps exactly its stones and the far field stays cheap.
+            layers.push((FloraKind::Rock, stone, 2, 1_100.0, 0xa16d_845b));
+            layers.push((FloraKind::Rock, stone, 4, AIRLESS_ROCK_REACH, 0xa16d_845b));
+        }
+        for (kind, spacing, stride, reach, salt) in layers {
             let suitable = match kind {
                 FloraKind::Tree => self.plants && (climate.is_some() || slope >= 0.74),
                 FloraKind::Bush => self.plants && slope >= 0.74,
+                FloraKind::Grass => !self.airless && slope >= 0.78,
                 FloraKind::Cactus => self.plants && self.warm && slope >= 0.69,
                 FloraKind::Rock => true,
             };
@@ -3875,7 +4973,14 @@ impl FloraGround<'_> {
             };
             for column in cells(0) {
                 for row in cells(1) {
-                    if kind == FloraKind::Tree && stride < 4 && column % 2 == 0 && row % 2 == 0 {
+                    if (kind == FloraKind::Tree || (kind == FloraKind::Rock && self.airless))
+                        && stride < 4
+                        && column % 2 == 0
+                        && row % 2 == 0
+                    {
+                        continue;
+                    }
+                    if kind == FloraKind::Grass && stride == 1 && column % 2 == 0 && row % 2 == 0 {
                         continue;
                     }
                     let (x, y) = (column * stride, row * stride);
@@ -3902,26 +5007,57 @@ impl FloraGround<'_> {
                     }
                     let base = std::array::from_fn(|k| a[k] + s * u[k] + t * v[k]);
                     let distance = planet_dot(base, base) / (metre * metre);
-                    let margin = 26.0 * metre;
-                    if base[2] < NEAR
+                    let (margin, width, height) = if kind == FloraKind::Grass {
+                        (0.8 * metre, 0.64, 0.33)
+                    } else {
+                        (26.0 * metre, 0.70, 0.48)
+                    };
+                    // Streamed terrain projects much nearer than the original model
+                    // cutoff on which the older, taller scatter was based.
+                    let near = if kind == FloraKind::Grass {
+                        0.5 * metre
+                    } else {
+                        NEAR
+                    };
+                    if base[2] < near
                         || distance > reach * reach
-                        || base[0].abs() > base[2] * 0.70 + margin
-                        || base[1].abs() > base[2] * 0.48 + margin
-                        || settlements.iter().any(|&site| {
-                            let offset = delta(base, site);
-                            planet_dot(offset, offset) < (650.0 * metre).powi(2)
-                        })
-                        || self.built_on(base)
+                        || base[0].abs() > base[2] * width + margin
+                        || base[1].abs() > base[2] * height + margin
+                        || if kind == FloraKind::Rock && !self.plants && !self.ports.is_empty() {
+                            self.reserved_ground(base)
+                        } else {
+                            settlements.iter().any(|&site| {
+                                let offset = delta(base, site);
+                                planet_dot(offset, offset) < (650.0 * metre).powi(2)
+                            }) || self.reserved_ground(base)
+                        }
                     {
                         continue;
                     }
                     let wet = climate.map_or(wet, |patch| {
                         let direction = patch.local_direction(base);
-                        land_cover(direction, patch.climate.seed).1
-                            * (1.0 - patch.land_snow(base, direction[1]))
+                        let climate_wet = land_cover(direction, patch.climate.seed).1;
+                        let moisture = if kind == FloraKind::Grass {
+                            climate_wet.max(wet)
+                        } else {
+                            climate_wet
+                        };
+                        moisture * (1.0 - patch.land_snow(base, direction[1]))
+                    });
+                    // Grass follows the biome: green on living worlds, straw on
+                    // deserts, moss on ice, and none where the world has none.
+                    let grass = (kind == FloraKind::Grass).then(|| {
+                        crate::modern_zones::grass(
+                            self.kind,
+                            self.local_direction(base),
+                            wet,
+                            self.warm,
+                            self.seed,
+                        )
                     });
                     if (matches!(kind, FloraKind::Tree | FloraKind::Bush) && wet < 0.23)
                         || (kind == FloraKind::Cactus && wet > 0.56)
+                        || grass.is_some_and(|cover| cover.density <= 0.0)
                     {
                         continue;
                     }
@@ -3946,16 +5082,21 @@ impl FloraGround<'_> {
                     let chance = match kind {
                         FloraKind::Tree => tree_density(cover, wet),
                         FloraKind::Bush => {
-                            // The strongest understory is around woodland edges.
-                            let edge = 1.0 - (cover * 2.0 - 1.0).abs();
-                            (0.075 + 0.48 * edge + 0.12 * cover) * wet
+                            let patch = terrain_noise(self.ground.coordinates(base), 40);
+                            crate::modern_flora::bush_chance(cover, wet)
+                                * (1.0 + 1.3 * patch).clamp(0.42, 1.55)
                         }
-                        FloraKind::Rock => {
-                            0.09 + 0.24 * rockiness(self.ground.coordinates(base))
-                                + 0.12 * (1.0 - wet)
-                                + 0.18 * (1.0 - slope)
-                                + if self.rocky { 0.27 } else { 0.0 }
+                        FloraKind::Grass => {
+                            let patch = terrain_noise(self.ground.coordinates(base), 16);
+                            (0.65 + 0.95 * patch).clamp(0.18, 0.96)
+                                * grass.map_or(0.0, |cover| cover.density)
                         }
+                        FloraKind::Rock => crate::modern_flora::rock_chance(
+                            rockiness(self.ground.coordinates(base)),
+                            wet,
+                            slope,
+                            self.rocky,
+                        ),
                         FloraKind::Cactus => {
                             let dry = ((0.56 - wet) / 0.25).clamp(0.0, 1.0);
                             (0.14 + 0.48 * rockiness(self.ground.coordinates(base))) * dry
@@ -3971,14 +5112,40 @@ impl FloraGround<'_> {
                             (5.0 + 19.5 * random(6).powf(0.77)) * (0.76 + 0.24 * cover)
                         }
                         FloraKind::Bush => 0.62 + 2.65 * random(6).powi(2),
+                        FloraKind::Grass => {
+                            grass.map_or(0.0, |cover| cover.height)
+                                * (0.35 + 0.9 * random(6).powi(2))
+                        }
+                        FloraKind::Rock if !self.rocky && wet >= 0.35 => {
+                            0.80 + 2.40 * random(6).powi(2)
+                        }
                         FloraKind::Rock => {
                             let size = 0.20 + 2.8 * random(6).powi(3) + 2.1 * random(9).powi(13);
                             size * if self.rocky { 1.55 } else { 1.0 }
                         }
                         FloraKind::Cactus => 0.38 + 5.25 * random(6).powi(2),
                     };
+                    if kind == FloraKind::Rock && self.airless {
+                        // The impacts leave the ground dipping under them: a stone
+                        // on that floor would float, and one at its edge would hang
+                        // over the hole. Keep stones out of both.
+                        let dip: [f32; 3] = relief.map(|v| planet_dot(v, up));
+                        let under = dip[0] + s * (dip[1] - dip[0]) + t * (dip[2] - dip[0]);
+                        let radius = height * metre;
+                        let over = dip.iter().enumerate().any(|(k, &d)| {
+                            d < -0.2 && {
+                                let offset = delta(points[k], base);
+                                planet_dot(offset, offset).sqrt() < radius + 0.5 * metre
+                            }
+                        });
+                        if under < -0.15 || over {
+                            continue;
+                        }
+                    }
                     let richness = 0.77 + 0.51 * random(7);
                     let tint = match kind {
+                        // Airless stones are broken from the ground they lie on.
+                        FloraKind::Rock if !self.plants => colour.map(|v| v * 0.8 * richness),
                         FloraKind::Rock => {
                             let moss = wet * random(8) * 0.19;
                             [
@@ -3986,6 +5153,12 @@ impl FloraGround<'_> {
                                 0.255 * richness + moss * 0.25,
                                 0.215 * richness,
                             ]
+                        }
+                        FloraKind::Grass => {
+                            let shade = 0.9 + 0.2 * random(8);
+                            grass
+                                .map_or([0.0; 3], |cover| cover.colour.map(|c| c * shade))
+                                .map(|v| v * richness)
                         }
                         FloraKind::Cactus => [0.18, 0.30, 0.14].map(|v| v * richness),
                         FloraKind::Tree if conifer => {
@@ -3996,7 +5169,11 @@ impl FloraGround<'_> {
                             .map(|v| v * richness),
                     };
                     let metres = distance.sqrt();
-                    let fade_width = if kind == FloraKind::Tree { 0.30 } else { 0.12 };
+                    let fade_width = if matches!(kind, FloraKind::Tree | FloraKind::Grass) {
+                        0.30
+                    } else {
+                        0.12
+                    };
                     let fade = ((reach - metres) / (fade_width * reach)).clamp(0.0, 1.0);
                     let fade = fade * fade * (3.0 - 2.0 * fade);
                     let (height, opacity) = if kind == FloraKind::Tree {
@@ -4026,7 +5203,7 @@ impl FloraGround<'_> {
         &self,
         scatter: FloraScatter,
         triangles: &mut Vec<ffe_render::Triangle>,
-        budget: [usize; 6],
+        budget: [usize; 7],
         mut scenery: Option<(
             &crate::modern_flora::Scenery,
             [Option<u32>; 2],
@@ -4036,7 +5213,7 @@ impl FloraGround<'_> {
         use crate::modern_flora;
         // See-through, so drawn after the ground: drawn first, they cut holes in it.
         let mut shadows = Vec::new();
-        let mut bands: [Vec<(FloraKind, Plant)>; 6] = Default::default();
+        let mut bands: [Vec<(FloraKind, Plant)>; 7] = Default::default();
         for ((kind, _, _), plant) in scatter.cells {
             let band = match kind {
                 FloraKind::Tree if plant.distance < 165.0f32.powi(2) => 0,
@@ -4045,6 +5222,7 @@ impl FloraGround<'_> {
                 FloraKind::Bush => 3,
                 FloraKind::Rock => 4,
                 FloraKind::Cactus => 5,
+                FloraKind::Grass => 6,
             };
             bands[band].push((kind, plant));
         }
@@ -4084,7 +5262,7 @@ impl FloraGround<'_> {
                         base[k] + self.units_per_metre * (east[k] * x + north[k] * y + up[k] * z)
                     })
                 };
-                if distance < 175.0f32.powi(2) {
+                if kind != FloraKind::Grass && distance < 175.0f32.powi(2) {
                     const RIM: [[f32; 2]; 6] = [
                         [1.0, 0.0],
                         [0.5, 0.866],
@@ -4127,7 +5305,11 @@ impl FloraGround<'_> {
                     FloraKind::Bush if rank < 16 && distance < 90.0f32.powi(2) => {
                         Some(modern_flora::SceneryKind::Bush)
                     }
-                    FloraKind::Rock if rank < 24 && distance < 70.0f32.powi(2) => {
+                    FloraKind::Rock
+                        if (self.rocky || key & 1 == 0)
+                            && rank < 24
+                            && distance < 70.0f32.powi(2) =>
+                    {
                         Some(modern_flora::SceneryKind::Rock)
                     }
                     _ => None,
@@ -4163,6 +5345,10 @@ impl FloraGround<'_> {
                         detailed_tree,
                     ),
                     FloraKind::Bush => modern_flora::bush(key, height, colour),
+                    FloraKind::Grass => modern_flora::GrassLod::at(distance.sqrt())
+                        .map_or_else(Vec::new, |lod| {
+                            modern_flora::grass_tuft(key, height, colour, lod)
+                        }),
                     FloraKind::Cactus => modern_flora::cactus(key, height, colour),
                     FloraKind::Rock => modern_flora::rock(
                         key,
@@ -4178,12 +5364,32 @@ impl FloraGround<'_> {
                 triangles.extend(faces.into_iter().map(|face| {
                     let is_leaf =
                         kind == FloraKind::Bush || (kind == FloraKind::Tree && face.albedo != bark);
-                    let texture = (is_leaf && band != 2).then(|| {
+                    let texture = if kind == FloraKind::Grass {
+                        // The blade's height above its root, and its place in the gust pattern.
+                        Some(ffe_render::FaceTexture::grass(
+                            face.points.map(|p| p[2].max(0.0) * self.units_per_metre),
+                            (key & 1023) as f32 / 1024.0,
+                        ))
+                    } else if kind == FloraKind::Rock {
+                        let normal = face.normals[0].map(f32::abs);
+                        let [u, v] = if normal[0] > normal[1].max(normal[2]) {
+                            [1, 2]
+                        } else if normal[1] > normal[2] {
+                            [0, 2]
+                        } else {
+                            [0, 1]
+                        };
+                        Some(ffe_render::FaceTexture::cliff(
+                            face.points.map(|p| [p[u] * 2.8, p[v] * 2.8]),
+                        ))
+                    } else if is_leaf && band != 2 {
                         let phase = (key & 1023) as f32 * 0.3125;
-                        ffe_render::FaceTexture::foliage(
+                        Some(ffe_render::FaceTexture::foliage(
                             face.points.map(|[x, y, z]| [x + phase, y - phase, z]),
-                        )
-                    });
+                        ))
+                    } else {
+                        None
+                    };
                     ffe_render::Triangle {
                         positions: face.points.map(place),
                         colours: face.colours(&light).map(|mut colour| {
@@ -4303,6 +5509,12 @@ fn ground_air(
     let haze = 1.0 / 17_000.0 + mist / 1_300.0 + (rain + storm) / 9_000.0 + snow / 5_000.0;
     let night = 1.0 - smooth(0.12, 0.5, daylight);
     let glow = lamps * night * (1.0 + mist) * (1.0 - space);
+    // Blown dust, snow and fumes thicken the air near the ground.
+    let haze = if air_tint(shell.model).is_some() {
+        haze * 2.4
+    } else {
+        haze
+    };
     ffe_render::GroundAir {
         outer_metres: shell.outer as f32 * scale / 1000.0,
         haze: haze * air.density.min(1.5) * (1.0 - space),
@@ -4324,6 +5536,33 @@ fn intro_town(world: &World, index: usize) -> bool {
             .is_some_and(|root| root.model >= crate::model_viewer::ELITE_II_BANK)
 }
 
+/// The model number a shell takes over a world drawn as dry red desert, whose
+/// air is full of its dust. No planet model has it.
+pub(crate) const DUSTY_AIR: u32 = 1_125;
+/// The dust's colour in the air.
+pub(crate) const DUST_RGB: [u8; 3] = [190, 116, 76];
+/// The model number a shell takes over a polluted world: no planet model has
+/// it, and the air and ground read it as their own kind.
+pub(crate) const POLLUTED_AIR: u32 = 1_126;
+/// Olive-brown air and cloud colours over the works.
+pub(crate) const POLLUTED_RGB: [u8; 3] = [119, 123, 75];
+const POLLUTED_CLOUD: [f32; 3] = [0.50, 0.52, 0.30];
+/// The ice worlds' model, whose air carries snow.
+const SNOW_AIR: u32 = 127;
+
+/// The colour of the air on the worlds whose haze is not clear sky: snow, dust,
+/// sulphur, methane and smog.
+fn air_tint(model: u32) -> Option<[f32; 3]> {
+    match model {
+        SNOW_AIR => Some([0.84, 0.87, 0.92]),
+        DUSTY_AIR | 130 | 132 | 133 => Some([0.75, 0.46, 0.30]),
+        POLLUTED_AIR | 447 => Some([0.47, 0.48, 0.29]),
+        123 => Some([0.80, 0.69, 0.34]),
+        124 => Some([0.52, 0.68, 0.42]),
+        _ => None,
+    }
+}
+
 /// A planet's atmosphere for the GPU: the shell between the surface and F1877's ring radius,
 /// in the haze colour, lit from the star (against the light vector).
 fn atmosphere(
@@ -4335,7 +5574,8 @@ fn atmosphere(
 ) -> ffe_render::Atmosphere {
     let light = shell.light.map(|c| c as f32);
     let length = light.iter().map(|c| c * c).sum::<f32>().sqrt().max(1.0);
-    let blue_daylight = crate::modern_world::Kind::from_model(shell.model).blue_daylight();
+    let blue_daylight = shell.model != SNOW_AIR
+        && crate::modern_world::Kind::from_model(shell.model).blue_daylight();
     ffe_render::Atmosphere {
         centre: shell.centre.map(|c| c as f32),
         radius: shell.radius as f32,
@@ -4346,7 +5586,9 @@ fn atmosphere(
         } else {
             skin.map_or(shell.outer as f32, |(ratio, _)| shell.radius as f32 * ratio)
         },
-        colour: if blue_daylight {
+        colour: if let Some(tinted) = air_tint(shell.model) {
+            tinted
+        } else if blue_daylight {
             [0.68, 0.73, 0.80]
         } else {
             shell.rgb.map(|c| f32::from(c) / 255.0)
@@ -4363,8 +5605,9 @@ fn atmosphere(
         absorption: match shell.model {
             123 => [0.025, 0.075, 0.16],
             124 => [0.16, 0.055, 0.025],
+            DUSTY_AIR => [0.02, 0.07, 0.15],
+            POLLUTED_AIR | 447 => [0.045, 0.038, 0.14],
             130 | 132 | 133 => [0.018, 0.043, 0.085],
-            447 => [0.025, 0.075, 0.13],
             _ => [0.0; 3],
         },
         glow: star.map_or(glow, |star| {
@@ -4496,6 +5739,45 @@ fn atmosphere_skin(
             gradient: gradient.texels,
         },
     ))
+}
+
+/// The light of the sky and ground round the buildings and craft of a settlement: bluish sky
+/// light from above that follows the planet's light level (and reddens with a low star), and
+/// from below the ground's bounce by day and a city's lamps by night. `daylight` is the level at
+/// the eye (0.065 at night to 1), `space` how far the eye is out of the air (0 in it, 1 out),
+/// and `flood` the lamps' strength after dark. None in space or without a star.
+fn ambient_environment(
+    world: &World,
+    daylight: Option<f32>,
+    dusk: [f32; 3],
+    space: f32,
+    flood: f32,
+) -> Option<ffe_render::Environment> {
+    let day = daylight?;
+    let air = 1.0 - space;
+    if air <= 0.0 {
+        return None;
+    }
+    let (_, shell) = world.atmospheres.get(world.local_atmosphere?.0)?;
+    let (up, distance) = crate::modern_weather::up(shell);
+    if distance <= 0.0 {
+        return None;
+    }
+    let tint = if crate::modern_world::Kind::from_model(shell.model).blue_daylight() {
+        [0.29, 0.51, 0.83]
+    } else {
+        shell.rgb.map(|channel| f32::from(channel) / 255.0)
+    };
+    let peak = tint.into_iter().fold(0.05, f32::max);
+    // A low star reddens the sky it lights; the moon and stars leave a faint floor.
+    let level = (0.03 + 0.30 * day) * air;
+    let sky = std::array::from_fn(|k| {
+        tint[k] / peak * level * (0.5 + 0.5 * dusk[k]) + [0.24, 0.17, 0.105][k] * flood * 0.2
+    });
+    let ground = std::array::from_fn(|k| {
+        [0.30, 0.27, 0.22][k] * 0.12 * day * air + [0.24, 0.17, 0.105][k] * flood * 0.7
+    });
+    Some(ffe_render::Environment { up, sky, ground })
 }
 
 /// The GPU scene for a `width` by `height` view: the edge-upscaled frame behind, then the
@@ -4667,15 +5949,16 @@ fn window_lights(
 /// `ground` is the batch of the planet whose air the eye is in. The ground and
 /// everything standing on it must be adjacent to share depth, so what has none
 /// is taken out from between them: every other body is far beyond and is drawn
-/// before the ground, and combat `effects` (beams, blasts) are drawn after.
+/// before the ground and its sky, so that cloud and haze lie over it, and combat `effects` (beams, blasts) are drawn after.
 fn arrange_batches(
     batches: Vec<ffe_render::Batch>,
-    mut before: Vec<(usize, ffe_render::Batch)>,
-    mut after: Vec<(usize, ffe_render::Batch)>,
+    before: Vec<(usize, ffe_render::Batch)>,
+    after: Vec<(usize, ffe_render::Batch)>,
     ground: Option<usize>,
     bodies: &[usize],
     effects: &[usize],
 ) -> Vec<ffe_render::Batch> {
+    use std::collections::HashMap;
     let count = batches.len();
     let without_depth = |wanted: &dyn Fn(usize) -> bool| -> Vec<usize> {
         ground.map_or_else(Vec::new, |ground| {
@@ -4686,25 +5969,48 @@ fn arrange_batches(
     };
     let beyond = without_depth(&|i| bodies.contains(&i));
     let above = without_depth(&|i| effects.contains(&i) && !bodies.contains(&i));
-    let take = |layers: &mut Vec<(usize, ffe_render::Batch)>, at: usize| {
-        let (found, rest) = std::mem::take(layers)
-            .into_iter()
-            .partition::<Vec<_>, _>(|(index, _)| *index == at);
-        *layers = rest;
-        found.into_iter().map(|(_, batch)| batch)
+    // Layers bucketed by the object they follow or precede, each bucket in its
+    // own order and the buckets in first-appearance order for the leftovers.
+    // Taking one used to re-partition the whole remaining list, which is
+    // O(objects x layers) in a city.
+    let bucket = |layers: Vec<(usize, ffe_render::Batch)>| {
+        let mut buckets: HashMap<usize, Vec<ffe_render::Batch>> = HashMap::new();
+        let mut order = Vec::new();
+        for (index, batch) in layers {
+            if !buckets.contains_key(&index) {
+                order.push(index);
+            }
+            buckets.entry(index).or_default().push(batch);
+        }
+        (buckets, order)
     };
+    let layered = before.len() + after.len();
+    let (mut before, before_order) = bucket(before);
+    // The old arrangement dropped any after-layer whose object was never
+    // reached; keep that.
+    let (mut after, _after_order) = bucket(after);
+    let take = |buckets: &mut HashMap<usize, Vec<ffe_render::Batch>>, at: usize| {
+        buckets.remove(&at).unwrap_or_default()
+    };
+    let mut skipped = vec![false; count];
+    for &index in beyond.iter().chain(&above) {
+        if let Some(slot) = skipped.get_mut(index) {
+            *slot = true;
+        }
+    }
     let mut batches: Vec<Option<ffe_render::Batch>> = batches.into_iter().map(Some).collect();
-    let mut arranged = Vec::with_capacity(count + before.len() + after.len());
-    for index in (0..count).filter(|index| !beyond.contains(index) && !above.contains(index)) {
-        arranged.extend(take(&mut before, index));
+    let mut arranged = Vec::with_capacity(count + layered);
+    for index in (0..count).filter(|index| !skipped[*index]) {
         if Some(index) == ground {
-            // Over the ground's sky backdrop, as they were, but under the ground.
+            // Under the ground's sky backdrop, so that its cloud and haze lie
+            // over the moons and planets, and under the ground.
             for &body in &beyond {
                 arranged.extend(take(&mut before, body));
                 arranged.extend(batches[body].take());
                 arranged.extend(take(&mut after, body));
             }
         }
+        arranged.extend(take(&mut before, index));
         arranged.extend(batches[index].take());
         arranged.extend(take(&mut after, index));
     }
@@ -4713,8 +6019,74 @@ fn arrange_batches(
         arranged.extend(batches[index].take());
         arranged.extend(take(&mut after, index));
     }
-    arranged.extend(before.into_iter().map(|(_, batch)| batch));
+    for index in before_order {
+        if let Some(layer) = before.remove(&index) {
+            arranged.extend(layer);
+        }
+    }
     arranged
+}
+
+/// Times the stretches of [`scene`] under `FFE_PROFILE_MODERN`; costs nothing otherwise.
+struct SectionClock {
+    on: bool,
+    last: std::cell::Cell<std::time::Instant>,
+    marks: std::cell::RefCell<Vec<(&'static str, f32)>>,
+    objects: std::cell::RefCell<Vec<(usize, usize, f32)>>,
+}
+
+impl SectionClock {
+    fn new() -> Self {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        Self {
+            on: *ON.get_or_init(|| std::env::var_os("FFE_PROFILE_MODERN").is_some()),
+            last: std::cell::Cell::new(std::time::Instant::now()),
+            marks: Default::default(),
+            objects: Default::default(),
+        }
+    }
+
+    fn mark(&self, name: &'static str) {
+        if self.on {
+            let now = std::time::Instant::now();
+            let took = now.duration_since(self.last.replace(now)).as_secs_f32() * 1000.0;
+            let mut marks = self.marks.borrow_mut();
+            match marks.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, total)) => *total += took,
+                None => marks.push((name, took)),
+            }
+        }
+    }
+
+    fn object(&self, index: usize, solids: usize, started: std::time::Instant) {
+        if self.on {
+            let ms = started.elapsed().as_secs_f32() * 1000.0;
+            self.objects.borrow_mut().push((index, solids, ms));
+        }
+    }
+
+    fn report(&self) {
+        if self.on {
+            let mut objects = self.objects.borrow().clone();
+            objects.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let top: Vec<String> = objects
+                .iter()
+                .take(4)
+                .map(|(index, solids, ms)| format!("#{index}({solids} solids) {ms:.2}"))
+                .collect();
+            eprintln!(
+                "MODERN scene objects {} | slowest {}",
+                objects.len(),
+                top.join(" | ")
+            );
+            let marks = self.marks.borrow();
+            let line: Vec<String> = marks
+                .iter()
+                .map(|(name, ms)| format!("{name} {ms:.2}"))
+                .collect();
+            eprintln!("MODERN scene sections ms | {}", line.join(" | "));
+        }
+    }
 }
 
 pub fn scene(
@@ -4725,6 +6097,12 @@ pub fn scene(
     cache: &mut MapCache,
     time: f32,
 ) -> ffe_render::Scene {
+    let quality = cache.quality;
+    let section_clock = SectionClock::new();
+    // The picture's size follows the frame rate when the player asked for that.
+    let dynamic_scale = cache
+        .dynamic
+        .frame(std::time::Instant::now(), quality.dynamic.target_ms());
     // The frame behind the models: Scale2x once, then the GPU's smooth filtering.
     let rows = world.rows();
     let background = &world.snapshot[..LOGICAL_WIDTH * rows];
@@ -4762,19 +6140,84 @@ pub fn scene(
     // One of the original's pixels in this view's pixels.
     let pixel = width as f32 / LOGICAL_WIDTH as f32;
     // F1479 projects around row 79 in both the flight viewport and full screen.
-    let half = rows as f32 / 2.0;
-    let projection = ffe_render::Projection {
-        x_scale: 256.0 / 160.0,
-        y_scale: 256.0 / half,
-        near: NEAR,
-        y_offset: 1.0 - 79.0 / half,
-    };
+    let projection = flight_projection(rows);
     let maps: Vec<ffe_render::IndexMap> = world.bitmaps.iter().map(|b| cache.map(b)).collect();
     // One palette per distinct set of slot colours: masked bitmaps make slot 0 a hole, and
     // indices past the slots are black, as the original's lookup gives them.
     let mut palettes: Vec<ffe_render::Palette> = Vec::new();
     let mut palette_of: Vec<(Vec<[u8; 3]>, bool, u32)> = Vec::new();
     let mut colour_maps: Vec<ffe_render::ColourMap> = Vec::new();
+    // enhancement-27's doors and surfaces carry the game's own textures.
+    let has_cargo = world.facility_parts.values().any(|parts| {
+        matches!(
+            parts.geometry,
+            Some(
+                crate::modern_station::Geometry::Interior { .. }
+                    | crate::modern_station::Geometry::Surface {
+                        pavement: Some(_),
+                        ..
+                    }
+            )
+        )
+    });
+    let interior_cargo = has_cargo.then(|| cache.cargo()).flatten().map(|cargo| {
+        let first = colour_maps.len() as u32;
+        // The hall's own array takes every one of them: an interior face cannot sample
+        // the ordinary layers, and the large array has too few for all the models.
+        colour_maps.extend(cargo.maps.iter().map(|map| ffe_render::ColourMap {
+            id: map.id & !ffe_render::LARGE_MAP | ffe_render::FINE_MAP,
+            ..map.clone()
+        }));
+        (cargo, first)
+    });
+    let mut interior_signs = None;
+    let interior_maps =
+        world
+            .facility_parts
+            .values()
+            .any(|parts| {
+                matches!(
+                    parts.geometry,
+                    Some(crate::modern_station::Geometry::Interior { .. })
+                )
+            })
+            .then(|| {
+                use crate::enhancements::station_interiors::art;
+                let door = colour_maps.len() as u32;
+                let owner = cache.surface_art.as_ref();
+                let kept = cache
+                    .interior_art
+                    .get_or_insert_with(|| art::with_owner_art(owner));
+                // The door is drawn as authored art; the surfaces after it are the interiors' own.
+                colour_maps.extend(kept.first().cloned());
+                colour_maps.extend(kept.iter().skip(1).map(art::surface_map));
+                // The station these rooms are in, where it is known.
+                let here = world.facility_parts.values().find_map(|parts| {
+                    match parts.geometry.as_ref()? {
+                        crate::modern_station::Geometry::Interior { channel, .. } => {
+                            channel.clone()
+                        }
+                        _ => None,
+                    }
+                });
+                interior_signs = here.map(|channel| {
+                    let index = colour_maps.len() as u32;
+                    colour_maps.push(art::surface_map(&cache.signs(&channel)));
+                    index
+                });
+                [door, door + 1]
+            });
+    // Plain Modern's wait frame draws a shut door itself.
+    let wait_door = (interior_maps.is_none()
+        && world.batch_models.iter().flatten().any(|root| {
+            root.facility
+                && root.model == ffe_core::lift::INTERIOR
+                && root.animation_word == u16::MAX
+        }))
+    .then(|| {
+        colour_maps.push(crate::modern_door_art::dim_door());
+        (colour_maps.len() - 1) as u32
+    });
     let local_weather = world.local_atmosphere.and_then(|(local, _)| {
         world
             .clouds
@@ -4783,6 +6226,10 @@ pub fn scene(
     });
     let cloud_dim = local_weather.map_or(1.0, |weather| {
         1.0 - (0.16 + weather.storm * 0.54) * weather.coverage * (1.0 - space)
+    });
+    // The part of the sky that cloud leaves open: the stars and a moon show only through it.
+    let clear_sky = local_weather.map_or(1.0, |weather| {
+        1.0 - weather.coverage.clamp(0.0, 1.0) * (1.0 - space)
     });
     let attenuate_star = |star: &Star| Star {
         seen: star.seen.min(horizon_visibility(world, star)) * cloud_dim,
@@ -4837,6 +6284,19 @@ pub fn scene(
             }
             let parts = world.facility_parts.get(&batch);
             let children = parts.into_iter().flat_map(|parts| &parts.children);
+            let generated_lots = match parts.and_then(|parts| parts.geometry.as_ref()) {
+                Some(crate::modern_station::Geometry::Surface { generated_lots, .. }) => {
+                    *generated_lots
+                }
+                _ => 0,
+            };
+            let new_pavement = matches!(
+                parts.and_then(|parts| parts.geometry.as_ref()),
+                Some(crate::modern_station::Geometry::Surface {
+                    pavement: Some(_),
+                    ..
+                })
+            );
             for (owner, placement) in std::iter::once(root).chain(children).enumerate() {
                 // Intro layers share a child table, but only draw the owners in this layer.
                 if !root.facility && parts.is_some_and(|parts| !parts.owners.contains(&owner)) {
@@ -4845,6 +6305,21 @@ pub fn scene(
                 // FFED3D uses these poses to draw a separately textured galaxy
                 // background. Drawing their raw meshes here would cover the sky.
                 if matches!(placement.model, 315 | 444) {
+                    continue;
+                }
+                if owner == 0
+                    && (new_pavement
+                        || (generated_lots > 0
+                            && placement.model == crate::modern_station::LEGACY_APRON))
+                {
+                    continue;
+                }
+                if placement.model == crate::modern_station::TOWER_HILL
+                    && matches!(
+                        parts.and_then(|parts| parts.geometry.as_ref()),
+                        Some(crate::modern_station::Geometry::Surface { pads, .. }) if pads.is_empty()
+                    )
+                {
                     continue;
                 }
                 let tris = models.tris(placement.model);
@@ -4857,8 +6332,21 @@ pub fn scene(
                 }) else {
                     continue;
                 };
+                let mut placement = *placement;
+                if owner > 0 && owner <= generated_lots {
+                    let up = root.rows[1];
+                    let up_squared = planet_dot(up, up).max(f32::MIN_POSITIVE);
+                    let model_bottom = bounds[usize::from(tris.scale[1] < 0.0)][1];
+                    let bottom = replacement_point([0.0, model_bottom, 0.0], &placement, &tris);
+                    let from_root = std::array::from_fn(|k| bottom[k] - root.origin[k]);
+                    let rise = crate::modern_station::GENERATED_APRON_HEIGHT_MM
+                        - planet_dot(up, from_root) / up_squared;
+                    for (axis, up) in up.into_iter().enumerate() {
+                        placement.origin[axis] += up * rise;
+                    }
+                }
                 available[batch].push(owner);
-                let visible = replacement_visible(bounds, placement, &tris, rows);
+                let visible = replacement_visible(bounds, &placement, &tris, rows);
                 let nearby_lamps = root.facility
                     && parts.is_some_and(|parts| {
                         matches!(
@@ -4869,7 +6357,7 @@ pub fn scene(
                     && crate::modern_station::above_ground_structure(placement.model)
                     && planet_dot(placement.origin, placement.origin) < 160_000.0_f32.powi(2);
                 if visible || nearby_lamps {
-                    replacements.push((batch, owner, *placement, tris, visible));
+                    replacements.push((batch, owner, placement, tris, visible));
                 }
             }
         }
@@ -4983,6 +6471,7 @@ pub fn scene(
             )
         })
         .collect();
+    section_clock.mark("to scenery");
     let scenery = cache
         .surface_art
         .as_ref()
@@ -4997,19 +6486,9 @@ pub fn scene(
     let mut tile_batches: std::collections::HashMap<_, _> =
         world.terrain_meshes.iter().cloned().collect();
     if !tile_batches.is_empty() {
-        let texture = cache.terrain_tile_texture.get_or_insert_with(|| {
-            cache
-                .ffed3d
-                .as_mut()
-                .and_then(|textures| textures.texture(70))
-                .and_then(|map| detail_map(&map))
-                .unwrap_or_else(|| ffe_render::ColourMap {
-                    id: 14 << 40,
-                    width: 1,
-                    height: 1,
-                    rgba: vec![140, 140, 140, 255].into(),
-                })
-        });
+        let texture = cache
+            .terrain_tile_texture
+            .get_or_insert_with(crate::modern_scatter::ground_grain);
         let map = colour_maps
             .iter()
             .position(|known| known.id == texture.id)
@@ -5026,14 +6505,20 @@ pub fn scene(
     let mut city_maps = std::collections::HashMap::new();
     for (_, meshes) in &world.city_geometry {
         for mesh in meshes {
-            city_maps.entry(mesh.map).or_insert_with(|| {
-                let map = cache.city_maps.entry(mesh.map).or_insert_with(|| {
-                    crate::modern_city::city_texture(mesh.map, cache.surface_art.as_ref())
-                });
-                let index = colour_maps.len() as u32;
-                colour_maps.push(map.clone());
-                index
-            });
+            let key = city_texture_key(mesh);
+            if city_maps.contains_key(&key) {
+                continue;
+            }
+            if let Some(map) = city_map(
+                &mut cache.city_maps,
+                &mut cache.city_arriving,
+                cache.surface_art.as_ref(),
+                cache.streaming,
+                key,
+            ) {
+                city_maps.insert(key, colour_maps.len() as u32);
+                colour_maps.push(map);
+            }
         }
     }
     let (ffed3d, owner, terrain) = (&mut cache.ffed3d, &mut cache.owner, &mut cache.terrain);
@@ -5144,10 +6629,17 @@ pub fn scene(
         let flash = local_weather.map_or(0.0, |weather| weather.flash * 0.2);
         (day * cloud_dim + flash).min(1.0) * (1.0 - space) + space
     });
+    // How far a moon or planet seen from the ground shines: fully after dark.
+    let night_shine = world.local_atmosphere.map_or(0.0, |_| {
+        1.0 - crate::modern_weather::smooth(0.05, 0.35, daylight.unwrap_or(1.0))
+    });
     // A sky contribution for shaded city and station materials. Orbiting
     // stations get their authored lights but have no atmospheric fill.
+    // With the ambient light on, the hemisphere below carries the sky's share.
+    let sky_share = if quality.ambient_light { 0.4 } else { 1.0 };
     let facility_fill = daylight.map_or([0.0; 3], |day| {
-        [0.12, 0.18, 0.27].map(|channel| channel * (0.09 + 0.91 * day.sqrt()) * (1.0 - space))
+        [0.12, 0.18, 0.27]
+            .map(|channel| channel * sky_share * (0.09 + 0.91 * day.sqrt()) * (1.0 - space))
     });
     // A starport adds its own lamps to those of the settlements round it.
     let lamps = world.settlement_glow
@@ -5169,8 +6661,15 @@ pub fn scene(
     // After dark a starport floods its own walls and aprons with light.
     let night = 1.0 - crate::modern_weather::smooth(0.15, 0.6, daylight.unwrap_or(1.0));
     let flood = lamps.min(1.0) * night * (1.0 - space);
+    // The lamps' flat wash gives way to the hemisphere's, which has them lighting the
+    // ground side of walls most.
     let facility_fill: [f32; 3] =
-        std::array::from_fn(|k| facility_fill[k] + [0.24, 0.17, 0.105][k] * flood);
+        std::array::from_fn(|k| facility_fill[k] + [0.24, 0.17, 0.105][k] * flood * sky_share);
+    section_clock.mark("scenery");
+    let environment = quality
+        .ambient_light
+        .then(|| ambient_environment(world, daylight, dusk_factor, space, flood))
+        .flatten();
     let object_fog = world.local_atmosphere.and_then(|(index, scale)| {
         let (_, shell) = world.atmospheres.get(index)?;
         let star = world.star.as_ref()?;
@@ -5233,11 +6732,13 @@ pub fn scene(
         })
         .then(|| crate::modern_station::FoundationGround::new(world));
     let mut local_lights = Vec::new();
+    section_clock.mark("setup");
     let mut batches: Vec<ffe_render::Batch> = world
         .batches
         .iter()
         .enumerate()
         .map(|(index, solids)| {
+            let object_clock = std::time::Instant::now();
             if let Some((_, star)) = stellar_batches
                 .iter()
                 .find(|(batch, _)| *batch == Some(index))
@@ -5246,6 +6747,12 @@ pub fn scene(
             }
             let mut local_sky = None;
             let mut batch = ffe_render::Batch {
+                volumes: world
+                    .volumes
+                    .iter()
+                    .filter(|(over, _)| *over == index)
+                    .flat_map(|(_, volumes)| volumes.iter().copied())
+                    .collect(),
                 atmospheres: world
                     .atmospheres
                     .iter()
@@ -5309,18 +6816,55 @@ pub fn scene(
                     batch.light = terrain_light(world, index);
                 } else {
                     batch.meshes = meshes;
+                    // From the ground after dark, a moon or planet in the sky
+                    // shines, with a faint halo round it.
+                    let shine = night_shine;
+                    // The surface shader brightens it by the same measure.
+                    if shine > 0.0 {
+                        batch.daylight = daylight;
+                    }
+                    // Cloud hides a moon or planet in the sky: its light and glow fade with it.
                     batch.light = Some(ffe_render::Light {
                         direction,
-                        colour: [1.0; 3],
+                        colour: [if shine > 0.0 { clear_sky } else { 1.0 }; 3],
                         ambient: 0.24,
                         ship: false,
                         building: false,
+                        hull: None,
                     });
+                    if let Some((_, body)) = world
+                        .orbital_bodies
+                        .iter()
+                        .find(|(over, _)| *over == index)
+                        .filter(|(_, body)| shine > 0.0 && body.centre[2] > 0.0)
+                    {
+                        let across = (body.radius / body.centre[2]) as f32
+                            * projection.x_scale
+                            * width as f32;
+                        // Only the lit part of the disc glows: a new moon shows no halo.
+                        let lit = world
+                            .star
+                            .as_ref()
+                            .map_or(1.0, |star| lit_fraction(star.direction, body.centre));
+                        batch.sprites.push(ffe_render::Sprite {
+                            position: body.centre.map(|v| v as f32),
+                            size: 0.0,
+                            colour: [0.0; 3],
+                            // A small moon still gets a glow the eye can find.
+                            halo_size: (across * 1.8).max(26.0 * pixel).min(width as f32 * 0.9),
+                            halo: [0.30, 0.36, 0.52]
+                                .map(|c| c * (0.4 + 0.6 * shine) * lit * clear_sky),
+                            photosphere: false,
+                            streak: 0.0,
+                            depth_test_at_source: true,
+                        });
+                    }
                 }
                 if solids.is_empty() {
                     return batch;
                 }
             }
+            section_clock.mark("atmosphere");
             let orbital =
                 world
                     .atmospheres
@@ -5345,6 +6889,7 @@ pub fn scene(
                             .find(|(i, _)| *i == shell_index)
                             .map(|(_, climate)| (shell, climate))
                     });
+            section_clock.mark("orbital");
             let near_surface =
                 world
                     .terrain_scales
@@ -5373,6 +6918,7 @@ pub fn scene(
                                 )
                             })
                     });
+            section_clock.mark("near_surface");
             let bare_ground = if near_surface.is_none() && orbital.is_none() {
                 world
                     .terrain_scales
@@ -5400,6 +6946,7 @@ pub fn scene(
             } else {
                 None
             };
+            section_clock.mark("bare_ground");
             let mut flora_ground = near_surface.as_ref().map(SurfacePatch::flora).or_else(|| {
                 let (ground, pose, basis) = bare_ground.as_ref()?;
                 let climate = world
@@ -5428,8 +6975,11 @@ pub fn scene(
                     plants: dry_life,
                     warm: climate.is_some_and(|c| c.snowline >= 0.82),
                     rocky: true,
+                    kind: crate::modern_world::Kind::from_model(pose.model),
+                    airless: matches!(pose.model, 118..=122),
                     tree_reach: TREE_REACH,
                     built: Vec::new(),
+                    ports: Vec::new(),
                 })
             });
             if let Some(ground) = &mut flora_ground {
@@ -5442,7 +6992,28 @@ pub fn scene(
                         ..footprint.clone()
                     })
                     .collect();
+                ground.ports = world
+                    .facility_parts
+                    .iter()
+                    .filter_map(|(&batch, parts)| {
+                        let Some(crate::modern_station::Geometry::Surface { holds, .. }) =
+                            &parts.geometry
+                        else {
+                            return None;
+                        };
+                        let root = world.batch_models.get(batch)?.as_ref()?;
+                        Some(PortGround {
+                            origin: root.origin.map(|v| v * units),
+                            axes: [root.rows[0], root.rows[2]].map(|axis| {
+                                let length = planet_dot(axis, axis).sqrt().max(1.0e-12);
+                                axis.map(|v| v / length)
+                            }),
+                            holds: holds.clone(),
+                        })
+                    })
+                    .collect();
             }
+            section_clock.mark("flora_ground");
             let shore: std::collections::HashSet<_> = if near_surface.is_some() || orbital.is_some()
             {
                 solids
@@ -5486,6 +7057,7 @@ pub fn scene(
                     |(sum, count)| sum.map(|v| v as f32 / (*count as f32 * 255.0)),
                 )
             };
+            section_clock.mark("shore_to_coast");
             let settlements: Vec<_> = flora_ground.as_ref().map_or_else(Vec::new, |patch| {
                 world
                     .batch_models
@@ -5568,6 +7140,12 @@ pub fn scene(
                     batch.depth_scale = 1.0;
                 }
                 batch.daylight = if inside { Some(0.86) } else { daylight };
+            } else if world.local_atmosphere.is_some()
+                && world.volumes.iter().any(|(over, _)| *over == index)
+            {
+                // A cloud or blast near a world shares the ground's depth, so that hills
+                // and buildings in front of it hide it.
+                batch.depth_scale = 1.0;
             } else if let Some((_, scale)) =
                 world.terrain_scales.iter().find(|(over, _)| *over == index)
             {
@@ -5592,11 +7170,15 @@ pub fn scene(
                     });
                 }
             }
+            if world.shared_depth.contains(&index) {
+                batch.depth_scale = 1.0;
+            }
             if let (Some(ground), Some(fog)) = (&mut flora_ground, &batch.fog) {
                 // Use the same weather-adjusted haze density as the ground shader.
                 ground.tree_reach =
                     TREE_REACH / (fog.density / GROUND_HAZE).sqrt().clamp(0.87, 1.55);
             }
+            section_clock.mark("lights_to_fog");
             let streamed_land = if let Some(meshes) = tile_batches.remove(&index) {
                 batch.meshes = meshes;
                 batch.light = terrain_light(world, index);
@@ -5609,36 +7191,54 @@ pub fn scene(
                 .iter()
                 .filter(|(over, _)| *over == index)
             {
-                batch.meshes.extend(meshes.iter().cloned().map(|mut mesh| {
-                    mesh.map = city_maps[&mesh.map];
-                    mesh
+                batch.meshes.extend(meshes.iter().filter_map(|mesh| {
+                    let map = *city_maps.get(&city_texture_key(mesh))?;
+                    let mut instance = ffe_render::MeshInstance {
+                        map,
+                        ..mesh.clone()
+                    };
+                    if mesh.map == crate::modern_props::LANDMARK_SLOT {
+                        if let Some(ground) = &foundation_ground {
+                            ground.seat_landmark(&mut instance);
+                        }
+                    }
+                    Some(instance)
                 }));
                 batch.light = replacement_light(world, index, 0);
             }
             for (_, dome) in world.glass_shells.iter().filter(|(over, _)| *over == index) {
-                glass_shell(dome, daylight.unwrap_or(1.0), pixel, &mut batch);
+                let sun = world.star.as_ref().map(|star| star.direction);
+                glass_shell(dome, daylight.unwrap_or(1.0), sun, &mut batch);
             }
             let lamps = world
                 .lamps
                 .iter()
                 .find(|(over, _)| *over == index)
                 .map(|(_, lamps)| lamps);
+            section_clock.mark("streamed_land_to_lamps");
             let shading = smooth(
                 solids,
                 world.terrain_scales.iter().any(|(over, _)| *over == index),
             );
+            section_clock.mark("smooth");
+            let mut nozzle = 0;
             for (solid_index, (solid, shade)) in solids.iter().zip(&shading).enumerate() {
                 let owner = facility_parts
                     .and_then(|parts| parts.owners.get(solid_index))
                     .copied()
                     .unwrap_or(0);
+                // An art model replaces the shape, not what the original draws
+                // about it: its engine flames and lamps.
                 if replaced[index].contains(&owner)
-                    && (world.ship_preview
-                        || !world.facility_parts.contains_key(&index)
-                        || (solid.sprite.is_none() && solid.flame.is_none()))
+                    && solid.flame.is_none()
+                    && solid.sprite.is_none()
                 {
                     continue;
                 }
+                let owner_model = facility_parts
+                    .and_then(|parts| parts.children.get(owner.checked_sub(1)?))
+                    .map(|placement| placement.model);
+                let blast = owner_model.is_some_and(exploding);
                 let [r, g, b] =
                     std::array::from_fn(|k| f32::from(solid.rgb[k]) / 255.0 * terrain_tint[k]);
                 // In an object that gives off light, its coloured parts (fire, a beam) glow by
@@ -5653,6 +7253,10 @@ pub fn scene(
                 let rgba = [r * shadow, g * shadow, b * shadow, 1.0];
                 let point = |v: [i32; 3]| {
                     let p = v.map(|c| c as f32);
+                    // Most batches have no coast to round: do not hash every corner.
+                    if shift.is_empty() {
+                        return p;
+                    }
                     shift
                         .get(&v)
                         .map_or(p, |d| std::array::from_fn(|k| p[k] + d[k]))
@@ -5666,42 +7270,137 @@ pub fn scene(
                             + a[2] * star.direction[2];
                         dot / length > 0.9999
                     });
+                    if blast {
+                        // A fireball, not one more flat ring: the rings of the intro's blast
+                        // are drawn as overlapping, soft-edged fire.
+                        let place = point(*at);
+                        // The sprite's size is in the original's pixels, each `z / 256` view units across.
+                        let width =
+                            (sprite.size.max(1) as f32 * at[2].max(256) as f32 / 256.0).max(1.0);
+                        batch.flames.push(ffe_render::Flame {
+                            a: place,
+                            b: place,
+                            width,
+                            end: width,
+                            core: [1.0, 0.7, 0.28],
+                            edge: [0.6, 0.15, 0.03],
+                            seed: (at[0] ^ at[1] ^ at[2]) as f32 * 0.001 % 97.0,
+                            body: true,
+                            ..Default::default()
+                        });
+                        // The fireball's own light, in HDR: it blooms and
+                        // brightens whatever stands behind it.
+                        batch.volumes.push(ffe_render::Volume {
+                            kind: ffe_render::VolumeKind::Glow,
+                            centre: place,
+                            radius: width * 0.8,
+                            colour: [1.0, 0.6, 0.22],
+                            params: [0.0, 0.0, 1.4, 0.0],
+                            ..Default::default()
+                        });
+                        // Thrown sparks, each worked out on the GPU.
+                        batch.sparks.push(ffe_render::Sparks {
+                            centre: place,
+                            reach: width * 1.8,
+                            colour: [1.0, 0.62, 0.2],
+                            count: 64,
+                            seed: (at[0] ^ at[1] ^ at[2]) as u32,
+                            strength: 1.5,
+                            life: 1.1,
+                            gravity: [0.0; 3],
+                        });
+                        continue;
+                    }
                     let glow_sprite =
                         light(sprite, point(*at), [r * glow, g * glow, b * glow], pixel);
                     if sprite.size == 0 && sprite.halo.is_some() && is_star_direction {
                         continue;
                     }
-                    batch.sprites.push(glow_sprite);
+                    // A dot on a model with a size, a halo or a strong colour is a ship's
+                    // or station's lamp; a plain pale pixel stays a point (a star).
+                    let on_model = world.batch_models.get(index).is_some_and(Option::is_some);
+                    let is_lamp = on_model
+                        && !glowing
+                        && (sprite.size > 0
+                            || sprite.halo.is_some()
+                            || saturation([r, g, b]) > 0.5);
+                    batch.sprites.push(if is_lamp {
+                        lamp(glow_sprite, pixel)
+                    } else {
+                        glow_sprite
+                    });
                     continue;
                 }
-                // An engine plume: a flame from the nozzle.
+                // An engine plume: a flame from the nozzle, shaped by the air it exhausts into.
                 if let (Some(plume), [a, b]) = (&solid.flame, &solid.views[..]) {
-                    let seed = (a[0] ^ a[1] ^ a[2]) as f32 * 0.001 % 97.0;
+                    // Keep the turbulence phase attached to the nozzle as the camera moves.
+                    let seed = ((index * 97 + nozzle * 19) % 101) as f32 * 0.97;
+                    nozzle += 1;
                     let warm = |c: [u8; 3], k: f32| c.map(|v| f32::from(v) / 255.0 * k);
                     // The original's quads include their dark soft edges: the flame's bright body
                     // is narrower (the round glow at the nozzle more so).
                     let round = a == b;
-                    let width = plume.widths[0] as f32 * if round { 0.5 } else { 0.65 };
+                    let width = plume.widths[0] as f32
+                        * if plume.body {
+                            1.0
+                        } else if round {
+                            0.5
+                        } else {
+                            0.65
+                        };
+                    // Thick air near a planet's surface: 1 in the lower atmosphere, 0 in space.
+                    let air = world
+                        .local_atmosphere
+                        .and_then(|(index, _)| world.atmospheres.get(index))
+                        .map_or(0.0, |(_, shell)| {
+                            let height = atmosphere_height(shell).clamp(0.0, 1.0);
+                            (1.0 - height) * (1.0 - height)
+                        });
+                    let engine = plume.engine.with_pressure(air);
                     batch.flames.push(ffe_render::Flame {
                         a: point(*a),
                         b: point(*b),
                         width,
                         end: if round { width } else { plume.widths[1] as f32 },
-                        core: warm(plume.core, 1.1),
-                        edge: warm(plume.edge, 0.9),
+                        core: warm(plume.core, if plume.body { 1.0 } else { 1.1 }),
+                        edge: warm(plume.edge, if plume.body { 1.0 } else { 0.9 }),
                         seed,
-                        body: false,
+                        body: plume.body,
+                        engine,
                     });
+                    // The engine's own light on the hull: a small local light at the nozzle,
+                    // for the lit faces beside it (the plume's additive glow lights them too).
+                    let thrust = ffe_render::Engine::fraction(engine.throttle);
+                    let lit = matches!(
+                        engine.state,
+                        ffe_render::EngineState::Full
+                            | ffe_render::EngineState::Boost
+                            | ffe_render::EngineState::Damaged
+                    );
+                    if lit && !plume.body && !round && thrust > 0.0 {
+                        let strength = (0.5 + thrust * 1.1) * (0.7 + air * 0.3);
+                        let emission = if engine.state == ffe_render::EngineState::Boost {
+                            [1.0, 0.38, 0.07]
+                        } else {
+                            [0.18, 0.48, 1.0]
+                        };
+                        local_lights.push(ffe_render::LocalLight {
+                            position: point(*a),
+                            radius: (width * 6.0).max(1.0),
+                            colour: emission.map(|c| c * strength),
+                            direction: None,
+                        });
+                    }
                     continue;
                 }
                 // A burning object's coloured faces and polygons are flames, and so are its
                 // textured faces (the original's dithered fire-cloud bitmaps, whose holes would
                 // show as square speckles), in their bitmap's warm colours: no straight edge or
                 // texel of the original's shapes shows.
-                if burning && solid.views.len() >= 3 {
+                if (burning || blast) && solid.views.len() >= 3 {
                     let fire = match &solid.texture {
                         Some(texture) => warm(&texture.slots),
-                        None => (saturation([r, g, b]) > 0.4).then_some([r, g, b]),
+                        None => (blast || saturation([r, g, b]) > 0.4).then_some([r, g, b]),
                     };
                     if let Some(fire) = fire {
                         batch.flames.push(fire_flame(&solid.views, fire));
@@ -5746,8 +7445,9 @@ pub fn scene(
                         continue;
                     }
                     for pair in solid.views.windows(2) {
+                        let ends = [point(pair[0]), point(pair[1])];
                         batch.lines.push(ffe_render::Line {
-                            positions: [point(pair[0]), point(pair[1])],
+                            positions: ends,
                             colour: rgba,
                             width: pixel,
                         });
@@ -5788,7 +7488,7 @@ pub fn scene(
                         None => base,
                     };
                     for (k, pair) in rest.windows(2).enumerate() {
-                        let positions = [point(*first), point(pair[0]), point(pair[1])];
+                        let mut positions = [point(*first), point(pair[0]), point(pair[1])];
                         let material = texture
                             .as_ref()
                             .map(|(map, palette, uv, colour)| ffe_render::FaceTexture {
@@ -5898,17 +7598,37 @@ pub fn scene(
                                     });
                                     [tint[0], tint[1], tint[2], 1.0 - frozen]
                                 });
+                                // The original's sea is bathymetry, with no level surface.
+                                // Keep the seabed drawn under the water so the coast stays
+                                // closed where the two meet, then draw the sea itself at sea
+                                // level, carrying its depth over that bed to the shader.
+                                if !streamed_land {
+                                    batch.triangles.push(ffe_render::Triangle {
+                                        positions,
+                                        colours: colours
+                                            .map(|c| [c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 1.0]),
+                                        texture: None,
+                                        fire: None,
+                                        normals: None,
+                                    });
+                                }
+                                let (surface, depth) = patch.sea_surface(positions);
+                                positions = surface;
                                 let centre = patch.shell.centre.map(|v| v as f32);
                                 normals = Some(positions.map(|p| {
                                     let outward = std::array::from_fn(|i| p[i] - centre[i]);
                                     let length = planet_dot(outward, outward).sqrt().max(1.0);
                                     outward.map(|v| v / length)
                                 }));
-                                material = Some(patch.ground.material(
+                                let mut water = patch.ground.material(
                                     positions,
                                     coast_face.then_some(field),
                                     true,
-                                ));
+                                );
+                                if !coast_face {
+                                    water.field = depth;
+                                }
+                                material = Some(water);
                             } else if land {
                                 let coast = vertices.map(|p| shore.contains(&p));
                                 colours = std::array::from_fn(|k| {
@@ -5953,6 +7673,7 @@ pub fn scene(
                                 if !streamed_land {
                                     flora_ground.as_ref().unwrap().collect_flora(
                                         positions,
+                                        [[0.0; 3]; 3],
                                         colours.iter().map(|c| c[3]).sum::<f32>() / 3.0,
                                         field,
                                         &settlements,
@@ -5978,12 +7699,20 @@ pub fn scene(
                                 material = Some(ground.material(positions, None, false));
                                 if !streamed_land && !sea_face(solid) {
                                     let scatter = flora_ground.as_ref().unwrap();
+                                    let stone = if scatter.plants {
+                                        [0.12, 0.23, 0.11]
+                                    } else {
+                                        std::array::from_fn(|k| {
+                                            colours.iter().map(|c| c[k]).sum::<f32>() / 3.0
+                                        })
+                                    };
                                     scatter.collect_flora(
                                         positions,
+                                        [[0.0; 3]; 3],
                                         0.17,
                                         [1.0; 3],
                                         &settlements,
-                                        [0.12, 0.23, 0.11],
+                                        stone,
                                         &mut flora,
                                         None,
                                     );
@@ -6052,17 +7781,72 @@ pub fn scene(
                     }
                 }
             }
+            section_clock.mark("solids_loop");
             if let Some(root) = root.filter(|placement| placement.facility) {
                 if let Some((parts, geometry)) = facility_parts
                     .and_then(|parts| parts.geometry.as_ref().map(|geometry| (parts, geometry)))
                 {
+                    let start = batch.triangles.len();
+                    if matches!(geometry, crate::modern_station::Geometry::Surface { .. }) {
+                        batch.daylight = world
+                            .star
+                            .as_ref()
+                            .map(|star| {
+                                let up = root.rows[1];
+                                let elevation = planet_dot(up, star.direction)
+                                    / planet_dot(up, up).sqrt().max(1e-6);
+                                crate::modern_weather::smooth(-0.14, 0.21, elevation)
+                            })
+                            .or(batch.daylight);
+                    }
+                    let night = 1.0
+                        - crate::modern_weather::smooth(0.04, 0.42, batch.daylight.unwrap_or(1.0));
+                    section_clock.mark("facility_prep");
                     crate::modern_station::draw(
                         *root,
                         geometry,
                         &parts.children,
                         &available[index],
                         &mut batch.triangles,
+                        &mut batch.meshes,
+                        &mut cache.pavement,
+                        interior_cargo
+                            .as_ref()
+                            .map(|(cargo, first)| (cargo.as_ref(), *first)),
+                        &mut local_lights,
+                        night,
                     );
+                    section_clock.mark("station_draw");
+                    drift_pads(&mut batch.triangles[start..], parts.cover);
+                    section_clock.mark("drift_pads");
+                    if let crate::modern_station::Geometry::Surface {
+                        pads,
+                        pavement: Some(pavement),
+                        ..
+                    } = geometry
+                    {
+                        crate::modern_station::pad_lights(
+                            *root,
+                            pads,
+                            pavement.hexagonal,
+                            night,
+                            &mut local_lights,
+                        );
+                    }
+                    if matches!(geometry, crate::modern_station::Geometry::Orbital { .. }) {
+                        if let Some(entrance) = parts
+                            .children
+                            .iter()
+                            .find(|child| child.model == crate::modern_station::ENTRANCE)
+                        {
+                            crate::modern_station::docking_lights(
+                                *entrance,
+                                &mut batch.triangles,
+                                &mut local_lights,
+                            );
+                        }
+                    }
+                    section_clock.mark("pad_lights");
                     if let (
                         Some(ground),
                         crate::modern_station::Geometry::Surface {
@@ -6093,18 +7877,51 @@ pub fn scene(
                         }
                     }
                 }
-                if root.model == ffe_core::lift::INTERIOR {
-                    lift_cabin(root, &mut batch);
+                section_clock.mark("foundations");
+                if let (
+                    Some(maps),
+                    Some(crate::modern_station::Geometry::Interior {
+                        style,
+                        alone,
+                        channel,
+                        way_out,
+                    }),
+                ) = (
+                    interior_maps,
+                    facility_parts.and_then(|parts| parts.geometry.as_ref()),
+                ) {
+                    cache.interiors.draw(
+                        *root,
+                        style,
+                        *alone,
+                        maps,
+                        crate::enhancements::station_interiors::Extras {
+                            cargo: interior_cargo
+                                .as_ref()
+                                .map(|(cargo, first)| (&**cargo, *first)),
+                            signs: interior_signs,
+                            live: channel.is_some(),
+                        },
+                        *way_out,
+                        time,
+                        &mut batch.triangles,
+                        &mut batch.translucent_faces,
+                        &mut local_lights,
+                    );
+                } else if root.model == ffe_core::lift::INTERIOR {
+                    lift_cabin(root, wait_door, &mut batch);
                 } else if root.model == ffe_core::lift::CAGE {
                     lift_cabin(
                         &Replacement {
                             animation_word: 0,
                             ..*root
                         },
+                        None,
                         &mut batch,
                     );
                 }
             }
+            section_clock.mark("facility_root");
             if streamed_land {
                 if let Some(ground) = &flora_ground {
                     tile_features(
@@ -6125,36 +7942,49 @@ pub fn scene(
                         });
                         // A channel passes under a settlement's streets,
                         // yards and fields, not over them.
-                        let built = flora_ground.as_ref().is_some_and(|ground| {
-                            (0..=16).any(|step| {
-                                let along = step as f32 / 16.0;
-                                let [a, b] = river.points;
-                                ground
-                                    .built_on(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * along))
-                            })
-                        });
+                        let built = !river.mapped
+                            && flora_ground.as_ref().is_some_and(|ground| {
+                                (0..=16).any(|step| {
+                                    let along = step as f32 / 16.0;
+                                    let [a, b] = river.points;
+                                    ground.built_on(std::array::from_fn(|k| {
+                                        a[k] + (b[k] - a[k]) * along
+                                    }))
+                                })
+                            });
                         if centre[2] <= NEAR
                             || built
-                            || settlements.iter().any(|site| {
-                                let offset = std::array::from_fn(|k| centre[k] - site[k]);
-                                planet_dot(offset, offset) < (750.0 * patch.units_per_metre).powi(2)
-                            })
+                            || (!river.mapped
+                                && settlements.iter().any(|site| {
+                                    let offset = std::array::from_fn(|k| centre[k] - site[k]);
+                                    planet_dot(offset, offset)
+                                        < (750.0 * patch.units_per_metre).powi(2)
+                                }))
                         {
                             continue;
                         }
-                        patch.river_ribbon(river.points, river.width, &mut batch.triangles);
+                        patch.river_ribbon(*river, &mut batch.triangles);
                     }
                 }
             } else if let Some(patch) = &near_surface {
                 patch.streams(solids, &shore, &settlements, &mut batch.triangles, true);
             }
+            section_clock.mark("streamed_land_block");
             if let Some(ground) = &flora_ground {
-                let rock_budget = if ground.rocky { 134 } else { 48 };
+                // An airless world has no plants to draw, so its stones take
+                // the frame's room: the nearest 1,600 instead of 134.
+                let rock_budget = if ground.airless {
+                    1_600
+                } else if ground.rocky {
+                    134
+                } else {
+                    32
+                };
                 let scenery = scenery.map(|(models, maps)| (models, maps, &mut batch.meshes));
                 let shadows = ground.draw_flora(
                     flora,
                     &mut batch.triangles,
-                    [44, 48, 0, 64, rock_budget, 58],
+                    [44, 48, 0, 112, rock_budget, 58, 480],
                     scenery,
                 );
                 batch.translucent_faces.extend(shadows);
@@ -6162,6 +7992,7 @@ pub fn scene(
                     batch.light = replacement_light(world, index, 0);
                 }
             }
+            section_clock.mark("flora_block");
             if let Some(patch) = near_surface.as_ref().filter(|_| !streamed_land) {
                 // The backing is its own batch, drawn just before the planet's, so every real
                 // face is drawn over it whatever the depths.
@@ -6194,9 +8025,9 @@ pub fn scene(
                     ));
                 }
             }
+            section_clock.mark("near_surface_block");
             if let Some(parts) = facility_parts {
                 use crate::modern_station::{Geometry, GlassDome, GLASS_DOME};
-                let light = daylight.unwrap_or(1.0).max(0.18);
                 if let Some(Geometry::Surface {
                     dome: Some(dome), ..
                 }) = &parts.geometry
@@ -6233,25 +8064,29 @@ pub fn scene(
                             greenhouse(
                                 dome,
                                 place,
-                                placement.origin,
-                                light,
-                                1.0 - daylight.unwrap_or(1.0).clamp(0.0, 1.0),
-                                pixel,
+                                daylight.unwrap_or(1.0),
+                                world.star.as_ref().map(|star| star.direction),
                                 &mut batch,
                             );
                         }
                     }
                 }
                 for (child, edges) in dome_edges {
-                    greenhouse(
-                        &GlassDome::from_edges(edges),
-                        |p| p,
-                        parts.children[child].origin,
-                        light,
-                        1.0 - daylight.unwrap_or(1.0).clamp(0.0, 1.0),
-                        pixel,
-                        &mut batch,
-                    );
+                    let sun = world.star.as_ref().map(|star| star.direction);
+                    let day = daylight.unwrap_or(1.0);
+                    let placement = parts.children[child];
+                    match &parts.geometry {
+                        Some(Geometry::Surface {
+                            dome: Some(dome), ..
+                        }) => greenhouse(
+                            dome,
+                            |p| crate::modern_station::point(placement, p),
+                            day,
+                            sun,
+                            &mut batch,
+                        ),
+                        _ => greenhouse(&GlassDome::from_edges(edges), |p| p, day, sun, &mut batch),
+                    }
                 }
             }
             if let Some((_, fog)) = fogs.iter().find(|(over, _)| *over == index) {
@@ -6266,9 +8101,11 @@ pub fn scene(
                     });
                 fog_faces(&mut batch, *fog, toward_star);
             }
+            section_clock.object(index, solids.len(), object_clock);
             batch
         })
         .collect();
+    section_clock.mark("world batches");
     // FFED3D's replacement models: replace an object's batch with its `.X` mesh in the same
     // view-space placement. One `.X` unit is 10,000 of the original's (scaled) model units.
     let mut authored_batches = Vec::new();
@@ -6276,14 +8113,57 @@ pub fn scene(
         let Some(models) = cache.models.as_mut() else {
             continue;
         };
-        let skin = models.skin(
-            placement.model,
-            if placement.model == 235 {
-                u32::from(placement.animation_word)
+        let lift = world.facility_parts.get(&index).is_some_and(|parts| {
+            matches!(parts.geometry, Some(crate::modern_station::Geometry::Lift))
+        });
+        // enhancement-27 builds the whole interior itself.
+        if world.facility_parts.get(&index).is_some_and(|parts| {
+            matches!(
+                parts.geometry,
+                Some(crate::modern_station::Geometry::Interior { .. })
+            )
+        }) {
+            continue;
+        }
+        // The lift's door leaves have a texture of the game's own.
+        let door = lift
+            && matches!(
+                placement.model,
+                crate::modern_doors::CAGE | crate::modern_doors::INNER_DOOR
+            );
+        let ship_skin = world.batch_ship_skins.get(&index).filter(|_| owner == 0);
+        let ship = owner == 0
+            && !placement.facility
+            && (crate::ships::FIRST_SHIP..=crate::ships::LAST_SHIP).contains(&placement.model);
+        let (skin, ship_material) = if ship {
+            use crate::ffed3d::ShipSkin;
+            let choice = ship_skin.copied().unwrap_or(ShipSkin::PreviewSlot(0));
+            let limit = if matches!(choice, ShipSkin::Player(_) | ShipSkin::PlayerSlot(_))
+                || world.ship_preview
+            {
+                4096
             } else {
-                0
-            },
-        );
+                distance_texture_tier(placement.origin)
+            };
+            models.ship_surface(placement.model, choice, limit)
+        } else {
+            (
+                models.skin(
+                    placement.model,
+                    if placement.model == 235 {
+                        u32::from(placement.animation_word)
+                    } else {
+                        0
+                    },
+                ),
+                None,
+            )
+        };
+        let skin = if door {
+            Some(crate::modern_door_art::dim_door())
+        } else {
+            skin
+        };
         let emission = (placement.facility || intro_town(world, index))
             .then(|| models.emission(placement.model))
             .flatten();
@@ -6318,6 +8198,10 @@ pub fn scene(
         let Some(mesh) = models.mesh(placement.model) else {
             continue;
         };
+        let fitted = lift
+            .then(|| crate::modern_doors::lift_mesh(placement.model, mesh))
+            .flatten();
+        let mesh = fitted.as_ref().unwrap_or(mesh);
         let port = world
             .batch_models
             .get(index)
@@ -6370,6 +8254,48 @@ pub fn scene(
         if !visible {
             continue;
         }
+        // The AdTek boards by a port's pads welcome the traveller to it.
+        if placement.model == ADTEK_BOARD {
+            let banner = world
+                .facility_parts
+                .get(&index)
+                .and_then(|parts| parts.banner.as_ref());
+            if let (Some(banner), Some(batch)) = (banner, batches.get_mut(index)) {
+                let at = colour_maps
+                    .iter()
+                    .position(|known| known.id == banner.id)
+                    .unwrap_or_else(|| {
+                        colour_maps.push(banner.clone());
+                        colour_maps.len() - 1
+                    });
+                batch
+                    .translucent_faces
+                    .extend(board_faces(&placement, &tris, at as u32));
+            }
+        }
+        let landscaping = world
+            .batch_models
+            .get(index)
+            .and_then(Option::as_ref)
+            .filter(|port| {
+                port.facility && port.model == 86 && matches!(placement.model, 273..=280 | 282)
+            });
+        // Keep authored skins eligible for close-view sampling. Landscaping
+        // combines its own colour atlas with separately tiled materials.
+        let skin = skin.map(|mut skin| {
+            if landscaping.is_none() && skin.width.max(skin.height) > ffe_render::MAP_SIZE {
+                skin.id |= ffe_render::LARGE_MAP;
+                if matches!(
+                    ship_skin,
+                    Some(
+                        crate::ffed3d::ShipSkin::Player(_) | crate::ffed3d::ShipSkin::PlayerSlot(_)
+                    )
+                ) {
+                    skin.id |= ffe_render::PLAYER_SHIP_MAP;
+                }
+            }
+            skin
+        });
         let map = skin.map(
             |skin| match colour_maps.iter().position(|known| known.id == skin.id) {
                 Some(index) => index as u32,
@@ -6389,13 +8315,16 @@ pub fn scene(
                     }
                 },
             );
-        let landscaping = world
-            .batch_models
-            .get(index)
-            .and_then(Option::as_ref)
-            .filter(|port| {
-                port.facility && port.model == 86 && matches!(placement.model, 273..=280 | 282)
-            });
+        let ship_material = ship_material.map(|maps| {
+            maps.map(|map| {
+                if let Some(index) = colour_maps.iter().position(|known| known.id == map.id) {
+                    index
+                } else {
+                    colour_maps.push(map);
+                    colour_maps.len() - 1
+                }
+            })
+        });
         // Animated, translucent and separately emissive models retain the
         // existing draw path. City tiles are opaque, fixed authored meshes
         // and stay on the GPU: a starport city places hundreds of small ones,
@@ -6410,11 +8339,9 @@ pub fn scene(
                 && (mesh.triangles.len() >= 512 || batch.triangles.len() >= ffe_render::LAYERS)
             {
                 let key = (placement.model, landscaping.is_some());
-                if let Some(mesh) = cache
-                    .retained_meshes
-                    .entry(key)
-                    .or_insert_with(|| retain_mesh(mesh, &placement, &tris, landscaping))
-                {
+                if let Some(mesh) = cache.retained_meshes.entry(key).or_insert_with(|| {
+                    retain_mesh(mesh, &placement, &tris, landscaping, quality.occlusion)
+                }) {
                     batch.meshes.push(ffe_render::MeshInstance {
                         mesh: mesh.clone(),
                         rows: placement.rows,
@@ -6437,17 +8364,33 @@ pub fn scene(
             }
         }
         let mut offscreen = Vec::new();
-        let triangles = replacement_triangles(
-            mesh,
-            &placement,
-            map,
-            &tris,
-            world.ship_preview,
-            landscaping,
-            rows,
-            &mut offscreen,
-        );
-        if !triangles.is_empty() || !offscreen.is_empty() {
+        // The Elite II intro's buildings are painted over its ground: stand them on it.
+        let intro = intro_town(world, index)
+            && crate::modern_station::above_ground_structure(placement.model);
+        let authored = emission.is_some()
+            && batches
+                .get(index)
+                .is_some_and(|batch| batch.facility.is_some());
+        if authored {
+            // A facility's emission map gets a batch of its own: collect the
+            // new faces there, not in the object's own list.
+            let mut triangles = Vec::with_capacity(mesh.triangles.len());
+            replacement_triangles_into(
+                mesh,
+                &placement,
+                map,
+                &tris,
+                world.ship_preview,
+                landscaping,
+                rows,
+                &mut offscreen,
+                &mut triangles,
+            );
+            let triangles = if intro {
+                intro_mesh::above_ground(triangles, placement.origin, placement.rows[1])
+            } else {
+                triangles
+            };
             if let Some(batch) = batches.get_mut(index) {
                 batch.shadow_geometry.extend(offscreen);
                 if let (Some(emission_map), Some(mut facility)) = (emission, batch.facility) {
@@ -6465,15 +8408,56 @@ pub fn scene(
                             ..ffe_render::Batch::default()
                         },
                     ));
-                } else {
-                    batch.triangles.extend(triangles);
-                    if owner == 0 || batch.light.is_none() {
-                        batch.light = replacement_light(world, index, placement.model);
-                    }
+                }
+            }
+        } else {
+            // The common path: build straight into the object's own list, so the
+            // faces are not made in one Vec and then copied into another.
+            let mut triangles = batches
+                .get_mut(index)
+                .map_or_else(Vec::new, |batch| std::mem::take(&mut batch.triangles));
+            triangles.reserve(mesh.triangles.len());
+            let start = triangles.len();
+            replacement_triangles_into(
+                mesh,
+                &placement,
+                map,
+                &tris,
+                world.ship_preview,
+                landscaping,
+                rows,
+                &mut offscreen,
+                &mut triangles,
+            );
+            if let Some([surface, glow]) = ship_material {
+                for texture in triangles[start..]
+                    .iter_mut()
+                    .filter_map(|face| face.texture.as_mut())
+                {
+                    *texture = texture.with_ship_material(surface, glow);
+                }
+            }
+            if intro {
+                let fresh = triangles.split_off(start);
+                triangles.extend(intro_mesh::above_ground(
+                    fresh,
+                    placement.origin,
+                    placement.rows[1],
+                ));
+            }
+            let had_offscreen = !offscreen.is_empty();
+            if let Some(batch) = batches.get_mut(index) {
+                batch.triangles = triangles;
+                batch.shadow_geometry.extend(offscreen);
+                if (batch.triangles.len() > start || had_offscreen)
+                    && (owner == 0 || batch.light.is_none())
+                {
+                    batch.light = replacement_light(world, index, placement.model);
                 }
             }
         }
     }
+    section_clock.mark("replacements");
     let flare_visibility = |star: &Star| {
         if star.seen >= 0.02 && star_screen(star, &projection).is_some() {
             unblocked(world, star, &batches)
@@ -6481,6 +8465,7 @@ pub fn scene(
             0.0
         }
     };
+    section_clock.mark("batches");
     let primary_glare = stellar_batches
         .is_empty()
         .then(|| {
@@ -6509,7 +8494,69 @@ pub fn scene(
         &world.bodies,
         &[world.glowing.as_slice(), &world.burning].concat(),
     );
-    let mut surface_layers = [None; 8];
+    let mut pad_numbers = batches
+        .iter_mut()
+        .flat_map(|batch| &mut batch.triangles)
+        .filter_map(|face| face.texture.as_mut())
+        .filter(|texture| texture.map == ffe_render::FaceTexture::PAD_NUMBER)
+        .peekable();
+    if pad_numbers.peek().is_some() {
+        static NUMBERS: std::sync::OnceLock<ffe_render::ColourMap> = std::sync::OnceLock::new();
+        let atlas = NUMBERS.get_or_init(|| {
+            // Signed-distance masks for 00–99 and BAY, baked from AllertaStencil-Regular.ttf.
+            let (width, height, rgba) =
+                crate::ffed3d::decode_png(include_bytes!("../assets/pad-numbers.png"))
+                    .expect("embedded pad number atlas");
+            ffe_render::ColourMap {
+                id: (16 << 40) | ffe_render::LARGE_MAP,
+                width,
+                height,
+                rgba: rgba.into(),
+            }
+        });
+        colour_maps.push(atlas.clone());
+        let palette = colour_maps.len() as u32;
+        for texture in pad_numbers {
+            texture.palette = palette;
+        }
+    }
+    let preview_layers = world.port_preview.as_ref().and_then(|preview| {
+        let maps = preview.concrete.as_ref()?;
+        let first = u16::try_from(colour_maps.len()).ok()?;
+        let second = first.checked_add(1)?;
+        colour_maps.extend(maps.iter().cloned());
+        Some((first, second))
+    });
+    let imperfections = batches
+        .iter()
+        .flat_map(|batch| &batch.triangles)
+        .any(|face| {
+            face.texture.is_some_and(|texture| {
+                ffe_render::FaceTexture::is_concrete(texture.map) && texture.terrain_z[0] < 0.0
+            })
+        })
+        .then(|| {
+            static ATLAS: std::sync::OnceLock<ffe_render::ColourMap> = std::sync::OnceLock::new();
+            let index = colour_maps.len();
+            colour_maps.push(
+                ATLAS
+                    .get_or_init(|| {
+                        let (width, height, rgba) = crate::ffed3d::decode_png(include_bytes!(
+                            "../assets/port-imperfections.png"
+                        ))
+                        .expect("embedded port imperfections");
+                        ffe_render::ColourMap {
+                            id: (0x505 << 40) | ffe_render::LARGE_MAP | ffe_render::SURFACE_DETAIL,
+                            width,
+                            height,
+                            rgba: rgba.into(),
+                        }
+                    })
+                    .clone(),
+            );
+            ((index + 1) * 1024) as f32
+        });
+    let mut surface_layers = [None; 9];
     let mut layers_for = |material: usize| {
         surface_layers[material].or_else(|| {
             let first = u16::try_from(colour_maps.len()).ok()?;
@@ -6519,6 +8566,10 @@ pub fn scene(
             Some((first, second))
         })
     };
+    if !world.terrain_meshes.is_empty() {
+        let _ = layers_for(5);
+        let _ = layers_for(8);
+    }
     for batch in &mut batches {
         for mesh in &mut batch.meshes {
             if mesh.landscaping.is_some() {
@@ -6542,20 +8593,43 @@ pub fn scene(
                 n if n == u32::MAX - 5 => 0,
                 u32::MAX => 1,
                 n if n == u32::MAX - 7 => 5,
+                // A concrete finish wears the same maps as plain pavement.
+                n if ffe_render::FaceTexture::is_concrete(n) => 1,
                 _ => continue,
             };
             texture.palette = 0;
-            if let Some((colour, data)) = layers_for(material) {
+            let preview = world
+                .port_preview
+                .as_ref()
+                .filter(|_| material == 1 && texture.field[0] > 0.0);
+            if let Some(preview) = preview {
+                let scale = PORT_CONCRETE_TILE_METRES / preview.tile_metres;
+                texture.uvs = texture.uvs.map(|uv| uv.map(|v| v * scale));
+            }
+            if material == 1 && texture.terrain_z[0] < 0.0 {
+                if let Some(atlas) = imperfections {
+                    texture.terrain_z = [texture.terrain_z[0] - atlas; 3];
+                }
+            }
+            if let Some((colour, data)) =
+                preview.and(preview_layers).or_else(|| layers_for(material))
+            {
                 *texture = texture.with_surface_maps(colour, data);
             }
         }
     }
     for (batch, root) in world.batch_models.iter().enumerate() {
-        let children = world
-            .facility_parts
-            .get(&batch)
-            .into_iter()
-            .flat_map(|parts| &parts.children);
+        let parts = world.facility_parts.get(&batch);
+        // The game's own interior has lamps of its own.
+        if parts.is_some_and(|parts| {
+            matches!(
+                parts.geometry,
+                Some(crate::modern_station::Geometry::Interior { .. })
+            )
+        }) {
+            continue;
+        }
+        let children = parts.into_iter().flat_map(|parts| &parts.children);
         for placement in root.iter().chain(children) {
             if !placement.facility || !matches!(placement.model, 227 | 233 | 234 | 236) {
                 continue;
@@ -6655,9 +8729,23 @@ pub fn scene(
             }
         }
     }
+    // The buildings and craft take the sky's and the city's light, not only the star's.
+    if let Some(environment) = environment {
+        for batch in &mut batches {
+            if batch
+                .light
+                .is_some_and(|light| (light.ship || light.building) && light.hull.is_none())
+            {
+                batch.environment = Some(environment);
+            }
+        }
+    }
+    batches.extend(world.title.iter().cloned());
     if !world.overlay.lines.is_empty() || !world.overlay.glows.is_empty() {
         batches.push(view_overlay(&world.overlay, pixel));
     }
+    section_clock.mark("glare to end");
+    section_clock.report();
     ffe_render::Scene {
         width: width as u32,
         height: height as u32,
@@ -6676,7 +8764,7 @@ pub fn scene(
             .as_ref()
             .filter(|star| horizon_visibility(world, star) > 0.02)
             .map(|star| star.direction),
-        bloom: BLOOM,
+        bloom: if quality.bloom { BLOOM } else { 0.0 },
         time,
         sky: world.sky.as_ref().map(|sky| ffe_render::Sky {
             rows: sky.rows,
@@ -6684,18 +8772,141 @@ pub fn scene(
             stars: sky.stars,
             seed: SKY_SEED,
             star_motion: world.overlay.star_motion,
+            lenses: crate::modern_rift::lenses(
+                world.volumes.iter().flat_map(|(_, volumes)| volumes),
+            ),
             strength: local_air.map_or(1.0, |night| {
-                let low_sky = if sky.stars { night * 0.26 } else { 0.0 };
+                // A clear night shows the stars well; cloud hides them where it
+                // lies, and haze is drawn over them.
+                let low_sky = if sky.stars {
+                    night * 0.85 * clear_sky
+                } else {
+                    0.0
+                };
                 low_sky * (1.0 - space) + space
             }),
         }),
-        supersample: SUPERSAMPLE,
+        supersample: SUPERSAMPLE * quality.detail.factor() * dynamic_scale,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_puff_of_smoke_is_a_closed_unit_sphere_of_eighty_faces() {
+        let faces = super::puff_faces();
+        assert_eq!(faces.len(), 80);
+        for corner in faces.iter().flatten() {
+            let length = corner.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!((length - 1.0).abs() < 1e-4, "{corner:?}");
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn the_reprojection_maps_this_view_onto_the_last() {
+        let projection = flight_projection(VIEW_ROWS);
+        let eye = crate::camera::Camera {
+            position: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let still = reprojection((eye, projection), (eye, projection));
+        assert_eq!(
+            still.rotation,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        );
+        assert_eq!(still.translation, [0.0; 3]);
+        assert_eq!(still.previous_projection, projection);
+        // Moving forward: a point at this eye sits ten ahead in the last frame's view.
+        let ahead = crate::camera::Camera {
+            position: [0.0, 0.0, 10.0],
+            ..eye
+        };
+        let moved = reprojection((eye, projection), (ahead, projection));
+        assert_eq!(moved.translation, [0.0, 0.0, 10.0]);
+        // A quarter turn: what is ahead now was to the right before.
+        let turned = crate::camera::Camera {
+            position: [0.0; 3],
+            axes: [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        };
+        let turn = reprojection((eye, projection), (turned, projection));
+        let mapped = |p: [f32; 3]| {
+            std::array::from_fn(|i| (0..3).map(|j| turn.rotation[i][j] * p[j]).sum::<f32>())
+        };
+        assert_eq!(mapped([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    #[ignore = "Local-only: needs a GPU"]
+    fn modern_orbital_lights_illuminate_the_docking_hull() {
+        let root = Replacement {
+            model: 74,
+            animation_word: 0,
+            facility: true,
+            origin: [55_000.0, 13_000.0, 880_000.0],
+            rows: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+        };
+        let geometry = crate::modern_station::Geometry::Orbital {
+            radius: 380_000.0,
+            front: 190_000.0,
+        };
+        let world = World {
+            batches: vec![Vec::new()],
+            batch_models: vec![Some(root)],
+            facility_parts: [(
+                0,
+                FacilityParts {
+                    owners: Vec::new(),
+                    children: crate::modern_station::parts(root, 1.0, 0.0, 190_000.0),
+                    geometry: Some(geometry),
+                    cover: 0,
+                    banner: None,
+                },
+            )]
+            .into(),
+            lights: vec![(0, [7_000, 28_000, 12_000])],
+            full_screen: true,
+            snapshot: vec![0; LOGICAL_WIDTH * LOGICAL_HEIGHT],
+            ..World::default()
+        };
+        let mut gpu = Gpu3d::new();
+        assert!(gpu.available());
+        let art = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffed3d");
+        if art.is_dir() {
+            assert!(gpu.set_ffed3d_dir(&art));
+        }
+        let (frame, _) = gpu.build_scene(&world, 960, 600);
+        assert_eq!(frame.local_lights.len(), 4);
+        let mut unlit = frame.clone();
+        unlit.local_lights.clear();
+        let renderer = gpu.renderer().as_mut().unwrap();
+        let lit = renderer.render(&frame).unwrap();
+        let unlit = renderer.render(&unlit).unwrap();
+        assert!(
+            lit.iter().zip(&unlit).filter(|(a, b)| a != b).count() > 100,
+            "the local lights must illuminate the hull with the emitter meshes still present"
+        );
+        if let Some(directory) = std::env::var_os("FFE_SHOT_DIR") {
+            let path = std::path::PathBuf::from(directory).join("orbital-docking-lights.png");
+            let mut encoder = png::Encoder::new(
+                std::fs::File::create(path).unwrap(),
+                frame.width,
+                frame.height,
+            );
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let rgb: Vec<_> = lit
+                .iter()
+                .flat_map(|pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8])
+                .collect();
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&rgb)
+                .unwrap();
+        }
+    }
 
     #[test]
     fn the_ground_and_what_stands_on_it_stay_adjacent() {
@@ -6730,7 +8941,7 @@ mod tests {
                 &bodies,
                 &[5]
             )),
-            [0.0, 10.0, 2.0, 4.0, 1.0, 3.0, 13.0, 6.0, 5.0]
+            [0.0, 2.0, 4.0, 10.0, 1.0, 3.0, 13.0, 6.0, 5.0]
         );
         // Out of the air, the original's order stands.
         assert_eq!(
@@ -6772,8 +8983,11 @@ mod tests {
             plants: true,
             warm: false,
             rocky: false,
+            kind: crate::modern_world::Kind::Oxygen,
+            airless: false,
             tree_reach: TREE_REACH,
             built: Vec::new(),
+            ports: Vec::new(),
         };
         let key = 7;
         let expected = scenery
@@ -6804,7 +9018,7 @@ mod tests {
             flora.draw_flora(
                 scatter,
                 &mut triangles,
-                [44, 48, 0, 64, 48, 58],
+                [44, 48, 0, 64, 48, 58, 0],
                 Some((&scenery, maps, &mut meshes)),
             );
             assert_eq!(meshes.len(), 1, "tree at {metres} m");
@@ -6895,6 +9109,7 @@ mod tests {
         screen.discs = [planet, star]
             .map(|body| Disc {
                 system_type: Some(body.system_type),
+                polluted: body.polluted,
                 centre: body.position.map(|v| v as f64 / UNIT),
                 radius: body.inner_radius as f64 / UNIT,
                 light: if body.kind == Kind::Star {
@@ -7081,11 +9296,11 @@ mod tests {
             let world = screen.world().unwrap();
             let (frame, _) = gpu.build_scene(world, 640, 316);
             let mut without_glass = frame.clone();
-            let glass = ffe_render::FaceTexture::glass();
+            let glass = ffe_render::FaceTexture::dome_glass([[0.0; 2]; 3], 0).map;
             for batch in &mut without_glass.batches {
                 batch
                     .translucent_faces
-                    .retain(|pane| pane.texture != Some(glass));
+                    .retain(|pane| pane.texture.is_none_or(|texture| texture.map != glass));
             }
             let renderer = gpu.renderer().as_mut().unwrap();
             renderer.set_grade(ffe_render::Grade::default());
@@ -7420,7 +9635,9 @@ mod tests {
                         sample[(sample.len() * 95).div_ceil(100) - 1],
                     )
                 });
-                eprintln!("WOODLAND {height:4.0} m p50/p95 ms screen/scene/GPU+readback/total {percentiles:.2?}, peak faces {peak_faces}, river segments {peak_rivers}");
+                eprintln!(
+                    "WOODLAND {height:4.0} m p50/p95 ms screen/scene/GPU+readback/total {percentiles:.2?}, peak faces {peak_faces}, river segments {peak_rivers}"
+                );
             }
             if scenery_assets.is_some() {
                 eprintln!("WOODLAND farthest fading tree model {farthest_tree:.0} m");
@@ -7513,8 +9730,12 @@ mod tests {
                 screen.draw(&state, ViewState::default(), Some(&viewer), false, "");
                 let world = screen.world().unwrap();
                 if delayed {
-                    assert!(world.terrain_meshes.iter().any(|(_, meshes)| meshes.iter().any(|mesh| mesh.mesh.vertices.len() == 9 + 12)),
-                        "{world_name} must have indexed ground on the first frame with the tile worker held");
+                    assert!(
+                        world.terrain_meshes.iter().any(|(_, meshes)| meshes
+                            .iter()
+                            .any(|mesh| mesh.mesh.vertices.len() == 9 + 12)),
+                        "{world_name} must have indexed ground on the first frame with the tile worker held"
+                    );
                     eprintln!(
                         "{world_name} delayed tiles at {height} m: {:?}",
                         began.elapsed()
@@ -7701,7 +9922,7 @@ mod tests {
         let patch = SurfacePatch::new(&shell, &climate, 1000.0, None);
         let low = [0, 0, 2900];
         let ground = Solid {
-            views: vec![first, [1500, 215, 800], low],
+            views: vec![first, [1500, 215, 800], low].into(),
             rgb: [38, 80, 20],
             texture: None,
             path: false,
@@ -7903,6 +10124,7 @@ mod tests {
             let mut flora = FloraScatter::default();
             patch.flora().collect_flora(
                 ground,
+                [[0.0; 3]; 3],
                 wet,
                 [1.0; 3],
                 settlements,
@@ -7912,13 +10134,57 @@ mod tests {
             );
             patch
                 .flora()
-                .draw_flora(flora, &mut triangles, [2, 2, 2, 2, 2, 2], None);
+                .draw_flora(flora, &mut triangles, [2; 7], None);
             triangles
         };
         let trees = scatter(&[], 0.95);
         assert!(!trees.is_empty() && trees.len() <= 10 * crate::modern_flora::MAX_FACES);
         assert_eq!(trees, scatter(&[], 0.95));
         assert!(scatter(&[[0.0, 0.0, 200.0]], 0.95).is_empty());
+
+        // The streamed meadow can sit entirely in front of the legacy model cutoff.
+        let close = SurfacePatch::new(&shell, &climate, 512.0, None);
+        let meadow = close.flora();
+        let grass = |wet, landness| {
+            let mut scatter = FloraScatter::default();
+            meadow.collect_flora(
+                [[-30.0, -4.0, 12.0], [30.0, -4.0, 12.0], [0.0, -4.0, 54.0]],
+                [[0.0; 3]; 3],
+                wet,
+                [landness; 3],
+                &[],
+                [0.1, 0.2, 0.07],
+                &mut scatter,
+                None,
+            );
+            scatter
+                .cells
+                .retain(|(kind, _, _), _| *kind == FloraKind::Grass);
+            scatter
+        };
+        assert!(grass(0.12, 1.0).cells.is_empty());
+        assert!(grass(0.95, 0.0).cells.is_empty());
+        let mut blades = Vec::new();
+        meadow.draw_flora(grass(0.95, 1.0), &mut blades, [0, 0, 0, 0, 0, 0, 4], None);
+        assert!((18..=4 * 27).contains(&blades.len()));
+        // Every blade carries its height above the root, so the shader can bend it.
+        for blade in &blades {
+            let face = blade.texture.expect("a grass material");
+            assert_eq!(face.map, u32::MAX - 20);
+            assert!(
+                face.field.iter().all(|height| *height >= -0.1),
+                "{:?}",
+                face.field
+            );
+        }
+        assert!(
+            blades
+                .iter()
+                .flat_map(|blade| blade.texture.unwrap().field)
+                .fold(0.0_f32, f32::max)
+                > 0.0
+        );
+
         let collect_distant = |depth| {
             let mut flora = FloraScatter::default();
             patch.flora().collect_flora(
@@ -7927,6 +10193,7 @@ mod tests {
                     [500.0, -10.0, depth],
                     [0.0, -10.0, depth + 700.0],
                 ],
+                [[0.0; 3]; 3],
                 0.95,
                 [1.0; 3],
                 &[],
@@ -7960,7 +10227,7 @@ mod tests {
             let mut faces = Vec::new();
             patch
                 .flora()
-                .draw_flora(flora, &mut faces, [budget; 6], None);
+                .draw_flora(flora, &mut faces, [budget; 7], None);
             faces
                 .into_iter()
                 .map(|face| face.positions)
@@ -8014,6 +10281,7 @@ mod tests {
             let mut scatter = FloraScatter::default();
             ground.collect_flora(
                 points,
+                [[0.0; 3]; 3],
                 wet,
                 [1.0; 3],
                 &[],
@@ -8043,6 +10311,158 @@ mod tests {
             .keys()
             .all(|(kind, _, _)| *kind == FloraKind::Rock));
         assert!(count(&barren, FloraKind::Rock) > 2 * count(&dry, FloraKind::Rock));
+    }
+
+    #[test]
+    fn stones_keep_out_of_airless_craters() {
+        let centre = [0.0, -1_000_000.0, 0.0];
+        let rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let ground = GroundFrame::new(centre, rows, 1000.0, 0.0);
+        let airless = FloraGround {
+            ground: &ground,
+            centre,
+            rows,
+            basis: None,
+            axes: [2, 0],
+            units_per_metre: 1.0,
+            sun: None,
+            seed: 0,
+            plants: false,
+            warm: false,
+            rocky: true,
+            kind: crate::modern_world::Kind::Other,
+            airless: true,
+            tree_reach: TREE_REACH,
+            built: Vec::new(),
+            ports: Vec::new(),
+        };
+        let points = [
+            [-200.0, -10.0, 40.0],
+            [200.0, -10.0, 40.0],
+            [0.0, -10.0, 300.0],
+        ];
+        let collect = |relief| {
+            let mut found = FloraScatter::default();
+            airless.collect_flora(
+                points,
+                relief,
+                0.0,
+                [1.0; 3],
+                &[],
+                [0.5; 3],
+                &mut found,
+                None,
+            );
+            found
+        };
+        // The ground's relief here is radial, and up is nearly +y.
+        let flat = collect([[0.0; 3]; 3]);
+        assert!(flat
+            .cells
+            .keys()
+            .any(|(kind, _, _)| *kind == FloraKind::Rock));
+        let pocked = collect([[0.0, -2.0, 0.0]; 3]);
+        assert!(pocked.cells.is_empty(), "{} stones", pocked.cells.len());
+    }
+
+    #[test]
+    fn airless_stones_keep_their_near_field_and_reach_farther() {
+        let centre = [0.0, -1_000_000.0, 0.0];
+        let rows = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let ground = GroundFrame::new(centre, rows, 1000.0, 0.0);
+        let stones = |airless: bool, points| {
+            let field = FloraGround {
+                ground: &ground,
+                centre,
+                rows,
+                basis: None,
+                axes: [2, 0],
+                units_per_metre: 1.0,
+                sun: None,
+                seed: 0,
+                plants: false,
+                warm: false,
+                rocky: true,
+                kind: crate::modern_world::Kind::Other,
+                airless,
+                tree_reach: TREE_REACH,
+                built: Vec::new(),
+                ports: Vec::new(),
+            };
+            let mut found = FloraScatter::default();
+            field.collect_flora(
+                points,
+                [[0.0; 3]; 3],
+                0.0,
+                [1.0; 3],
+                &[],
+                [0.5; 3],
+                &mut found,
+                None,
+            );
+            let mut keys: Vec<_> = found
+                .cells
+                .into_keys()
+                .filter(|(kind, _, _)| *kind == FloraKind::Rock)
+                .map(|(_, x, y)| (x, y))
+                .collect();
+            keys.sort_unstable();
+            keys
+        };
+        let near = [
+            [-100.0, -10.0, 80.0],
+            [100.0, -10.0, 80.0],
+            [0.0, -10.0, 280.0],
+        ];
+        let far = [
+            [-100.0, -10.0, 900.0],
+            [100.0, -10.0, 900.0],
+            [0.0, -10.0, 1_100.0],
+        ];
+        // The distance tiers only take over where the near lattice leaves
+        // off, so the stones close by are exactly the same ones.
+        assert!(!stones(true, near).is_empty());
+        assert_eq!(stones(true, near), stones(false, near));
+        // A world with air stops at its near reach; an airless one goes on.
+        assert!(stones(false, far).is_empty());
+        assert!(!stones(true, far).is_empty());
+    }
+
+    #[test]
+    fn the_sea_is_level_with_its_depth_over_the_seabed() {
+        let shell = Shell {
+            model: 129,
+            centre: [0, -1_000_000, 0],
+            radius: 1_000_000,
+            outer: 1_020_000,
+            rgb: [0; 3],
+            light: [0, -1_000_000, 0],
+        };
+        let climate = weather(
+            shell.model,
+            Some(9),
+            7,
+            Some(290),
+            0.12,
+            0.0,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        )
+        .unwrap();
+        // One unit is one metre here. The centre is a million units below the origin:
+        // a corner 120 m under the sea line, one 200 m over it, one just at it.
+        let patch = SurfacePatch::new(&shell, &climate, 1000.0, None);
+        let seabed = [[0.0, -120.0, 0.0], [0.0, 200.0, 0.0], [400.0, 0.0, 0.0]];
+        let (surface, depth) = patch.sea_surface(seabed);
+        let radius = |p: [f32; 3]| {
+            let radial = [p[0], p[1] + 1_000_000.0, p[2]];
+            planet_dot(radial, radial).sqrt()
+        };
+        for corner in surface {
+            assert!((radius(corner) - 1_000_000.0).abs() < 0.5, "{corner:?}");
+        }
+        assert!((depth[0] - 120.0).abs() < 0.5, "{}", depth[0]);
+        assert_eq!(depth[1], 0.0);
+        assert!(depth[2] < 0.5, "{}", depth[2]);
     }
 
     #[test]
@@ -8076,6 +10496,7 @@ mod tests {
             let mut flora = FloraScatter::default();
             patch.flora().collect_flora(
                 ground,
+                [[0.0; 3]; 3],
                 wet,
                 [1.0; 3],
                 &[],
@@ -8085,7 +10506,7 @@ mod tests {
             );
             patch
                 .flora()
-                .draw_flora(flora, &mut triangles, [4, 4, 4, 4, 4, 4], None);
+                .draw_flora(flora, &mut triangles, [4; 7], None);
             let sum: f32 = triangles.iter().map(|t| t.colours[0][1]).sum();
             let mean = sum / triangles.len().max(1) as f32;
             (triangles, mean)
@@ -8110,7 +10531,7 @@ mod tests {
 
     fn shore_land(views: Vec<[i32; 3]>) -> Solid {
         Solid {
-            views,
+            views: views.into(),
             rgb: [60, 120, 40],
             texture: None,
             sprite: None,
@@ -8213,7 +10634,7 @@ mod tests {
     #[test]
     fn objects_in_front_of_the_star_hide_it() {
         let face = |views: Vec<[i32; 3]>| Solid {
-            views,
+            views: views.into(),
             rgb: [128; 3],
             texture: None,
             path: false,
@@ -8294,6 +10715,43 @@ mod tests {
     }
 
     #[test]
+    fn a_trimmed_outline_that_doubles_back_is_filled_in_spans() {
+        // Two prongs under one bar, as a marking trimmed at the far edge: the top edge runs
+        // out and back over itself.
+        let flat = [
+            [0, 100],
+            [10, 0],
+            [20, 0],
+            [30, 100],
+            [40, 0],
+            [50, 0],
+            [60, 100],
+            [80, 100],
+            [30, 100],
+        ];
+        let points: Vec<[f64; 2]> = flat.iter().map(|p| p.map(f64::from)).collect();
+        assert!(!simple_outline(&points));
+        assert!(simple_outline(&[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [0.0, 2.0]
+        ]));
+        let views: Vec<[i32; 3]> = flat.iter().map(|p| [p[0], p[1], 500]).collect();
+        let area: i64 = fill_outline(&views, &[views.len()])
+            .iter()
+            .map(|([a, b, c], _)| {
+                let cross = i64::from(b[0] - a[0]) * i64::from(c[1] - a[1])
+                    - i64::from(c[0] - a[0]) * i64::from(b[1] - a[1]);
+                cross.abs()
+            })
+            .sum::<i64>()
+            / 2;
+        // Two trapezoids, each 30 wide at the top and 10 at the foot.
+        assert!((area - 4_000).abs() <= 20, "{area}");
+    }
+
+    #[test]
     fn ear_clipping_fills_a_concave_outline() {
         // An L: six corners, four triangles, none outside it.
         let l = [
@@ -8319,9 +10777,10 @@ mod tests {
     #[test]
     fn faces_become_fans_and_two_point_faces_lines() {
         let world = World {
+            port_preview: None,
             batches: vec![vec![
                 Solid {
-                    views: vec![[0, 0, 100], [10, 0, 100], [10, 10, 100], [0, 10, 100]],
+                    views: vec![[0, 0, 100], [10, 0, 100], [10, 10, 100], [0, 10, 100]].into(),
                     rgb: [255, 0, 0],
                     outline: None,
                     flame: None,
@@ -8338,7 +10797,7 @@ mod tests {
                     }),
                 },
                 Solid {
-                    views: vec![[0, 0, 100], [5, 5, 100]],
+                    views: vec![[0, 0, 100], [5, 5, 100]].into(),
                     rgb: [0, 255, 0],
                     texture: None,
                     outline: None,
@@ -8355,6 +10814,7 @@ mod tests {
                 masked: true,
             }],
             batch_models: Vec::new(),
+            batch_ship_skins: Default::default(),
             city_geometry: Vec::new(),
             glass_shells: Vec::new(),
             lamps: Vec::new(),
@@ -8375,6 +10835,8 @@ mod tests {
             stellar_batches: Vec::new(),
             orbital_bodies: Vec::new(),
             glowing: vec![],
+            shared_depth: vec![],
+            volumes: vec![],
             burning: vec![],
             sky: None,
             snapshot: vec![0; LOGICAL_WIDTH * LOGICAL_HEIGHT],
@@ -8387,8 +10849,13 @@ mod tests {
             crisp: Vec::new(),
             full_screen: false,
             intro_wordmark: false,
+            title: Vec::new(),
             ship_preview: false,
             panel: false,
+            reprojection: None,
+            snow: 0.0,
+            wet: 0.0,
+            up: [0.0, 1.0, 0.0],
         };
         let scene = scene(&world, None, 640, 316, &mut MapCache::default(), 0.0);
         assert_eq!(scene.batches.len(), 1);
@@ -8481,13 +10948,15 @@ mod tests {
         let mut snapshot = vec![0x000010u32; LOGICAL_WIDTH * LOGICAL_HEIGHT];
         snapshot[150 * LOGICAL_WIDTH..].fill(0x404040);
         let world = World {
+            port_preview: None,
             batches: vec![vec![Solid {
                 views: vec![
                     [-100, -100, 1000],
                     [100, -100, 1000],
                     [100, 100, 1000],
                     [-100, 100, 1000],
-                ],
+                ]
+                .into(),
                 rgb: [255, 255, 255],
                 texture: None,
                 outline: None,
@@ -8497,6 +10966,7 @@ mod tests {
             }]],
             bitmaps: vec![],
             batch_models: Vec::new(),
+            batch_ship_skins: Default::default(),
             city_geometry: Vec::new(),
             glass_shells: Vec::new(),
             lamps: Vec::new(),
@@ -8517,6 +10987,8 @@ mod tests {
             stellar_batches: Vec::new(),
             orbital_bodies: Vec::new(),
             glowing: vec![],
+            shared_depth: vec![],
+            volumes: vec![],
             burning: vec![],
             sky: None,
             snapshot: snapshot.clone(),
@@ -8529,8 +11001,13 @@ mod tests {
             crisp: Vec::new(),
             full_screen: false,
             intro_wordmark: false,
+            title: Vec::new(),
             ship_preview: false,
             panel: false,
+            reprojection: None,
+            snow: 0.0,
+            wet: 0.0,
+            up: [0.0, 1.0, 0.0],
         };
         // The HUD drew one pixel at the square's centre after the world phase.
         let mut logical = snapshot;
@@ -8569,7 +11046,7 @@ mod tests {
             ..World::default()
         };
         world.batches = vec![vec![Solid {
-            views: vec![[0, 0, 1000], [10, 0, 1000], [0, 10, 1000]],
+            views: vec![[0, 0, 1000], [10, 0, 1000], [0, 10, 1000]].into(),
             rgb: [128, 128, 128],
             texture: None,
             outline: None,
@@ -8647,7 +11124,7 @@ mod tests {
         };
         let mut world = World {
             batches: vec![vec![Solid {
-                views: vec![[0, 0, 100], [1, 0, 100], [0, 1, 100]],
+                views: vec![[0, 0, 100], [1, 0, 100], [0, 1, 100]].into(),
                 rgb: [255, 0, 0],
                 texture: None,
                 outline: None,
@@ -8695,6 +11172,8 @@ mod tests {
                 geometry: None,
                 owners: vec![1, 2],
                 children: vec![turbine, wire],
+                cover: 0,
+                banner: None,
             },
         );
         let rendered = scene(&world, None, 320, 158, &mut cache, 0.0);
@@ -8724,7 +11203,7 @@ mod tests {
         };
         let world = World {
             batches: vec![vec![Solid {
-                views: vec![[0, 0, 100], [1, 0, 100], [0, 1, 100]],
+                views: vec![[0, 0, 100], [1, 0, 100], [0, 1, 100]].into(),
                 rgb: [255, 0, 0],
                 texture: None,
                 outline: None,
@@ -8782,6 +11261,55 @@ mod tests {
         // A zero vector gives no direction.
         world.lights = vec![(2, [0, 0, 0])];
         assert!(replacement_light(&world, 2, 20).is_none());
+    }
+
+    #[test]
+    fn the_sky_and_city_light_follow_the_planets_light_level() {
+        let world = World {
+            atmospheres: vec![(
+                0,
+                Shell {
+                    model: 0,
+                    // The planet's centre is 1,000 units straight down.
+                    centre: [0, -1000, 0],
+                    radius: 990,
+                    outer: 1100,
+                    rgb: [90, 140, 255],
+                    light: [0, 0, 0],
+                },
+            )],
+            local_atmosphere: Some((0, 1.0)),
+            ..World::default()
+        };
+        let lit = |day: Option<f32>, space: f32, flood: f32| {
+            ambient_environment(&world, day, [1.0; 3], space, flood)
+        };
+        let noon = lit(Some(1.0), 0.0, 0.0).unwrap();
+        let midnight = lit(Some(0.065), 0.0, 0.0).unwrap();
+        assert_eq!(noon.up, [0.0, 1.0, 0.0]);
+        // The sky is much dimmer at night, blue by day, and the ground bounce goes with the sun.
+        assert!(noon.sky[2] > 4.0 * midnight.sky[2], "{noon:?} {midnight:?}");
+        assert!(noon.sky[2] > noon.sky[0]);
+        assert!(noon.ground[0] > 4.0 * midnight.ground[0]);
+        // A lit city at night glows warm below, more than the sky above does.
+        let city = lit(Some(0.065), 0.0, 1.0).unwrap();
+        assert!(city.ground[0] > midnight.ground[0] + 0.1);
+        assert!(city.ground[0] > city.ground[2] && city.ground[0] > city.sky[0]);
+        // In space, or with no star, there is none.
+        assert!(lit(Some(1.0), 1.0, 0.0).is_none());
+        assert!(lit(None, 0.0, 0.0).is_none());
+        assert!(ambient_environment(&World::default(), Some(1.0), [1.0; 3], 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_moons_lit_share_follows_its_phase() {
+        let sun = [0.0, 0.0, 1.0];
+        // The eye at the origin, the sun behind the moon: the moon is new.
+        assert!(lit_fraction(sun, [0.0, 0.0, 100.0]) < 0.01);
+        // The sun behind the eye: the moon is full.
+        assert!((lit_fraction(sun, [0.0, 0.0, -100.0]) - 1.0).abs() < 1e-6);
+        // Quarter phase: the sun at a right angle to the eye's line of sight.
+        assert!((lit_fraction([1.0, 0.0, 0.0], [0.0, 0.0, 100.0]) - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -8894,7 +11422,94 @@ mod tests {
         };
         assert!(detail_map(&black).is_none());
     }
+
+    #[test]
+    fn the_head_up_painter_covers_every_pixel_a_shape_reaches() {
+        let (width, height) = (640, 480);
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let white = [255; 3];
+        let shapes = [
+            HudShape::disc([160.0, 79.0], 60.0, white, 1.0),
+            HudShape::circle((300, 20), 55.0, white),
+            HudShape::filled(
+                white,
+                1.0,
+                vec![[-20.0, 10.0], [200.0, 30.0], [40.0, 190.0]],
+            ),
+            HudShape::lines(
+                white,
+                vec![vec![[3.0, 150.0], [310.0, 4.0], [310.0, 100.0]]],
+            ),
+        ];
+        for shape in shapes {
+            let mut drawn = vec![0u32; width * height];
+            draw_hud(std::slice::from_ref(&shape), &mut drawn, width, rect, false);
+            // The same cover, worked out for each pixel of the view on its own.
+            let (sx, sy) = (2.0f32, 2.4f32);
+            let place = |p: &[f32; 2]| [p[0] * sx, p[1] * sy];
+            let half = (sx * shape.width).max(1.0) * 0.5;
+            let fill: Vec<[f32; 2]> = shape.fill.iter().map(place).collect();
+            let edges = || fill.iter().zip(fill.iter().cycle().skip(1));
+            let turn: f32 = edges().map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+            for (index, &pixel) in drawn.iter().enumerate() {
+                let (x, y) = (index % width, index / width);
+                let at = [x as f32 + 0.5, y as f32 + 0.5];
+                let mut cover = 0.0f32;
+                for stroke in &shape.strokes {
+                    for pair in stroke.windows(2) {
+                        let (a, b) = (place(&pair[0]), place(&pair[1]));
+                        let p = [at[0] - a[0], at[1] - a[1]];
+                        let d = [b[0] - a[0], b[1] - a[1]];
+                        let length = d[0] * d[0] + d[1] * d[1];
+                        let t = ((p[0] * d[0] + p[1] * d[1]) / length.max(1e-9)).clamp(0.0, 1.0);
+                        let away = (p[0] - d[0] * t).hypot(p[1] - d[1] * t);
+                        cover = cover.max((half + 0.5 - away).clamp(0.0, 1.0));
+                    }
+                }
+                if !fill.is_empty() {
+                    let inside = edges()
+                        .map(|(a, b)| {
+                            let d = [b[0] - a[0], b[1] - a[1]];
+                            let side = d[0] * (at[1] - a[1]) - d[1] * (at[0] - a[0]);
+                            turn.signum() * side / d[0].hypot(d[1])
+                        })
+                        .fold(f32::MAX, f32::min);
+                    cover = cover.max((inside + 0.5).clamp(0.0, 1.0));
+                }
+                if y >= height * VIEW_ROWS / LOGICAL_HEIGHT {
+                    cover = 0.0;
+                }
+                let wanted = (255.0 * cover) as i32;
+                let got = (pixel & 0xff) as i32;
+                assert!((got - wanted).abs() <= 1, "{x},{y}: {got} for {wanted}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_widest_targeting_box_has_no_tinted_pane() {
+        let panes = |half: f32, strength: f32| {
+            HudShape::reticle([160.5, 79.5], half, [255; 3], strength)
+                .iter()
+                .filter(|shape| !shape.fill.is_empty())
+                .count()
+        };
+        // F1100's widest boxes, at the strength the display gives them.
+        assert_eq!(panes(64.0, 0.45), 0);
+        assert_eq!(panes(127.0, 0.45), 0);
+        for half in [32.0, 63.0] {
+            assert_eq!(panes(half, 0.72), 1, "{half}");
+        }
+        assert_eq!(panes(8.0, 0.93), 1);
+    }
 }
 
+#[path = "intro_logo.rs"]
+pub(crate) mod intro_logo;
 #[path = "intro_mesh.rs"]
 mod intro_mesh;

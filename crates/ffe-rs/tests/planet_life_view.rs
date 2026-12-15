@@ -14,9 +14,121 @@ use ffe_rs::navigation::{Kind, Navigator, NEW_GAME_SHIP};
 use ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT as UNIT;
 use ffe_rs::screen::{Disc, Screen, SystemStation};
 
-fn cache() -> ffe_content::VerifiedCache {
-    ffe_content::read(&std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap())
-        .unwrap()
+fn cache() -> std::sync::Arc<ffe_content::VerifiedCache> {
+    std::sync::Arc::new(
+        ffe_content::read(&std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap())
+            .unwrap(),
+    )
+}
+
+#[test]
+#[ignore = "temporary Hope inspection"]
+fn hope_spawn_inspection() {
+    let cache = cache();
+    let mut nav = Navigator::new_game(&cache, 0).unwrap();
+    nav.set_raised_decks(true);
+    let start = nav.new_game.unwrap();
+    let port = nav.bodies[nav.docked.unwrap()].clone();
+    let planet = nav.bodies[port.parent.unwrap()].clone();
+    let position = start.seat.map(|v| v as f64 / UNIT);
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    scene(&mut screen, &nav);
+    screen.capture = true;
+    screen.stations = SystemStation::all(&nav, 0);
+    let art = ffe_rs::art_source::ArtSource::Folder(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+    );
+    let _ = ffe_rs::modern_props::install(&art);
+    screen.city_models = ffe_rs::modern_city::CityModels::load(&art).map(std::sync::Arc::new);
+    screen.sun = Some(normalise(std::array::from_fn(|k| {
+        (planet.position[k] - port.position[k]) as f64
+    })));
+    let state = Flight {
+        mode: Mode::Flight,
+        position,
+        axes: Some(port.orientation),
+        ship: start.ship,
+        system_flight: true,
+        ..Flight::default()
+    };
+    screen.scenery = settled(
+        &cache,
+        &mut nav,
+        Some(&viewer),
+        position,
+        screen.surface_detail,
+    );
+    let coordinates = |patch: &ffe_rs::navigation::Patch, at: [f64; 2]| {
+        let offset: [f64; 3] = std::array::from_fn(|k| {
+            (patch.origin[k] - position[k]) * 9.7
+                + patch.axes[0][k] * at[0]
+                + patch.axes[2][k] * at[1]
+        });
+        port.orientation.map(|axis| {
+            axis.into_iter()
+                .zip(offset)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+        })
+    };
+    for patch in &screen.scenery {
+        for part in &patch.plan.parts {
+            let [x, y, z] = coordinates(patch, part.at);
+            if !matches!(
+                part.shape,
+                ffe_core::settlement::Shape::Flat | ffe_core::settlement::Shape::Disc
+            ) && (0.0..700.0).contains(&z)
+                && x.abs() < z * 0.48 + 20.0
+            {
+                eprintln!("part {x:.0}/{y:.0}/{z:.0} {part:?}");
+            }
+        }
+        for fitting in &patch.plan.fittings {
+            let [x, y, z] = coordinates(patch, fitting.at);
+            if (0.0..350.0).contains(&z) && x.abs() < z * 0.55 + 20.0 {
+                eprintln!("fitting {x:.0}/{y:.0}/{z:.0} {fitting:?}");
+            }
+        }
+    }
+    let mut gpu = Gpu3d::new();
+    gpu.set_art_source(art);
+    let _ = gpu.set_ffed3d_dir(std::env::var_os("FFED3D_DIR").unwrap().as_ref());
+    for _ in 0..1 {
+        screen.draw(&state, ViewState::default(), Some(&viewer), true, "");
+    }
+    let world = screen.world().unwrap();
+    for parts in world.facility_parts.values() {
+        for child in &parts.children {
+            let [x, y, z] = child.origin;
+            if child.model == 271 {
+                eprintln!(
+                    "model {} at {x:.0}/{y:.0}/{z:.0} rows {:?}",
+                    child.model, child.rows
+                );
+            }
+        }
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("FFED3D_DIR").unwrap())
+        .join("MODELS/271/model.X");
+    let mesh = ffe_convert::xfile::read(&std::fs::read(path).unwrap()).unwrap();
+    for face in &mesh.triangles {
+        if let Some(uv) = face.uvs {
+            let [x, y, z]: [f32; 3] =
+                std::array::from_fn(|k| face.positions.iter().map(|p| p[k]).sum::<f32>() / 3.0);
+            let z = 188.75 - z * 10.0;
+            if z > 0.0 && z < 400.0 && (-204.0 - x * 10.0).abs() < 0.78 * z && y < 15.0 && y > 0.8 {
+                eprintln!(
+                    "atlas {:?}: {:?}",
+                    uv.map(|p| p.map(|x| (x * 1024.0).round())),
+                    face.positions
+                );
+            }
+        }
+    }
+    if std::env::var_os("FFE_SHOT_DIR").is_some() {
+        save_pixels(&modern_pixels(&screen, &mut gpu), "hope-spawn.ppm");
+    }
 }
 
 fn save(screen: &Screen, name: &str) {
@@ -106,6 +218,7 @@ fn scene(screen: &mut Screen, nav: &Navigator) {
             let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
             Disc {
                 system_type: Some(b.system_type),
+                polluted: b.polluted,
                 centre: b.position.map(|v| v as f64 / UNIT),
                 radius: ffe_rs::navigation::surface_radius(b, false),
                 light: b.position.map(|v| (v as f64) / length.sqrt().max(1.0)),
@@ -150,7 +263,7 @@ fn scene(screen: &mut Screen, nav: &Navigator) {
 
 /// The settlements in sight once all their ground has been measured.
 fn settled(
-    cache: &ffe_content::VerifiedCache,
+    cache: &std::sync::Arc<ffe_content::VerifiedCache>,
     nav: &mut Navigator,
     viewer: Option<&ModelViewer>,
     from: [f64; 3],
@@ -170,7 +283,7 @@ fn settled(
 /// `height_m` up, at an `azimuth` round it.
 #[allow(clippy::too_many_arguments)]
 fn look_at_settlement(
-    cache: &ffe_content::VerifiedCache,
+    cache: &std::sync::Arc<ffe_content::VerifiedCache>,
     nav: &mut Navigator,
     viewer: &ModelViewer,
     screen: &mut Screen,
@@ -263,10 +376,24 @@ fn look_at_settlement(
     screen.scenery = settled(cache, nav, Some(viewer), position, screen.surface_detail);
     screen.draw(&state, ViewState::default(), Some(viewer), true, "");
     save(screen, name);
+    let works: Vec<_> = screen
+        .scenery
+        .iter()
+        .flat_map(|p| p.plan.fittings.iter())
+        .filter(|f| f.kind == ffe_core::town_plan::FittingKind::Factory)
+        .collect();
+    for f in &works {
+        println!("  factory at {:?}", f.at);
+    }
     println!(
-        "{name}: class parts {} patches {}",
+        "{name}: class parts {} patches {} factories {} stacks {}",
         patch.built.len(),
-        screen.scenery.len()
+        screen.scenery.len(),
+        works.len(),
+        works
+            .iter()
+            .map(|f| ffe_rs::modern_props::stacks(f).len())
+            .sum::<usize>()
     );
     (patch.built.len(), Some(state))
 }
@@ -829,5 +956,384 @@ fn the_domes_of_airless_worlds_in_the_modern_frame() {
                 patch.port, patch.plan.tier
             );
         }
+    }
+}
+
+/// The sky's and the city's light on the buildings (the launcher's "Sky and city light"):
+/// `FFE_NIGHT=1` puts the star behind the planet and `FFE_AMBIENT=off` turns the light off, to
+/// compare. Frames are `ambient-<on|off>.ppm` in FFE_SHOT_DIR.
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE) and assets/Cities"]
+fn the_air_and_city_light_on_buildings_and_craft() {
+    let cache = cache();
+    let mut nav = Navigator::new_game(&cache, 0).unwrap();
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    scene(&mut screen, &nav);
+    screen.capture = true;
+    let art = ffe_rs::art_source::ArtSource::Folder(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+    );
+    let _ = ffe_rs::modern_props::install(&art);
+    screen.city_models = Some(std::sync::Arc::new(
+        ffe_rs::modern_city::CityModels::load(&art).unwrap(),
+    ));
+    let _ = look_at_settlement(
+        &cache,
+        &mut nav,
+        &viewer,
+        &mut screen,
+        900.0,
+        250.0,
+        1.0,
+        "ambient-source.ppm",
+    );
+    let mut gpu = Gpu3d::new();
+    gpu.set_art_source(art);
+    assert!(gpu.available(), "Modern GPU renderer required");
+    let ambient = std::env::var("FFE_AMBIENT").is_ok_and(|v| v == "off");
+    gpu.set_quality(ffe_rs::quality::Quality {
+        ambient_light: !ambient,
+        ..ffe_rs::quality::Quality::default()
+    });
+    let pixels = modern_pixels(&screen, &mut gpu);
+    save_pixels(
+        &pixels,
+        if ambient {
+            "ambient-off.ppm"
+        } else {
+            "ambient-on.ppm"
+        },
+    );
+}
+
+/// Mars's settlements with FFED3D's art, in Modern, as a player sees them.
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE) and the ffed3d folder"]
+fn mars_in_the_modern_frame() {
+    let cache = cache();
+    let mut nav = Navigator::new_game(&cache, 2).unwrap();
+    let mars = nav
+        .bodies
+        .iter()
+        .position(|body| {
+            body.name
+                .eq_ignore_ascii_case(&std::env::var("FFE_BODY").unwrap_or_else(|_| "Mars".into()))
+        })
+        .unwrap();
+    for port in &mut nav.bodies {
+        if port.kind == Kind::Starport && port.parent != Some(mars) {
+            port.open_air = false;
+        }
+    }
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    scene(&mut screen, &nav);
+    screen.capture = true;
+    let art = ffe_rs::art_source::ArtSource::Folder(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+    );
+    screen.city_models = ffe_rs::modern_city::CityModels::load(&art).map(std::sync::Arc::new);
+    let _ = ffe_rs::modern_props::install(&art);
+    let mut gpu = Gpu3d::new();
+    gpu.set_art_source(art);
+    let ffed3d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffed3d");
+    println!("FFED3D art: {}", gpu.set_ffed3d_dir(&ffed3d));
+    assert!(gpu.available());
+    for (k, (range, height, azimuth)) in [
+        (1_500.0, 400.0, 0.5),
+        (700.0, 150.0, 2.0),
+        (300.0, 60.0, 3.5),
+        (120.0, 25.0, 5.0),
+    ]
+    .iter()
+    .filter(|_| std::env::var_os("FFE_ONLY_CLOSE").is_none())
+    .chain(
+        [(140.0, 35.0, 0.5), (90.0, 25.0, 2.5)]
+            .iter()
+            .filter(|_| std::env::var_os("FFE_ONLY_CLOSE").is_some()),
+    )
+    .enumerate()
+    {
+        let _ = look_at_settlement(
+            &cache,
+            &mut nav,
+            &viewer,
+            &mut screen,
+            *range,
+            *height,
+            *azimuth,
+            &format!("mars-{k}-classic.ppm"),
+        );
+        if k == 2 {
+            // Where the houses are, to aim FFE_FOCUS at.
+            let houses: Vec<_> = screen
+                .scenery
+                .iter()
+                .flat_map(|p| p.built.iter())
+                .filter(|b| b.part.shape == ffe_core::settlement::Shape::Gable)
+                .take(400)
+                .map(|b| b.part.at)
+                .collect();
+            println!(
+                "houses: {} e.g. {:?}",
+                houses.len(),
+                houses.iter().step_by(40).collect::<Vec<_>>()
+            );
+            // Towers the plan has, and those left after the offices replace most.
+            let towers = |parts: &mut dyn Iterator<Item = [f64; 2]>| parts.take(2000).count();
+            let planned = towers(
+                &mut screen
+                    .scenery
+                    .iter()
+                    .flat_map(|p| p.plan.parts.iter())
+                    .filter(|p| {
+                        matches!(
+                            p.shape,
+                            ffe_core::settlement::Shape::Tower | ffe_core::settlement::Shape::Spire
+                        )
+                    })
+                    .map(|p| p.at),
+            );
+            let left = towers(
+                &mut screen
+                    .scenery
+                    .iter()
+                    .flat_map(|p| p.built.iter())
+                    .filter(|b| {
+                        matches!(
+                            b.part.shape,
+                            ffe_core::settlement::Shape::Tower | ffe_core::settlement::Shape::Spire
+                        )
+                    })
+                    .map(|b| b.part.at),
+            );
+            println!("towers planned {planned}, still drawn by the planner {left}");
+            // The newer bought buildings: where each kind stands.
+            use ffe_core::town_plan::FittingKind as Fit;
+            for kind in [
+                Fit::Industrial,
+                Fit::Relay,
+                Fit::Billboard,
+                Fit::Tech,
+                Fit::Hq,
+                Fit::Office,
+            ] {
+                let at: Vec<_> = screen
+                    .scenery
+                    .iter()
+                    .flat_map(|p| p.plan.fittings.iter())
+                    .filter(|f| f.kind == kind)
+                    .map(|f| f.at.map(|v| v.round()))
+                    .collect();
+                println!("{kind:?}: {} at {:?}", at.len(), &at[..at.len().min(4)]);
+            }
+        }
+        if screen.world().is_some() {
+            let pixels = modern_pixels(&screen, &mut gpu);
+            save_pixels(&pixels, &format!("mars-{k}.ppm"));
+        }
+    }
+}
+
+/// The open-air starports of Mars from a few places, with FFED3D's art in Modern.
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE) and the ffed3d folder"]
+fn mars_starports_in_the_modern_frame() {
+    let cache = cache();
+    let mut nav = Navigator::new_game(&cache, 2).unwrap();
+    let mars = nav
+        .bodies
+        .iter()
+        .position(|body| body.name.eq_ignore_ascii_case("Mars"))
+        .unwrap();
+    let ports: Vec<usize> = nav
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.kind == Kind::Starport && b.parent == Some(mars))
+        .map(|(index, _)| index)
+        .collect();
+    println!(
+        "Mars ports: {:?}",
+        ports
+            .iter()
+            .map(|&i| (
+                nav.bodies[i].name.clone(),
+                nav.bodies[i].model,
+                nav.bodies[i].open_air,
+                nav.bodies[i].bays
+            ))
+            .collect::<Vec<_>>()
+    );
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    scene(&mut screen, &nav);
+    screen.stations = ffe_rs::screen::SystemStation::all(&nav, 0);
+    screen.capture = true;
+    let art = ffe_rs::art_source::ArtSource::Folder(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+    );
+    screen.city_models = ffe_rs::modern_city::CityModels::load(&art).map(std::sync::Arc::new);
+    let _ = ffe_rs::modern_props::install(&art);
+    let mut gpu = Gpu3d::new();
+    gpu.set_art_source(art);
+    let ffed3d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffed3d");
+    println!("FFED3D art: {}", gpu.set_ffed3d_dir(&ffed3d));
+    let planet = nav.bodies[mars].clone();
+    let star = nav
+        .bodies
+        .iter()
+        .find(|b| b.kind == Kind::Star)
+        .map(|s| s.position.map(|v| v as f64 / UNIT))
+        .unwrap();
+    for (n, &index) in ports.iter().enumerate() {
+        let port = nav.bodies[index].clone();
+        let planet_up = normalise(std::array::from_fn(|k| {
+            (port.position[k] - planet.position[k]) as f64
+        }));
+        for bay in 0..=port.bays {
+            if let Some(pad) = nav.precise_pad_point(index, bay) {
+                let d: [f64; 3] =
+                    std::array::from_fn(|k| (pad[k] - port.position[k]) as f64 / UNIT * 9.7);
+                let height = d.iter().zip(planet_up).map(|(a, b)| a * b).sum::<f64>();
+                let flat = (d.iter().map(|v| v * v).sum::<f64>() - height * height)
+                    .max(0.0)
+                    .sqrt();
+                let e = normalise(cross(planet_up, [0.0, 0.0, 1.0]));
+                let nn = cross(e, planet_up);
+                let (de, dn) = (
+                    d.iter().zip(e).map(|(a, b)| a * b).sum::<f64>(),
+                    d.iter().zip(nn).map(|(a, b)| a * b).sum::<f64>(),
+                );
+                println!("port {} bay {bay}: {flat:.0} m across ({de:.0} E, {dn:.0} N), {height:.1} m up", port.name);
+            }
+        }
+        // FFE_AT_PAD=n looks at that bay's pad instead of the port's middle.
+        let aim = std::env::var("FFE_AT_PAD")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .and_then(|bay| nav.precise_pad_point(index, bay))
+            .unwrap_or(port.position);
+        let start: [f64; 3] = aim.map(|v| v as f64 / UNIT);
+        let up = normalise(std::array::from_fn(|k| {
+            (port.position[k] - planet.position[k]) as f64
+        }));
+        let east = normalise(cross(up, [0.0, 0.0, 1.0]));
+        let north = cross(east, up);
+        for (k, (range, height, azimuth)) in
+            [(900.0, 500.0, 0.5), (350.0, 120.0, 2.0), (110.0, 18.0, 4.0)]
+                .iter()
+                .enumerate()
+        {
+            let shift = std::env::var("FFE_AZ")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let (sin, cos) = f64::sin_cos(*azimuth + shift);
+            let position: [f64; 3] = std::array::from_fn(|i| {
+                start[i] + ((east[i] * sin + north[i] * cos) * -range + up[i] * height) / 9.7
+            });
+            let forward: [f64; 3] = std::array::from_fn(|i| start[i] - position[i]);
+            let state = Flight {
+                mode: Mode::Flight,
+                position,
+                velocity: [0.0; 3],
+                system_flight: true,
+                ship: NEW_GAME_SHIP,
+                axes: Some(axes(forward, up)),
+                ..Flight::default()
+            };
+            screen.sun = Some(normalise(std::array::from_fn(|i| star[i] - position[i])));
+            screen.scenery = settled(
+                &cache,
+                &mut nav,
+                Some(&viewer),
+                position,
+                screen.surface_detail,
+            );
+            if k == 2 {
+                for patch in &screen.scenery {
+                    let count = |kind| {
+                        patch
+                            .plan
+                            .fittings
+                            .iter()
+                            .filter(|f| f.kind == kind)
+                            .count()
+                    };
+                    if patch.port {
+                        let anchor = patch.origin.map(|v| v * UNIT);
+                        let me = position.map(|v| v * UNIT);
+                        let d: [f64; 3] = std::array::from_fn(|i| (me[i] - anchor[i]) / 1000.0);
+                        let local = [
+                            d.iter().zip(patch.axes[0]).map(|(a, b)| a * b).sum::<f64>(),
+                            d.iter().zip(patch.axes[2]).map(|(a, b)| a * b).sum::<f64>(),
+                        ];
+                        println!("camera in patch frame {local:?}; pads and hangars near it:");
+                        for chunk in patch.floors.iter().filter(|c| {
+                            (c.middle[0] - local[0]).hypot(c.middle[1] - local[1]) < 160.0
+                        }) {
+                            println!(
+                                "   chunk middle {:?} far {} shown {:?} slot {} bounds {:?}",
+                                chunk.middle, chunk.far, chunk.shown, chunk.slot, chunk.mesh.bounds
+                            );
+                        }
+                        for f in patch.plan.fittings.iter().filter(|f| {
+                            matches!(
+                                f.kind,
+                                ffe_core::town_plan::FittingKind::Hangar
+                                    | ffe_core::town_plan::FittingKind::LandingZone
+                            ) && (f.at[0] - local[0]).hypot(f.at[1] - local[1]) < 220.0
+                        }) {
+                            println!("   {:?} at {:?}", f.kind, f.at);
+                        }
+                    }
+                    println!(
+                        "patch port {} : {} hangars, {} landing zones, {} lamps, {} parts",
+                        patch.port,
+                        count(ffe_core::town_plan::FittingKind::Hangar),
+                        count(ffe_core::town_plan::FittingKind::LandingZone),
+                        patch.plan.lamps.len(),
+                        patch.plan.parts.len()
+                    );
+                }
+            }
+            // The ground under a port is levelled from the frame after it is seen.
+            for _ in 0..3 {
+                screen.draw(&state, ViewState::default(), Some(&viewer), true, "");
+                let _ = modern_pixels(&screen, &mut gpu);
+            }
+            if screen.world().is_some() {
+                let pixels = modern_pixels(&screen, &mut gpu);
+                save_pixels(&pixels, &format!("port-{n}-{k}.ppm"));
+            }
+        }
+    }
+}
+
+/// What every surface starport model holds: pieces, landing places and ground.
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE)"]
+fn starport_layouts_inventory() {
+    let cache = cache();
+    let viewer = ModelViewer::new(&cache).unwrap();
+    for model in 81..=96u32 {
+        let (mut models, pads, bare) = ffe_rs::modern_station::port_inventory(&viewer, model, 7);
+        models.sort_unstable();
+        let mut counts: Vec<(u32, usize)> = Vec::new();
+        for m in models {
+            match counts.last_mut() {
+                Some((last, n)) if *last == m => *n += 1,
+                _ => counts.push((m, 1)),
+            }
+        }
+        println!(
+            "port model {model}: bare {bare}, {} pads {:?}, pieces {counts:?}",
+            pads.len(),
+            pads.iter()
+                .map(|p| (p[0].round(), p[1].round()))
+                .collect::<Vec<_>>()
+        );
     }
 }

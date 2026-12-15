@@ -434,6 +434,12 @@ impl MouseAccumulator {
     }
 }
 
+/// Whether mouse steering is live: the middle-button toggle is on, in flight,
+/// with controls enabled. It no longer needs the Modern input preset.
+pub fn modern_mouse_steer(steers: bool, controls_enabled: bool, in_flight: bool) -> bool {
+    steers && controls_enabled && in_flight
+}
+
 /// Whether the original's flight module (module 3) would be the active one, so
 /// F1037 reads the set-speed and steering keys (`DATA_008630 < 0`). The F2
 /// status screen (module 0x0e) and the map (module 2: the galaxy page, and the
@@ -548,6 +554,12 @@ pub fn original_keys(
             right: down(held, Key::Right),
             roll_left: down(held, Key::Q),
             roll_right: down(held, Key::E),
+            // "Mouse always steers" (or the middle-button toggle): the same
+            // F1038 accumulator the Classic right-button hold feeds, without
+            // a button to hold.
+            mouse: mouse.packed(),
+            mouse_enabled: mouse_held,
+            mouse_flip: [!reverse[0], reverse[1]],
             scancodes,
             ..OriginalKeys::default()
         },
@@ -574,14 +586,14 @@ pub fn original_keys(
         std::mem::swap(&mut keys.pitch_down, &mut keys.pitch_up);
     }
     // In the external view the arrows are the camera's, so Modern does not also
-    // steer the ship with them. Classic keeps its own steering keys there.
+    // steer the ship with them. Roll (Q/E) is kept: the camera never uses it,
+    // and a third-person view is unplayable without it. Classic keeps its own
+    // steering keys there.
     if preset == Preset::Modern && view == View::External {
         keys.left = false;
         keys.right = false;
         keys.pitch_down = false;
         keys.pitch_up = false;
-        keys.roll_left = false;
-        keys.roll_right = false;
     }
     keys
 }
@@ -750,6 +762,14 @@ mod tests {
 
     use super::*;
     use crate::prefs::Prefs;
+
+    #[test]
+    fn modern_mouse_steering_needs_the_toggle_and_flight() {
+        assert!(modern_mouse_steer(true, true, true));
+        assert!(!modern_mouse_steer(false, true, true));
+        assert!(!modern_mouse_steer(true, false, true));
+        assert!(!modern_mouse_steer(true, true, false));
+    }
 
     #[test]
     fn the_flight_keys_run_only_while_the_flight_module_shows() {
@@ -956,6 +976,51 @@ mod tests {
         let (pitch, yaw) = turret_mouse(Preset::Classic, mouse);
         assert_eq!((pitch, yaw), (100 * 64, -100 * 64));
         assert_eq!(turret_mouse(Preset::Modern, mouse), (0, 0));
+    }
+
+    #[test]
+    fn the_modern_preset_steers_from_the_mouse_and_rolls_in_the_external_view() {
+        let mut accumulator = MouseAccumulator::default();
+        accumulator.update(MouseSteer {
+            held: true,
+            dx: 40,
+            dy: -12,
+        });
+        let keys = original_keys(
+            Preset::Modern,
+            View::Ship,
+            &[],
+            accumulator,
+            true,
+            [false; 2],
+        );
+        assert!(keys.mouse_enabled);
+        assert_eq!(keys.mouse, accumulator.packed());
+        // The same flips as Classic's default: x negated (F1038), y as it is.
+        assert_eq!(keys.mouse_flip, [true, false]);
+        // The toggle off: the accumulator is ignored.
+        let off = original_keys(
+            Preset::Modern,
+            View::Ship,
+            &[],
+            accumulator,
+            false,
+            [false; 2],
+        );
+        assert!(!off.mouse_enabled);
+        // The external view keeps the mouse (and roll) while its arrows go to the camera.
+        let external = original_keys(
+            Preset::Modern,
+            View::External,
+            &[Key::Right, Key::Up, Key::Q],
+            accumulator,
+            true,
+            [false; 2],
+        );
+        assert!(!external.left && !external.right);
+        assert!(!external.pitch_down && !external.pitch_up);
+        assert!(external.roll_left);
+        assert!(external.mouse_enabled);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+mod debug_cheats;
+
 use ffe_content::fe2_intro;
 use ffe_core::laser;
 use ffe_core::traffic::Reply;
@@ -12,6 +14,7 @@ use ffe_rs::flight::{Flight, STEP};
 use ffe_rs::front_end::{self, Intro, IntroAction, IntroTimeline};
 use ffe_rs::galaxy_map::GalaxyMap;
 use ffe_rs::gameover::GameOver;
+use ffe_rs::glass_dash::bulletin;
 use ffe_rs::hud::PlayerHud;
 use ffe_rs::input;
 use ffe_rs::map_keys::{self, MapAction};
@@ -19,8 +22,7 @@ use ffe_rs::messages::{Channel, Event as LogEvent, Post, Source};
 use ffe_rs::model_lab::ModelLab;
 use ffe_rs::model_viewer::ModelViewer;
 use ffe_rs::navigation::{
-    distance, range_label, refusal, surface_radius, Kind as NavKind, Navigator, Traffic,
-    View as NavView,
+    distance, range_label, refusal, Kind as NavKind, Navigator, Traffic, View as NavView,
 };
 use ffe_rs::original_flight::{Keys as OriginalKeys, OriginalFlight};
 use ffe_rs::outfitting::{self, Limits};
@@ -62,6 +64,7 @@ use std::time::Instant;
 
 /// `enhancement-12`'s marked route: each leg's system code and position.
 type RouteLegs = Vec<(u32, [i32; 3])>;
+type JumpCharge = ffe_rs::enhancements::hyperspace::charge::Charge<RouteLegs>;
 
 /// The frame's F271 writes, in order. `main` only puts source-faithful game
 /// events here; port-only notices stay in `message` and are never shown.
@@ -103,6 +106,10 @@ enum Boot {
 }
 
 struct Options {
+    /// The `` ` `` console: `--debug` without `--no-debug-console`.
+    debug_console: bool,
+    /// `--debug-start`, under `--debug` only: changes to a new game.
+    debug_start: Option<ffe_rs::debug_start::DebugStart>,
     /// `--ffed3d DIR`: an installed FFED3D, whose models and textures the Modern
     /// engine draws with. Default: the `ffed3d` folder in the root, when present.
     ffed3d: Option<PathBuf>,
@@ -204,6 +211,9 @@ fn options() -> Result<Options, String> {
     let mut replay_exit = false;
     let mut prepare_music = false;
     let mut living_dump = false;
+    let mut debug_mode = false;
+    let mut debug_console = true;
+    let mut debug_start = None;
     let mut game: Option<PathBuf> = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -267,6 +277,15 @@ fn options() -> Result<Options, String> {
                 "off" => false,
                 _ => return Err("--accurate-earth must be on or off".to_owned()),
             };
+        } else if arg == "--debug" {
+            debug_mode = true;
+        } else if arg == "--no-debug-console" {
+            debug_console = false;
+        } else if arg == "--debug-start" && debug_start.is_none() {
+            let value = args.next().ok_or("--debug-start requires settings")?;
+            debug_start = Some(ffe_rs::debug_start::DebugStart::parse(
+                &value.to_string_lossy(),
+            )?);
         } else if arg == "--dev" && !dev {
             dev = true;
         } else if arg == "--capture" && capture.is_none() {
@@ -354,7 +373,7 @@ fn options() -> Result<Options, String> {
         Some(root) => root,
         // Beside the executable, else the nearest of up to four parent folders
         // with a `game` folder (so
-        // target\release\ffe-rs.exe finds the checkout).
+        // target\release\ffers.exe finds the checkout).
         None => {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let beside = exe.parent().ok_or("executable has no parent")?.to_owned();
@@ -362,14 +381,23 @@ fn options() -> Result<Options, String> {
                 .ancestors()
                 .take(5)
                 .find(|dir| {
-                    ffe_tools::EXECUTABLE_NAMES
-                        .iter()
-                        .any(|name| dir.join("game").join(name).is_file())
+                    dir.join(ffe_tools::BIN_FILE).is_file()
+                        || ffe_tools::EXECUTABLE_NAMES
+                            .iter()
+                            .any(|name| dir.join("game").join(name).is_file())
                 })
                 .map_or(beside.clone(), Path::to_path_buf)
         }
     };
-    let game = game.unwrap_or_else(|| root.join("game"));
+    // A `game.bin` beside the checkout is the packed game; a `game` folder wins.
+    let game = game.unwrap_or_else(|| {
+        let bin = root.join(ffe_tools::BIN_FILE);
+        if bin.is_file() && !root.join("game").is_dir() {
+            bin
+        } else {
+            root.join("game")
+        }
+    });
     let elite_ii = elite_ii.unwrap_or_else(|| root.join("elite2"));
     let intro = intro.unwrap_or_default();
     let ffed3d = ffed3d.or_else(|| Some(root.join("ffed3d")).filter(|dir| dir.is_dir()));
@@ -402,6 +430,9 @@ fn options() -> Result<Options, String> {
         replay_exit,
         prepare_music,
         living_dump,
+        debug_console: debug_mode && debug_console,
+        // Saved settings do nothing unless the game is in debug mode.
+        debug_start: debug_start.filter(|_| debug_mode),
     })
 }
 
@@ -409,14 +440,15 @@ fn options() -> Result<Options, String> {
 /// fingerprint checks and conversion as `ffe-tools build-data`, about a
 /// quarter of a second). There is no separate cache file to keep in step.
 fn load_content(game: &Path) -> Result<ffe_content::VerifiedCache, String> {
-    if !ffe_tools::EXECUTABLE_NAMES
-        .iter()
-        .any(|name| game.join(name).is_file())
+    if game.is_dir()
+        && !ffe_tools::EXECUTABLE_NAMES
+            .iter()
+            .any(|name| game.join(name).is_file())
     {
         return Err(format!(
             "The Frontier: First Encounters game files were not found in {}.\n\
              Put the game files in a `game` folder beside the checkout (play.bat), or start \
-             the game with --game <folder containing FIRSTENC.EXE>.",
+             the game with --game <folder containing FIRSTENC.EXE, or a game.bin>.",
             game.display()
         ));
     }
@@ -521,12 +553,11 @@ fn import_dos_save(
 /// the galaxy is running and its NPCs persist (`ffe_rs::enhancements::living_galaxy::sidecar`).
 fn living_saved(
     living: Option<&ffe_rs::enhancements::living_galaxy::bridge::Living>,
-    config: &settings::Config,
+    features: settings::Enhancements,
     path: &Path,
     nav: Option<&Navigator>,
 ) {
-    let settings =
-        ffe_rs::enhancements::living_galaxy::Settings::from_config(config, config.enhancements);
+    let settings = ffe_rs::enhancements::living_galaxy::Settings::from_switches(features);
     if let (Some(living), Some(nav), true, true) =
         (living, nav, settings.enabled, settings.persistent)
     {
@@ -695,6 +726,7 @@ fn config_from_prefs(prefs: &Prefs, previous: &settings::Config) -> settings::Co
         // The launcher's start-in-full-screen choice; the in-game toggle is
         // session-only and never written back.
         fullscreen: previous.fullscreen,
+        mouse_steer: prefs.mouse_steer,
         space_colour: prefs.space_colour,
         shape_detail: prefs.shape_detail,
         others: prefs.others,
@@ -703,11 +735,6 @@ fn config_from_prefs(prefs: &Prefs, previous: &settings::Config) -> settings::Co
         songs: prefs.songs,
         station_approach: prefs.station_approach,
         starport_approach: prefs.starport_approach,
-        // The launcher's optional enhancements; the game never edits them, so
-        // saving its own options must not clear them.
-        enhancements: previous.enhancements,
-        living_density: previous.living_density,
-        living_max_ships: previous.living_max_ships,
         font: previous.font.clone(),
         remap: previous.remap.clone(),
     }
@@ -858,14 +885,15 @@ fn write_png(path: &Path, pixels: &[u32], width: usize, height: usize) -> Result
     fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The screen's last frame through Modern graphics at 1920x1440: the upscaled frame and, when
-/// the flight view set faces aside, the GPU 3-D view.
+/// The screen's last frame through Modern graphics at 1920x1200 (16:10, so the
+/// window-filling picture keeps the logical frame's proportions): the upscaled frame and,
+/// when the flight view set faces aside, the GPU 3-D view.
 fn write_modern_png(
     path: &Path,
     screen: &Screen,
     gpu: &mut ffe_rs::modern3d::Gpu3d,
 ) -> Result<(), String> {
-    let (width, height) = (1920, 1440);
+    let (width, height) = (1920, 1200);
     let settings = DisplaySettings {
         graphics: ffe_rs::modern::Graphics::Modern,
         ..DisplaySettings::default()
@@ -920,7 +948,7 @@ fn write_modern_png(
     write_png(path, &target, width, height)
 }
 
-/// The flight frame through Modern graphics' GPU 3-D view (`modern3d`) at 1920x1440, with the
+/// The flight frame through Modern graphics' GPU 3-D view (`modern3d`) at 1920x1200, with the
 /// models set aside; skipped with a note on a machine without a GPU.
 fn write_modern_3d_capture(
     dir: &Path,
@@ -940,7 +968,7 @@ fn write_modern_3d_capture(
         .world()
         .cloned()
         .ok_or("The flight view set nothing aside for the 3-D view")?;
-    let (width, height) = (1920, 1440);
+    let (width, height) = (1920, 1200);
     let settings = DisplaySettings {
         graphics: ffe_rs::modern::Graphics::Modern,
         ..DisplaySettings::default()
@@ -1467,6 +1495,61 @@ fn present_screen(
     presenter.present(window, screen.logical_pixels(), world, settings)
 }
 
+/// The longest the loading screen waits for the towns round the player to be built.
+const STARTUP_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// The longest the first terrain cover may hold the loading screen: a stuck
+/// worker or a tile that never arrives must not hang the game.
+const STARTUP_COVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether the loading screen still has something to wait for: a terrain cover
+/// that has not spent its limit, or towns that have not spent theirs.
+fn keep_loading(pending: bool, more: bool, cover_spent: bool, settle_spent: bool) -> bool {
+    (pending && !cover_spent) || (more && !settle_spent)
+}
+
+fn draw_startup_view(
+    window: &mut display::GameWindow,
+    presenter: &mut Presenter,
+    screen: &mut Screen,
+    loading: bool,
+    mut settle: impl FnMut(&mut Screen) -> bool,
+    mut draw: impl FnMut(&mut Screen) -> Result<(), String>,
+) -> Result<bool, String> {
+    if !loading {
+        draw(screen)?;
+        return Ok(true);
+    }
+    presenter.present_startup_loading(window)?;
+    let began = Instant::now();
+    while window.is_open() {
+        screen.terrain_view_width = window.get_size().0;
+        screen.begin_startup_view();
+        // The towns around the player are planned on their own threads: keep the loading
+        // screen up until their buildings and traffic stand, so they do not appear in view.
+        // `settle` takes what has been planned and says whether more is coming.
+        let more = began.elapsed() < STARTUP_SETTLE_LIMIT && settle(screen);
+        draw(screen)?;
+        // Never hold the game on the loading screen for ever: a terrain cover that
+        // does not arrive (a closed worker, a bad tile) is shown as it is after its
+        // shorter limit, while the towns keep theirs.
+        let pending = screen.startup_view_pending();
+        let cover_spent = began.elapsed() >= STARTUP_COVER_LIMIT;
+        let settle_spent = began.elapsed() >= STARTUP_SETTLE_LIMIT;
+        if keep_loading(pending, more, cover_spent, settle_spent) {
+            presenter.present_startup_loading(window)?;
+            continue;
+        }
+        if pending {
+            eprintln!(
+                "Loading: the first terrain cover did not arrive within {STARTUP_COVER_LIMIT:?}; showing the view."
+            );
+        }
+        presenter.prepare_startup_frame();
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_intro(
     window: &mut display::GameWindow,
@@ -1480,6 +1563,7 @@ fn run_intro(
     session: &mut Session,
     default_start: u8,
     fullscreen: &mut bool,
+    mut startup_loading: bool,
 ) -> Result<IntroExit, String> {
     let intro = Intro::new();
     if let Some(viewer) = scene.as_deref_mut() {
@@ -1503,19 +1587,38 @@ fn run_intro(
         // Modern graphics draw the intro's model on the GPU, as in flight.
         screen.capture =
             display.graphics == ffe_rs::modern::Graphics::Modern && presenter.gpu_available();
-        let drawn = match elite_ii.as_deref_mut() {
-            Some(player) => screen.draw_showcase(player, scene.as_deref(), elite_ii_time as u32),
-            None => screen.draw_intro(scene.as_deref(), tics, version),
-        };
+        let loading = std::mem::take(&mut startup_loading);
+        let drawn = draw_startup_view(
+            window,
+            presenter,
+            screen,
+            loading,
+            |_| false,
+            |screen| {
+                if let Some(player) = elite_ii.as_deref_mut() {
+                    return screen.draw_showcase(player, scene.as_deref(), elite_ii_time as u32);
+                }
+                screen.draw_intro(scene.as_deref(), tics, version)
+            },
+        );
         screen.capture = false;
-        drawn?;
+        if !drawn? {
+            sound.leave_front_end();
+            return Ok(IntroExit::Quit);
+        }
         present_screen(window, presenter, screen, display, true)?;
         for line in presenter.take_art_problems() {
             eprintln!("{line}");
         }
-        let real = last.elapsed().as_secs_f64().min(0.1);
+        let real = if loading {
+            0.0
+        } else {
+            last.elapsed().as_secs_f64().min(0.1)
+        };
         last = Instant::now();
         let inp = session.frame(window, real);
+        // Modern's streamed ground is cut to the window's width, as in flight.
+        screen.terrain_view_width = inp.get_size().0;
         // Alt+Enter is the full-screen toggle here too, as in the game; Enter alone starts
         // it. The window is reopened at once and the rest of this frame's keys are dropped.
         if inp.is_key_pressed(Key::Enter, KeyRepeat::No)
@@ -1622,19 +1725,26 @@ fn run_intro(
 /// Dave Lowe's "Frontier Main Theme" in the song table.
 const ELITE_II_THEME: i16 = 10;
 
-/// The Elite II intro, if it is the one asked for. With the player's copy it is
-/// theirs; without it, or if it will not load, the built-in flight is shown.
+/// The "Frontier" intro, if it is the one asked for: Elite II's, from the player's folder or the
+/// copy beside the game (`fe2_intro::PACK`), or else the built-in flight.
 fn load_elite_ii(
     cache: &std::sync::Arc<ffe_content::VerifiedCache>,
     options: &Options,
+    modern: bool,
 ) -> Option<Showcase> {
     if !options.intro_elite_ii || options.skip_intro {
         return None;
     }
-    match fe2_intro::load(&options.elite_ii).and_then(|intro| EliteIi::new(cache, intro)) {
+    // The built-in flight needs nothing of Elite II's, so a missing intro is not an error.
+    let own = options.elite_ii.exists() || options.root.join(fe2_intro::PACK).exists();
+    match fe2_intro::find(&options.elite_ii, &options.root)
+        .and_then(|intro| EliteIi::new(cache, intro, modern))
+    {
         Ok(player) => Some(Showcase::EliteIi(Box::new(player))),
         Err(error) => {
-            eprintln!("Elite II intro not available ({error}); showing the built-in intro");
+            if own {
+                eprintln!("Elite II intro not available ({error}); showing the built-in intro");
+            }
             Flyby::new(cache.clone())
                 .map(|flyby| Showcase::Flyby(Box::new(flyby)))
                 .map_err(|error| eprintln!("Built-in intro not shown: {error}"))
@@ -1910,22 +2020,53 @@ fn run() -> Result<(), String> {
     let mut living_dumped: Option<u32> = None;
     // The save the next living galaxy is read from (its sidecar), after a load.
     let mut living_source: Option<PathBuf> = None;
+    let headless = options.capture.is_some()
+        || options.capture_planet.is_some()
+        || options.capture_traffic.is_some()
+        || options.capture_prefs.is_some()
+        || options.capture_intro.is_some()
+        || options.capture_start.is_some()
+        || options.capture_gameover.is_some()
+        || options.smoke_frames.is_some();
     let mut request = display::window_request(&prefs.display, prefs.fullscreen);
     let mut window = display::open_window(WINDOW_TITLE, request)?;
     let mut presenter = Presenter::new();
+    let mut startup_loading = !headless
+        && !session.replaying()
+        && prefs.display.graphics == ffe_rs::modern::Graphics::Modern;
+    if startup_loading {
+        presenter.present_startup_loading(&mut window)?;
+    }
     // The engine in use; a switch that fails goes back to it.
     let mut active_graphics = prefs.display.graphics;
     let mut graphics_shortcut_held = false;
     let mut last_thunder = None;
-    // Modern graphics' art, at FFED3D's paths, in order: the owner's replacements
-    // (`assets.bin`, packed from the `assets` folder by the build), then FFED3D's, then the
-    // original's.
+    // The project's art and sounds (`assets`, `asset.bin`). Modern
+    // graphics read it at FFED3D's paths, before FFED3D's and then the original's.
     let (art, line) = ffe_rs::art_source::ArtSource::open(&options.root);
+    // The art the game draws with, file by file: the owner's `assets` first (and
+    // its FFED3D reference copies), then the shipped pack, then the FFED3D
+    // install as the fallback.
+    let model_art = match (&art, &options.ffed3d) {
+        (Some(owner), Some(ffed3d)) => Some(ffe_rs::art_source::ArtSource::overlay([
+            owner.clone(),
+            ffe_rs::art_source::ArtSource::Folder(ffed3d.clone()),
+        ])),
+        (Some(owner), None) => Some(owner.clone()),
+        (None, Some(ffed3d)) => Some(ffe_rs::art_source::ArtSource::Folder(ffed3d.clone())),
+        (None, None) => None,
+    };
     let city_models = art
         .as_ref()
-        .and_then(ffe_rs::modern_city::CityModels::load)
+        .and_then(|art| {
+            ffe_rs::modern_city::CityModels::load_with(art, prefs.display.quality.occlusion)
+        })
         .map(std::sync::Arc::new);
     eprintln!("Modern graphics: {line}");
+    screen.set_local_art(model_art.as_ref());
+    screen.set_ship_art(model_art.clone());
+    screen.load_npc_icons(art.as_ref());
+    screen.set_system_map_art(model_art.as_ref());
     if let Some(line) = art.as_ref().and_then(ffe_rs::modern_props::install) {
         eprintln!("Modern graphics: {line}");
     }
@@ -2000,18 +2141,10 @@ fn run() -> Result<(), String> {
     // Sound effects and music. The original's cues (`F1906`/`F1907`) and songs
     // (`F1902`..`F1904`) are posted from the events below; captures and the
     // smoke test never open a device.
-    let headless = options.capture.is_some()
-        || options.capture_planet.is_some()
-        || options.capture_traffic.is_some()
-        || options.capture_prefs.is_some()
-        || options.capture_intro.is_some()
-        || options.capture_start.is_some()
-        || options.capture_gameover.is_some()
-        || options.smoke_frames.is_some();
     let mut sound = if headless {
         GameAudio::silent(&options.root)
     } else {
-        GameAudio::from_cache(&options.root, &cache)
+        GameAudio::from_cache(&options.root, &cache, art.as_ref())
     };
     sound.apply_prefs(&prefs);
     let mut model_lab = None;
@@ -2072,6 +2205,8 @@ fn run() -> Result<(), String> {
     // cannot produce a jump; the accumulator is `DATA_009188`.
     let mut mouse_point: Option<(i32, i32)> = None;
     let mut right_was_down = false;
+    // Middle mouse toggles Modern mouse steering in flight.
+    let mut middle_was_down = false;
     // Whether the OS cursor is hidden for Classic relative-mouse steering.
     let mut cursor_hidden = false;
     let mut mouse_accumulator = input::MouseAccumulator::default();
@@ -2094,27 +2229,16 @@ fn run() -> Result<(), String> {
     let mut streak_whole = 0.0f64;
     // enhancement-15: H charges the drive for `CHARGE_SECONDS` before the jump: when it
     // began, and the marked route's legs to fly then.
-    let mut jump_charge: Option<(std::time::Instant, RouteLegs)> = None;
+    let mut jump_charge: Option<JumpCharge> = None;
     // enhancement-15: a marked route is flown one star at a time. The legs after the one
     // being charged for wait here; on arriving, the ship lines up on the next and jumps again.
     let mut staged_route: RouteLegs = Vec::new();
     // enhancement-15: the heading the ship turns to (flown for the player) while the drive
     // charges, in the system frame; `None` when there is nothing to line up on.
     let mut jump_aim: Option<[f64; 3]> = None;
-    // enhancement-15: the owner's ramp-up, drone and ramp-down clips, embedded; should they
-    // fail to decode, the original sample plays.
-    let mut streak_sound = ffe_rs::enhancements::hyperspace::sound::HyperspaceSound::new(
-        stored_config
-            .enhancements
-            .hyperspace_streaks
-            .then(ffe_rs::enhancements::hyperspace::sound::Clips::embedded)
-            .and_then(|clips| {
-                clips
-                    .map_err(|error| eprintln!("hyperspace sounds: {error}"))
-                    .ok()
-            }),
-    );
-    let new_hyperspace_sound = streak_sound.ready();
+    // enhancement-15: the owner's ramp-up, drone and ramp-down clips; should they be
+    // missing or fail to decode, the original sample plays.
+    let mut streak_sound = None;
     // F2's status/equipment page (`F1120`, `DATA_008871 & 8`).
     let mut status_page = false;
     // F343's in-flight comms list (F4 or the phone icon away from a dock or pad).
@@ -2126,6 +2250,8 @@ fn run() -> Result<(), String> {
     // F5's console icon (action 0xf5): the parked ship's engines/equipment page. Off by
     // default; the engine and wing clicks work while it is up.
     let mut engines_page = false;
+    // The glass dashboard's wireframes, built once per model.
+    let mut glass_wires = ffe_rs::glass_wire::Wires::default();
     // F2's sub-page: 0 is `F1120`'s ship/equipment page, 1 is F312's profile.
     let mut status_section = 0u8;
     // F283's equipment list scroll (`DATA_008686`).
@@ -2169,6 +2295,7 @@ fn run() -> Result<(), String> {
     let mut issue_clock = 0.0f64;
     // The scripts' menu rows and title as last expanded (key, rows, title).
     let mut script_text_cache: (String, Vec<String>, String) = Default::default();
+    let mut script_bulletin_transmission = String::new();
 
     let mut last_prompt = String::new();
     // `player+0xc6` bit 1: F1008's micrometeorite warning has been given.
@@ -2239,7 +2366,11 @@ fn run() -> Result<(), String> {
         Boot::Sandbox => ffe_rs::navigation::DEFAULT_START_TYPE,
     };
     let mut load_path = options.load.clone();
-    let mut elite_ii = load_elite_ii(&cache, &options);
+    let mut elite_ii = load_elite_ii(
+        &cache,
+        &options,
+        prefs.display.graphics == ffe_rs::modern::Graphics::Modern,
+    );
     if !options.skip_intro
         && !scripts
         && load_path.is_none()
@@ -2257,6 +2388,7 @@ fn run() -> Result<(), String> {
             &mut session,
             chosen_start,
             &mut prefs.fullscreen,
+            startup_loading,
         )? {
             IntroExit::Quit => return Ok(()),
             IntroExit::Start(start_type) => boot = Boot::NewGame(start_type),
@@ -2264,6 +2396,9 @@ fn run() -> Result<(), String> {
         }
         // The intro's Alt+Enter may have changed the window: it is already the one wanted.
         request = display::window_request(&prefs.display, prefs.fullscreen);
+        if startup_loading {
+            presenter.present_startup_loading(&mut window)?;
+        }
     }
     let mut loaded = match &load_path {
         Some(path) => Some(
@@ -2308,14 +2443,27 @@ fn run() -> Result<(), String> {
             Navigator::from_save(&cache, navigation)?
         } else {
             match boot {
-                Boot::NewGame(start_type) => Navigator::new_game(&cache, start_type)?,
+                Boot::NewGame(start_type) => ffe_rs::debug_start::navigator(
+                    &cache,
+                    start_type,
+                    options.debug_start.as_ref(),
+                )?,
                 Boot::Sandbox => Navigator::new(&cache)?,
             }
         },
     );
     if loaded.is_none() {
         if let Some(nav) = nav.as_ref().filter(|nav| nav.new_game.is_some()) {
-            let (new_state, model) = ffe_rs::boot::new_commander(&cache, nav)?;
+            let start = match boot {
+                Boot::NewGame(start_type) => start_type,
+                Boot::Sandbox => ffe_rs::navigation::DEFAULT_START_TYPE,
+            };
+            let (new_state, model) = ffe_rs::debug_start::new_commander(
+                &cache,
+                nav,
+                start,
+                options.debug_start.as_ref(),
+            )?;
             state = new_state;
             original = Some(model);
         }
@@ -2333,8 +2481,9 @@ fn run() -> Result<(), String> {
     }
     // F1910: the initial new game is on a starport pad, so the station bed is
     // requested once. (The original keeps re-sending its volume/pitch.)
+    sound.set_ambient_sounds(settings::Enhancements::for_graphics(active_graphics).ambient_sounds);
     if nav.as_ref().is_some_and(|nav| nav.docked.is_some()) {
-        sound.play(Cue::Station);
+        sound.play_station_ambience(location_ambience(nav.as_ref()).unwrap_or_default());
     }
     // F998's new-game armament (the same four combat words in the type-0 and
     // type-1 arms): one 1MW pulse laser in the front mount, a class-2 drive and
@@ -2458,6 +2607,10 @@ fn run() -> Result<(), String> {
     // The station the ship has just left: its hull is not a wall to the ship
     // until it is clear of the slot (F1088 leaves the player at the station).
     let mut launch_grace: Option<usize> = None;
+    // enhancement-27: the station whose way out the ship is still in, and where the
+    // last docking took hold of the ship.
+    let mut left_station: Option<usize> = None;
+    let mut docking_touch = None;
     // The station screen the commander is on (the services root by default).
     let mut dock = DockState::default();
     // The services board opened from a starport pad's landed view (`0x30`):
@@ -2515,6 +2668,8 @@ fn run() -> Result<(), String> {
     // The default-start capture stops a moment after F1031 clears the pad.
     let mut start_clear_at: Option<usize> = None;
     let mut held_controls = input::HeldControls::default();
+    // How lit the boosters are, eased up and down instead of switching.
+    let mut boost_level = 0.0f32;
     // The CD video being shown, and what decides the next one: F320/F1031's
     // arrival flag (`DATA_005315`, initially set), whether the ship was at a
     // port last frame, and the station screen showing last frame.
@@ -2530,12 +2685,23 @@ fn run() -> Result<(), String> {
         .and_then(|nav| Some((nav.current_system_code(), nav.docked?, nav.new_game?.bay)));
     held_controls.disarm(&window.get_keys());
     let mut enter_was_down = false;
+    let mut debug = debug_cheats::Debug::new(options.debug_console, &options.root, &cache);
     while window.is_open() && !session.should_exit() {
-        // The launcher's optional enhancements are configuration, read at the
-        // frame/input/render boundary; the defaults leave the original path. Those
-        // switched on act only while the engine in use supports them.
-        let enhancements =
-            ffe_rs::enhancements::catalog::active(stored_config.enhancements, active_graphics);
+        let enhancements = settings::Enhancements::for_graphics(active_graphics);
+        let new_hyperspace_sound = enhancements.hyperspace_streaks
+            && streak_sound
+                .get_or_insert_with(|| {
+                    use ffe_rs::enhancements::hyperspace::sound::{Clips, HyperspaceSound};
+                    HyperspaceSound::new(art.as_ref().map(Clips::load).and_then(|clips| {
+                        clips
+                            .map_err(|error| eprintln!("hyperspace sounds: {error}"))
+                            .ok()
+                    }))
+                })
+                .ready();
+        presenter.set_glass(enhancements.glass_dashboard);
+        sound.set_weapon_sounds(enhancements.weapon_sounds);
+        sound.set_ambient_sounds(enhancements.ambient_sounds);
         let real_now = Instant::now();
         let real_dt = real_now.duration_since(last).as_secs_f64().min(0.1);
         last = real_now;
@@ -2552,6 +2718,7 @@ fn run() -> Result<(), String> {
         // recorded. While flying with nothing open, the default keys of every action are taken
         // away so a rebound action no longer answers to its old keys.
         let custom_flying = prefs.custom
+            && !debug.holds_keys()
             && state.mode == ffe_rs::flight::Mode::Flight
             && !prefs.open
             && !paused
@@ -2581,6 +2748,64 @@ fn run() -> Result<(), String> {
             inp.take_graphics_shortcut(enhanced_map.is_none() && system_map.is_none());
         let toggle_graphics = graphics_shortcut && !graphics_shortcut_held;
         graphics_shortcut_held = graphics_shortcut;
+        // The debug console takes its keys before the game sees them.
+        if let Some(line) = debug.input(&mut inp) {
+            let moved = nav.as_mut().map(|nav| {
+                debug.run(
+                    &line,
+                    &mut debug_cheats::World {
+                        cache: &cache,
+                        state: &mut state,
+                        nav,
+                        original: &mut original,
+                        acceleration,
+                        ships: &ships,
+                        art: model_art.as_ref(),
+                    },
+                )
+            });
+            if let Some(mode) = debug.take_weather() {
+                screen.weather_override = mode;
+            }
+            if moved == Some(debug_cheats::Effect::Moved) {
+                // Nothing of the last place goes with the ship.
+                views = ViewState::default();
+                dock = DockState::default();
+                acceleration = 0;
+                if let Some(model) = original.as_mut() {
+                    model.set_time_acceleration(0);
+                }
+                status_page = false;
+                station_eye = false;
+                pad_board = false;
+                engines_page = false;
+                in_transit = None;
+                jump_charge = None;
+                jump_aim = None;
+                route_legs.clear();
+                staged_route.clear();
+                landed_pose = None;
+                launch_grace = None;
+                galaxy = None;
+                parked_galaxy = None;
+                paused = false;
+                fmv_player = None;
+                last_mode = state.mode;
+                was_docked = nav.as_ref().is_some_and(|nav| nav.docked.is_some());
+                accumulator = 0.0;
+            }
+        }
+        if let Some(nav) = nav.as_mut() {
+            debug.before_step(&mut debug_cheats::World {
+                cache: &cache,
+                state: &mut state,
+                nav,
+                original: &mut original,
+                acceleration,
+                ships: &ships,
+                art: model_art.as_ref(),
+            });
+        }
         if !prefs.custom {
             inp.remap(&bindings);
         }
@@ -2611,7 +2836,27 @@ fn run() -> Result<(), String> {
                 model.set_time_acceleration(0);
             }
         }
+        let modern_dogfights = active_graphics == ffe_rs::modern::Graphics::Modern;
+        let dogfight_at_1x = modern_dogfights
+            && nav.as_ref().is_some_and(|nav| {
+                nav.docked.is_none()
+                    && !nav.landed_view()
+                    && nav
+                        .dogfight_threat(ship_position(&original, &state))
+                        .is_some()
+            });
+        if dogfight_at_1x && acceleration != 0 {
+            acceleration = 0;
+            if let Some(model) = original.as_mut() {
+                model.set_time_acceleration(0);
+            }
+        }
         let frame_acceleration = if mission_dialogue { 0 } else { acceleration };
+        if let Some(model) = original.as_mut() {
+            if model.acceleration_step() < frame_acceleration {
+                model.set_time_acceleration(frame_acceleration);
+            }
+        }
         // F1418: this frame's whole milliseconds become the system and
         // accelerated tic deltas once, and every gameplay system below reads
         // that one value (PAR-12).
@@ -2667,6 +2912,7 @@ fn run() -> Result<(), String> {
                         &mut session,
                         chosen_start,
                         &mut prefs.fullscreen,
+                        false,
                     )?
                 } else {
                     IntroExit::Start(chosen_start)
@@ -2676,12 +2922,16 @@ fn run() -> Result<(), String> {
                     IntroExit::Quit => return Ok(()),
                     IntroExit::Start(start_type) => {
                         boot = Boot::NewGame(start_type);
+                        let debug = options.debug_start.as_ref();
                         nav = Some(match boot {
-                            Boot::NewGame(start_type) => Navigator::new_game(&cache, start_type)?,
+                            Boot::NewGame(start_type) => {
+                                ffe_rs::debug_start::navigator(&cache, start_type, debug)?
+                            }
                             Boot::Sandbox => Navigator::new(&cache)?,
                         });
                         let new_nav = nav.as_ref().ok_or("New-game navigation is unavailable.")?;
-                        let (new_state, model) = ffe_rs::boot::new_commander(&cache, new_nav)?;
+                        let (new_state, model) =
+                            ffe_rs::debug_start::new_commander(&cache, new_nav, start_type, debug)?;
                         state = new_state;
                         original = Some(model);
                         // A new commander after GAME OVER starts as the first
@@ -2721,6 +2971,9 @@ fn run() -> Result<(), String> {
                 // Recreate presentation state too: palette/jitter, cached
                 // target marks and the old commander's F271 ring all reset.
                 screen = Screen::new(&cache)?;
+                screen.set_local_art(model_art.as_ref());
+                screen.load_npc_icons(art.as_ref());
+                screen.set_system_map_art(model_art.as_ref());
                 screen.enable_streamed_terrain(cache.clone());
                 log_channel = Channel::default();
                 pending_log = PendingLog::default();
@@ -2752,6 +3005,11 @@ fn run() -> Result<(), String> {
                 status_next = 0;
                 equipment_scroll = 0;
                 in_transit = None;
+                // A charge or route set up before the load belongs to the old game.
+                jump_charge = None;
+                jump_aim = None;
+                route_legs.clear();
+                staged_route.clear();
                 landed_pose = None;
                 gear_warned = false;
                 beam_time = 0.0;
@@ -2775,7 +3033,8 @@ fn run() -> Result<(), String> {
                 );
                 last_mode = state.mode;
                 if nav.as_ref().is_some_and(|nav| nav.docked.is_some()) {
-                    sound.play(Cue::Station);
+                    sound
+                        .play_station_ambience(location_ambience(nav.as_ref()).unwrap_or_default());
                 }
             } else {
                 if let Some(viewer) = gameover_viewer.as_mut() {
@@ -2816,6 +3075,13 @@ fn run() -> Result<(), String> {
             || options.capture_gameover.is_some()
             || options.capture_start.is_some()
             || session.replaying();
+        // Missile beeps: the closest threat to us and our closest missile to
+        // its target. They quicken as either closes.
+        let (incoming, outgoing) = nav
+            .as_ref()
+            .filter(|_| state.mode == ffe_rs::flight::Mode::Flight && !prefs.open && !paused)
+            .map_or((None, None), missile_ranges);
+        sound.missile_ranges(incoming, outgoing);
         sound.tick(std::time::Duration::from_secs_f64(if scripted {
             elapsed
         } else {
@@ -2841,6 +3107,7 @@ fn run() -> Result<(), String> {
             mouse_point = None;
             mouse_was_down = false;
             right_was_down = false;
+            middle_was_down = false;
         }
         let active = inp.is_active();
         let keys_down = inp.get_keys();
@@ -2857,8 +3124,8 @@ fn run() -> Result<(), String> {
             &inp.get_keys_pressed(KeyRepeat::No),
             controls_enabled,
         );
-        // Mouse steering: only the Classic preset's right-button hold moves the
-        // ship (`docs/CONTROLS.md`); the left button stays the console pointer.
+        // Classic supports right-button steering. Either preset can toggle
+        // "Mouse always steers" with the middle button.
         //
         // The movement is counted in real client pixels, the port's stand-in for the
         // mouse counts ("mickeys") the original reads: JJFFE adds the device's raw
@@ -2875,7 +3142,8 @@ fn run() -> Result<(), String> {
         };
         // The mouse's own counts where the window gives them (Windows raw input, the
         // original's mickeys); otherwise the pointer's movement.
-        let (mouse_dx, mouse_dy) = match (inp.raw_mouse_counts(), raw_point, mouse_point) {
+        let raw_mouse_counts = inp.raw_mouse_counts();
+        let (mouse_dx, mouse_dy) = match (raw_mouse_counts, raw_point, mouse_point) {
             (Some(counts), _, _) => counts,
             (None, Some(now), Some(before)) => (now.0 - before.0, now.1 - before.1),
             _ => (0, 0),
@@ -2889,18 +3157,47 @@ fn run() -> Result<(), String> {
             mouse_accumulator.reset();
         }
         right_was_down = right_down;
+        let middle_down = controls_enabled && inp.get_mouse_down(MouseButton::Middle);
+        // The middle button always toggles mouse steering in flight, under any
+        // input preset: on, a left click fires the laser.
+        let mouse_toggled =
+            middle_down && !middle_was_down && state.mode == ffe_rs::flight::Mode::Flight;
+        if mouse_toggled {
+            prefs.mouse_steer = !prefs.mouse_steer;
+            mouse_accumulator.reset();
+            message = format!(
+                "Mouse steering {}.",
+                if prefs.mouse_steer { "on" } else { "off" }
+            );
+        }
+        middle_was_down = middle_down;
+        let toggle_steer = input::modern_mouse_steer(
+            prefs.mouse_steer,
+            controls_enabled,
+            state.mode == ffe_rs::flight::Mode::Flight,
+        );
+        let classic_steer = !prefs.modern && right_down;
         let mouse_steer = input::MouseSteer {
-            held: right_down && !prefs.modern,
-            dx: if mouse_pressed { 0 } else { mouse_dx },
-            dy: if mouse_pressed { 0 } else { mouse_dy },
+            held: toggle_steer || classic_steer,
+            dx: if mouse_pressed || mouse_toggled {
+                0
+            } else {
+                mouse_dx
+            },
+            dy: if mouse_pressed || mouse_toggled {
+                0
+            } else {
+                mouse_dy
+            },
         };
+        let mouse_flight = mouse_steer.held && state.mode == ffe_rs::flight::Mode::Flight;
         mouse_accumulator.update(mouse_steer);
-        // Classic relative-mouse steering: hide the cursor and re-centre it each
-        // held frame so it cannot reach the window edge and stop the turn. The
-        // cursor is restored as soon as the hold (or Classic) ends.
-        let capture_mouse =
-            !prefs.modern && right_down && state.mode == ffe_rs::flight::Mode::Flight;
-        if capture_mouse {
+        let recenter_mouse = (debug.looking() && active)
+            || (classic_steer && state.mode == ffe_rs::flight::Mode::Flight)
+            || (toggle_steer && raw_mouse_counts.is_none());
+        window.confine_cursor(toggle_steer && !session.replaying());
+        let hide_pointer = recenter_mouse || toggle_steer;
+        if hide_pointer {
             if !cursor_hidden {
                 window.set_cursor_visibility(false);
                 cursor_hidden = true;
@@ -2911,7 +3208,7 @@ fn run() -> Result<(), String> {
             // point makes every frame read the same offset as movement, and the
             // ship turns by itself ("RMB rotates ship constantly"). A replay
             // keeps the recorded positions.
-            if !session.replaying() {
+            if recenter_mouse && !session.replaying() {
                 if let Some((x, y)) = window.warp_cursor_to_center() {
                     mouse_point = Some((x.round() as i32, y.round() as i32));
                 }
@@ -2946,7 +3243,45 @@ fn run() -> Result<(), String> {
         // tombstone ends by returning to the front end (the intro's choices).
         if let Some(value) = state.death.as_mut() {
             if value.phase == death::DeathPhase::Exploding {
-                views.external.yaw = death::orbit_yaw(views.external.yaw, elapsed);
+                // Modern over a planet: the orbit swings the eye under the ground
+                // (the surface curves up with distance), so look down from above
+                // and pull slowly back instead. Classic and space keep F1107's
+                // orbit.
+                let at = value
+                    .reference
+                    .map_or(state.position, |reference| reference.position);
+                let altitude = nav.as_ref().and_then(|nav| {
+                    nav.bodies
+                        .iter()
+                        .filter(|body| {
+                            matches!(
+                                body.kind,
+                                ffe_rs::navigation::Kind::Planet | ffe_rs::navigation::Kind::Moon
+                            )
+                        })
+                        .map(|body| {
+                            let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
+                            let centre: [f64; 3] = body.position.map(|v| v as f64 / unit);
+                            let radius = body.inner_radius as f64 / unit;
+                            let away = (0..3)
+                                .map(|k| (at[k] - centre[k]).powi(2))
+                                .sum::<f64>()
+                                .sqrt();
+                            away - radius
+                        })
+                        .min_by(f64::total_cmp)
+                });
+                // About 10 km: close enough that the orbit can cut the surface.
+                let near_ground = altitude.is_some_and(|altitude| altitude < 1_030.0);
+                if active_graphics == ffe_rs::modern::Graphics::Modern && near_ground {
+                    views.lock_external = true;
+                    views.external.pitch = 0x3000;
+                    // Slow zoom out: the distance grows by e in six seconds.
+                    let grow = (f64::from(views.external.distance).abs() * elapsed / 6.0) as i32;
+                    views.external.distance = views.external.distance.saturating_sub(grow);
+                } else {
+                    views.external.yaw = death::orbit_yaw(views.external.yaw, elapsed);
+                }
             }
             value.tick(elapsed);
         }
@@ -2994,6 +3329,13 @@ fn run() -> Result<(), String> {
         // so the first paused frame drew the planet one frame ahead of the ship:
         // on a moving planet the eye ended up under the ground. Every simulation
         // gate from here to the draw reads this frame-start value instead.
+        // A station's screens (the board, market, yard, map) never pause: a pause
+        // left on there froze the board's buttons, and Escape, P and the meter's
+        // pause key are ignored while docked or on a pad board.
+        if state.mode == ffe_rs::flight::Mode::Docked || pad_board {
+            paused = false;
+        }
+        let at_station = state.mode == ffe_rs::flight::Mode::Docked || pad_board;
         let sim_paused = paused;
         // F120 holds the game clock while a CD video plays (`DATA_007706 = 0`).
         if clock_runs(
@@ -3004,6 +3346,10 @@ fn run() -> Result<(), String> {
             model_lab.is_some(),
             model_viewer.is_some(),
         ) {
+            // enhancement-15: the drive charges in game-clock frames only.
+            if let Some(charge) = jump_charge.as_mut() {
+                charge.advance(elapsed);
+            }
             let clock_before = nav.as_ref().map(|nav| nav.clock);
             if let Some(nav) = nav.as_mut() {
                 // enhancement-7: the mission fixes are read at the frame
@@ -3012,6 +3358,11 @@ fn run() -> Result<(), String> {
                 // enhancement-21: living ships give way to the player at
                 // traffic control.
                 nav.living_gives_way = enhancements.living_galaxy;
+                // enhancement-30: a refused clearance request stays queued and
+                // is asked again as time runs.
+                nav.docking_queue = enhancements.docking_queue;
+                // Modern-only pirate outposts in lawless systems with no port.
+                nav.pirate_outposts = prefs.display.graphics == ffe_rs::modern::Graphics::Modern;
                 // Docking Options: the approach distances, for both autopilot
                 // paths (index 0 keeps F741's own offset words).
                 nav.station_approach_km = (prefs.station_approach > 0)
@@ -3223,14 +3574,16 @@ fn run() -> Result<(), String> {
             }
         }
         // enhancement-15: the ramp-up, drone and ramp-down clips follow the transit's clock.
-        streak_sound.update(
-            sound.audio_mut(),
-            jump_charge.is_some() && enhancements.hyperspace_streaks,
-            nav.as_ref()
-                .and_then(|nav| nav.transit)
-                .filter(|_| enhancements.hyperspace_streaks)
-                .map(|transit| transit.real_seconds()),
-        );
+        if let Some(streak_sound) = streak_sound.as_mut() {
+            streak_sound.update(
+                sound.audio_mut(),
+                jump_charge.is_some() && enhancements.hyperspace_streaks,
+                nav.as_ref()
+                    .and_then(|nav| nav.transit)
+                    .filter(|_| enhancements.hyperspace_streaks)
+                    .map(|transit| transit.real_seconds()),
+            );
+        }
         // F1094: the jump time has run out. Mode 0 again at 1x (F217), the ship
         // moving at 0x71b7 (along its nose, EXP-065); the system's traffic
         // arrives with it, and F1094 leaves the exit cloud (model 0x9a, AI
@@ -3287,7 +3640,7 @@ fn run() -> Result<(), String> {
                             jump_aim = original
                                 .as_ref()
                                 .and_then(|model| jump_heading_for(nav, model, &legs));
-                            jump_charge = Some((std::time::Instant::now(), legs));
+                            jump_charge = Some(JumpCharge::new(legs));
                             let name = nav
                                 .system_name_for(next.0)
                                 .map_or_else(|| "the next star".to_owned(), str::to_owned);
@@ -3409,7 +3762,7 @@ fn run() -> Result<(), String> {
             && prefs.naming.is_none()
             && (pressed(Key::Escape) || (capture_start && matches!(frames, 10 | 20 | 30)))
         {
-            match ffe_rs::prefs::escape_action(prefs.open, paused) {
+            match ffe_rs::prefs::escape_action(prefs.open, paused || at_station) {
                 ffe_rs::prefs::Escape::Pause => {
                     paused = true;
                     message = "Paused. Escape again for the preference pages.".to_owned();
@@ -3452,7 +3805,25 @@ fn run() -> Result<(), String> {
                 }
             }
             if let Some((x, y)) = edge_point {
-                menu_action = prefs.click(x, y);
+                if prefs.display.graphics == ffe_rs::modern::Graphics::Modern {
+                    use ffe_rs::glass_dash::menu::{Hit, Menu};
+                    match Menu::of(&prefs).click(x, y) {
+                        Some(Hit::Row { index, action }) => {
+                            prefs.selected = index;
+                            prefs.keyboard = false;
+                            menu_action = prefs.apply(action);
+                        }
+                        Some(Hit::Song(index)) => {
+                            if let Some(song) = prefs.songs.get_mut(index) {
+                                *song = !*song;
+                            }
+                        }
+                        Some(Hit::Rename) => prefs.naming = Some(String::new()),
+                        None => {}
+                    }
+                } else {
+                    menu_action = prefs.click(x, y);
+                }
             }
             match menu_action {
                 Activate::Quit => return Ok(()),
@@ -3480,7 +3851,7 @@ fn run() -> Result<(), String> {
                         );
                         match saves::save_named(&save_dir, &name, &save) {
                             Ok(path) => {
-                                living_saved(living.as_ref(), &stored_config, &path, nav.as_ref());
+                                living_saved(living.as_ref(), enhancements, &path, nav.as_ref());
                                 message = format!(
                                     "Saved {}.",
                                     path.file_name().unwrap_or_default().to_string_lossy()
@@ -3527,6 +3898,11 @@ fn run() -> Result<(), String> {
                             Ok(()) => {
                                 living = None;
                                 living_source = Some(path.clone());
+                                // A charge or route set up before the load belongs to the old game.
+                                jump_charge = None;
+                                jump_aim = None;
+                                route_legs.clear();
+                                staged_route.clear();
                                 prefs.open = false;
                                 views = ViewState::default();
                                 gameover = None;
@@ -3575,9 +3951,11 @@ fn run() -> Result<(), String> {
                         &mut session,
                         frame.tics,
                     )? {
-                        let new_nav =
-                            Navigator::new_game(&cache, ffe_rs::navigation::DEFAULT_START_TYPE)?;
-                        let (new_state, model) = ffe_rs::boot::new_commander(&cache, &new_nav)?;
+                        let start = ffe_rs::navigation::DEFAULT_START_TYPE;
+                        let debug = options.debug_start.as_ref();
+                        let new_nav = ffe_rs::debug_start::navigator(&cache, start, debug)?;
+                        let (new_state, model) =
+                            ffe_rs::debug_start::new_commander(&cache, &new_nav, start, debug)?;
                         state = new_state;
                         nav = Some(new_nav);
                         original = Some(model);
@@ -3591,6 +3969,9 @@ fn run() -> Result<(), String> {
                         gameover_viewer = None;
                         status_page = false;
                         screen = Screen::new(&cache)?;
+                        screen.set_local_art(model_art.as_ref());
+                        screen.load_npc_icons(art.as_ref());
+                        screen.set_system_map_art(model_art.as_ref());
                         screen.enable_streamed_terrain(cache.clone());
                         log_channel = Channel::default();
                         pending_log = PendingLog::default();
@@ -3622,6 +4003,11 @@ fn run() -> Result<(), String> {
                         status_next = 0;
                         equipment_scroll = 0;
                         in_transit = None;
+                        // A charge or route set up before the load belongs to the old game.
+                        jump_charge = None;
+                        jump_aim = None;
+                        route_legs.clear();
+                        staged_route.clear();
                         landed_pose = None;
                         gear_warned = false;
                         beam_time = 0.0;
@@ -3646,6 +4032,10 @@ fn run() -> Result<(), String> {
                             &mut right_was_down,
                         );
                         last_mode = state.mode;
+                        // The new commander is a fresh start: show the loading card
+                        // while its first view and towns settle, as at boot.
+                        startup_loading =
+                            prefs.display.graphics == ffe_rs::modern::Graphics::Modern;
                     }
                 }
                 Activate::None => {}
@@ -3659,6 +4049,12 @@ fn run() -> Result<(), String> {
             // Consume the mouse-down edge while the pages are open; the page
             // loop returns before the flight loop's edge bookkeeping.
             mouse_was_down = mouse_down;
+            presenter.set_pointer(
+                inp.get_unscaled_mouse_pos(MouseMode::Pass)
+                    .and_then(|(x, y)| {
+                        display::logical_point(&prefs.display, x, y, inp.get_size())
+                    }),
+            );
             screen.draw_prefs(&prefs);
             if let Some(dir) = &options.capture_start {
                 if frames % 10 == 0 {
@@ -3689,11 +4085,17 @@ fn run() -> Result<(), String> {
             last = Instant::now();
             continue;
         }
+        // Docked, the galaxy map is a viewer for planning a route; its clicks count.
+        let docked_map_open = state.mode == ffe_rs::flight::Mode::Docked
+            && nav.as_ref().is_some_and(|nav| nav.view != NavView::Closed);
+        // With the mouse steering, the left button is the trigger: it must not
+        // also pick a console button or list row.
         let click_point = if active
             && !death_control
+            && !mouse_flight
             && mouse_down
             && !mouse_was_down
-            && state.mode == ffe_rs::flight::Mode::Flight
+            && (state.mode == ffe_rs::flight::Mode::Flight || docked_map_open)
             && model_lab.is_none()
             && model_viewer.is_none()
         {
@@ -3705,6 +4107,7 @@ fn run() -> Result<(), String> {
         };
         let console_click = if active
             && !death_control
+            && !mouse_flight
             && mouse_down
             && !mouse_was_down
             && model_lab.is_none()
@@ -3764,6 +4167,14 @@ fn run() -> Result<(), String> {
         // already this frame's state by then.
         let mouse_edge = mouse_down && !mouse_was_down;
         mouse_was_down = mouse_down;
+        // The glass dashboard's thrust lever, held with the left button: it presses the
+        // speed-up or slow-down key for as long as it is pushed.
+        let glass_lever = presenter.glass_lever(
+            inp.get_unscaled_mouse_pos(MouseMode::Pass)
+                .and_then(|(_, y)| display::logical_row(&prefs.display, y, inp.get_size())),
+            active && !death_control && mouse_down,
+        );
+        let mut glass_thrust = glass_lever;
         // The acceleration meter and the screen buttons: the 6 7 8 9 0 keys give the
         // meter's steps as the original's FUNC_000208 maps them.
         let digit_step = [
@@ -3774,7 +4185,14 @@ fn run() -> Result<(), String> {
             (Key::Key0, '0'),
         ]
         .into_iter()
-        .find(|(key, _)| pressed(*key))
+        .find(|(key, digit)| {
+            let station_row = pad_board
+                && matches!(*digit, '6'..='8')
+                && enhancements.glass_dashboard
+                && prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+                && (*digit as usize - '0' as usize) <= bulletin::visible(dock.screen);
+            pressed(*key) && !station_row
+        })
         .and_then(|(_, digit)| acceleration_for_digit(digit))
         .filter(|_| {
             active
@@ -3796,12 +4214,17 @@ fn run() -> Result<(), String> {
                 paused = false;
                 held_controls.disarm(&keys_down);
             }
-            let step = requested;
+            let step = if dogfight_at_1x { 0 } else { requested };
             acceleration = step;
             // F208: a 10x..10000x selection pulls F152's marker back one event.
             state.combat.select_acceleration(step);
             if let Some(model) = original.as_mut() {
-                model.set_time_acceleration(step);
+                // Slowing applies at once. A faster step waits for the next frame, when
+                // the world clock takes it too: the ship flown ahead of the planets by
+                // one 10000x frame met them minutes out of place.
+                if step < model.acceleration_step() {
+                    model.set_time_acceleration(step);
+                }
                 message = format!("Time acceleration {}.", ACCELERATION_NAMES[step]);
             } else {
                 message = format!(
@@ -3810,7 +4233,7 @@ fn run() -> Result<(), String> {
                 );
             }
         }
-        if console_click == Some(Click::Pause) {
+        if console_click == Some(Click::Pause) && !at_station {
             paused = !paused;
             held_controls.disarm(&keys_down);
             message = if paused { "Paused." } else { "Resumed." }.to_owned();
@@ -3823,7 +4246,10 @@ fn run() -> Result<(), String> {
         // F1 returns to the view that was showing.
         let mut map_left = false;
         if active
-            && state.mode == ffe_rs::flight::Mode::Flight
+            && matches!(
+                state.mode,
+                ffe_rs::flight::Mode::Flight | ffe_rs::flight::Mode::Docked
+            )
             && model_lab.is_none()
             && model_viewer.is_none()
         {
@@ -4231,9 +4657,18 @@ fn run() -> Result<(), String> {
         // F1056 through `DATA_007258`: a click on the F5 page's ship diagram is
         // the action of the area under it (E.C.M., bomb, analyser display,
         // camera/mining, target, chaff or a missile pylon).
+        // The glass dashboard shows the F5 page's missiles and systems all the time and has
+        // no F5 key, so it sends those actions itself and the page is never swapped.
+        let glass_on = enhancements.glass_dashboard
+            && prefs.display.graphics == ffe_rs::modern::Graphics::Modern;
+        if glass_on {
+            engines_page = false;
+        }
+        let glass_action = presenter.take_glass_action();
         let f5_click = click_point
             .filter(|_| engines_page)
-            .and_then(|(x, y)| ffe_rs::combat::f5_action(x, y));
+            .and_then(|(x, y)| ffe_rs::combat::f5_action(x, y))
+            .or(glass_action.filter(|_| active && !death_control));
         if active && !death_control {
             let shift_down = inp.is_key_down(Key::LeftShift) || inp.is_key_down(Key::RightShift);
             let ctrl_down = inp.is_key_down(Key::LeftCtrl) || inp.is_key_down(Key::RightCtrl);
@@ -4336,12 +4771,17 @@ fn run() -> Result<(), String> {
             }
             // Navigation: G the galaxy, N the places list, Up/Down choose, Enter
             // flies to the body (or jumps to the system), Backspace stops the autopilot.
+            // Docked the block serves only the galaxy map, to plan a route (see
+            // `docked_nav` below); the lift sequences and the status page keep their own input.
+            let docked_nav_ok = state.mode == ffe_rs::flight::Mode::Docked
+                && !status_page
+                && nav.as_ref().is_some_and(|nav| nav.sequence.is_none());
             if let Some(nav) = nav.as_mut().filter(|_| {
-                state.mode == ffe_rs::flight::Mode::Flight
-                    && !pad_board
+                ((state.mode == ffe_rs::flight::Mode::Flight && !pad_board) || docked_nav_ok)
                     && model_lab.is_none()
                     && model_viewer.is_none()
             }) {
+                let docked_nav = state.mode == ffe_rs::flight::Mode::Docked;
                 // The console icons: the map button (F3) lists the systems, the
                 // navigation computer lists this system, the H icon hyperspaces.
                 let toggle = |nav: &mut ffe_rs::navigation::Navigator, view| {
@@ -4354,10 +4794,11 @@ fn run() -> Result<(), String> {
                 // The console's navigation-computer icon (`n`): the original's
                 // list of the system's stations and starports. The key is `n`
                 // (action 0x6e, ffe.asm 78415/78537).
-                if (pressed(Key::N)
-                    && has_navigation_computer
-                    && !(nav.view == NavView::Galaxy && galaxy.is_some()))
-                    || console_click == Some(Click::Navigation)
+                if !docked_nav
+                    && ((pressed(Key::N)
+                        && has_navigation_computer
+                        && !(nav.view == NavView::Galaxy && galaxy.is_some()))
+                        || console_click == Some(Click::Navigation))
                 {
                     toggle(nav, NavView::Places);
                     held_controls.disarm(&keys_down);
@@ -4514,15 +4955,16 @@ fn run() -> Result<(), String> {
                     let click_action = console_click.and_then(map_keys::click);
                     // F5 and F7-F10 are the galaxy map's own pages: the page
                     // closes and the galaxy map takes the key this frame.
-                    if [Key::F5, Key::F7, Key::F8, Key::F9, Key::F10]
+                    if [Key::F5, Key::F7, Key::F9, Key::F10]
                         .into_iter()
                         .any(&pressed)
+                        || (prefs.display.graphics != ffe_rs::modern::Graphics::Modern
+                            && (pressed(Key::F8) || click_action == Some(MapAction::Picture)))
                         || matches!(
                             click_action,
                             Some(
                                 MapAction::Page
                                     | MapAction::Details
-                                    | MapAction::Picture
                                     | MapAction::Next
                                     | MapAction::Previous
                             )
@@ -5005,6 +5447,11 @@ fn run() -> Result<(), String> {
                         }
                     }
                     for action in actions {
+                        if action == MapAction::Picture
+                            && prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+                        {
+                            continue;
+                        }
                         // Any other screen than the star's own pages puts them back
                         // on the current system.
                         if enhanced
@@ -5052,9 +5499,10 @@ fn run() -> Result<(), String> {
                             MapAction::Page => {
                                 map_console = ffe_rs::console::MapConsole::default();
                                 map_page = None;
-                                message = "Map controls: F6 select, F7 details, F8 picture, \
-                                       F9/F10 next/previous, F11/F12 zoom."
-                                    .to_owned();
+                                message = if prefs.display.graphics == ffe_rs::modern::Graphics::Modern {
+                                    "Map controls: F7 details, F9 trade, F10 government, F11/F12 zoom."
+                                } else { "Map controls: F6 select, F7 details, F8 picture, F9/F10 next/previous, F11/F12 zoom." }
+                                .to_owned();
                             }
                             action => {
                                 // F6 returns from a page to the map; F7 is the
@@ -5219,6 +5667,7 @@ fn run() -> Result<(), String> {
                 // requested): the whole lamp (0x49) toggles the autopilot; the
                 // original's upper half (24,158..166) is the `t` target button.
                 let lamp_click = !engines_page
+                    && !docked_nav
                     && !status_page
                     && (click_point.and_then(|(x, y)| ffe_rs::console::systems_click(x, y))
                         == Some(ffe_rs::console::SystemsClick::Autopilot)
@@ -5226,10 +5675,13 @@ fn run() -> Result<(), String> {
                 let autopilot_off_click = lamp_click && nav.autopilot_engaged();
                 let autopilot_on_click = lamp_click && !nav.autopilot_engaged();
                 let jump_icon = !engines_page
+                    && !docked_nav
                     && !status_page
                     && click_point.and_then(|(x, y)| ffe_rs::console::systems_click(x, y))
                         == Some(ffe_rs::console::SystemsClick::Hyperspace);
-                if pressed(Key::H) || jump_icon || console_click == Some(Click::Hyperspace) {
+                if !docked_nav
+                    && (pressed(Key::H) || jump_icon || console_click == Some(Click::Hyperspace))
+                {
                     if let Some(route) = enhancements
                         .enhanced_galaxy_map
                         .then(|| {
@@ -5280,7 +5732,22 @@ fn run() -> Result<(), String> {
                         let row = match nav.view {
                             NavView::System => Screen::nav_row(x, y).filter(|row| *row < count),
                             NavView::Places => {
-                                if prefs.display.graphics == ffe_rs::modern::Graphics::Modern {
+                                if glass_on {
+                                    // The glass projection draws its own rows
+                                    // (`places_projection`); pick with its layout.
+                                    let panel = places_projection(
+                                        nav.system_name(),
+                                        &nav.lines(ship_position(&original, &state)),
+                                        nav.selected,
+                                    );
+                                    ffe_rs::glass_dash::projection::click(
+                                        prefs.display.rect(inp.get_size()),
+                                        &panel,
+                                        x,
+                                        y,
+                                    )
+                                } else if prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+                                {
                                     Screen::modern_place_row(x, y)
                                 } else {
                                     Screen::place_row(x, y)
@@ -5345,29 +5812,33 @@ fn run() -> Result<(), String> {
                             jump_aim = original
                                 .as_ref()
                                 .and_then(|model| jump_heading_for(nav, model, &legs));
-                            jump_charge = Some((std::time::Instant::now(), legs));
+                            jump_charge = Some(JumpCharge::new(legs));
                             message =
                                 "Hyperdrive charging: aligning with the destination.".to_owned();
                         }
-                    } else if jump_charge.as_ref().is_some_and(|(at, _)| {
-                        let waited = at.elapsed().as_secs_f64();
-                        waited >= ffe_rs::enhancements::hyperspace::streaks::CHARGE_SECONDS
-                            && (jump_aim.is_none_or(|aim| {
-                                original.as_ref().is_none_or(|model| {
-                                    ffe_rs::enhancements::hyperspace::heading::aligned(
-                                        nose_of(model),
-                                        aim,
-                                    )
-                                })
-                            }) || waited
-                                >= ffe_rs::enhancements::hyperspace::streaks::ALIGN_GIVE_UP_SECONDS)
+                    } else if jump_charge.as_ref().is_some_and(|charge| {
+                        charge.ready(jump_aim.is_none_or(|aim| {
+                            original.as_ref().is_none_or(|model| {
+                                ffe_rs::enhancements::hyperspace::heading::aligned(
+                                    nose_of(model),
+                                    aim,
+                                )
+                            })
+                        }))
                     }) {
-                        if let Some((_, legs)) = jump_charge.take() {
+                        if let Some(JumpCharge { legs, .. }) = jump_charge.take() {
                             route_legs = legs;
                             jump_aim = None;
                             hyperspace = true;
                         }
                     }
+                }
+                if docked_nav && (hyperspace || engage) {
+                    // A route is planned docked, never flown from the berth.
+                    hyperspace = false;
+                    engage = false;
+                    message =
+                        "Launch first: the hyperdrive and autopilot work in flight.".to_owned();
                 }
                 if hyperspace || engage {
                     held_controls.disarm(&keys_down);
@@ -5465,6 +5936,16 @@ fn run() -> Result<(), String> {
                             Err(error) => {
                                 staged_route.clear();
                                 message = format!("Jump refused: {error}");
+                                // The status line is not drawn, so a refusal after the
+                                // drive had charged looked like a jump that never came.
+                                // A script's veto has no text of its own.
+                                if !error.is_empty() {
+                                    pending_log.add(Source::Navigation, message.clone());
+                                    eprintln!(
+                                        "{message} (altitude {}, takeoff {:?})",
+                                        nav.altitude, nav.takeoff
+                                    );
+                                }
                             }
                         }
                     } else if let Some(body) = nav.engage() {
@@ -5473,9 +5954,10 @@ fn run() -> Result<(), String> {
                         nav.view = NavView::Closed;
                     }
                 }
-                if pressed(Key::Backspace)
-                    || console_click == Some(Click::AutopilotOff)
-                    || autopilot_off_click
+                if !docked_nav
+                    && (pressed(Key::Backspace)
+                        || console_click == Some(Click::AutopilotOff)
+                        || autopilot_off_click)
                 {
                     // F1018: leave the autopilot and drop the set speed to
                     // DATA_008866 (0), so the ship brakes instead of coasting on
@@ -5498,7 +5980,7 @@ fn run() -> Result<(), String> {
                 if npc_capsule_click && nav.view == NavView::Places {
                     nav.view = NavView::Closed;
                 }
-                if nav.view == NavView::Closed {
+                if nav.view == NavView::Closed && !docked_nav {
                     let ship = ship_position(&original, &state);
                     // enhancement-10: the port-only NPC targeting button opens
                     // the nearest-first list of ships in F1109's range band.
@@ -5557,14 +6039,24 @@ fn run() -> Result<(), String> {
                                     unit,
                                     names.as_ref(),
                                 );
-                                if let Some(label) =
+                                // The glass projection lays its rows out itself;
+                                // the classic list keeps F1099's grid.
+                                let picked = if glass_on {
+                                    let panel = ships_projection(&rows, combat_labels_selection);
+                                    ffe_rs::glass_dash::projection::click(
+                                        prefs.display.rect(inp.get_size()),
+                                        &panel,
+                                        x,
+                                        y,
+                                    )
+                                } else {
                                     ffe_rs::enhancements::targeting_computer::npc_row(
                                         x,
                                         y,
                                         rows.len(),
                                     )
-                                    .and_then(|index| rows.get(index))
-                                {
+                                };
+                                if let Some(label) = picked.and_then(|index| rows.get(index)) {
                                     let (id, name) = (label.ship, label.name.clone());
                                     nav.locked = None;
                                     if nav.lock_ship(id).is_some() {
@@ -5590,7 +6082,16 @@ fn run() -> Result<(), String> {
                     {
                         let back =
                             inp.is_key_down(Key::LeftShift) || inp.is_key_down(Key::RightShift);
-                        if state.loadout.auto_targetter() {
+                        let threat = (modern_dogfights && !back)
+                            .then(|| nav.dogfight_threat(ship).map(|npc| npc.id))
+                            .flatten()
+                            .filter(|id| Some(*id) != nav.ship_lock);
+                        if let Some(id) = threat {
+                            if let Some(attacker) = nav.lock_ship(id) {
+                                message = format!("Target: {}.", attacker.name);
+                                sound.play(Cue::UiBeep2);
+                            }
+                        } else if state.loadout.auto_targetter() {
                             // F1054's 't' (action 0x74): with the Auto targetter
                             // (`ship+0xc8 & 0x80`) T toggles `DATA_007246` and
                             // Shift+T `DATA_007247`; arming stores the current
@@ -6057,6 +6558,7 @@ fn run() -> Result<(), String> {
                 }
             }
             if (pressed(Key::P) || (capture_start && frames == 40))
+                && !at_station
                 && model_lab.is_none()
                 && model_viewer.is_none()
             {
@@ -6107,6 +6609,9 @@ fn run() -> Result<(), String> {
             if let Some(viewer) = model_viewer.as_mut() {
                 let repeated = |key| i32::from(inp.is_key_pressed(key, KeyRepeat::Yes));
                 viewer.step(repeated(Key::PageDown) - repeated(Key::PageUp));
+                if pressed(Key::V) {
+                    screen.cycle_model_viewer_skin(viewer.model().index);
+                }
                 viewer.turn(
                     repeated(Key::Right) - repeated(Key::Left),
                     repeated(Key::Up) - repeated(Key::Down),
@@ -6183,6 +6688,15 @@ fn run() -> Result<(), String> {
                     // flight `L` is the original's text-label toggle instead.
                     let landed = nav.as_ref().and_then(|nav| nav.landed_state());
                     let pad_landed = nav.as_ref().is_some_and(|nav| nav.on_pad());
+                    // Modern free flight: Tab is the boost (on a pad it still
+                    // launches, below). Classic keeps the original action.
+                    if modern_dogfights && landed.is_none() && !pad_landed {
+                        let held = inp.is_key_down(Key::Tab);
+                        if original.as_mut().is_some_and(|model| model.set_boost(held)) {
+                            message = "Boost!".to_owned();
+                            sound.boost();
+                        }
+                    }
                     // Action 9 (engines on) is also a click on either engine nozzle of
                     // the ship diagram, and 0x75 (undercarriage) on either wing:
                     // F1005 installs those areas (`DATA_007259`) with F1117's normal
@@ -6193,7 +6707,7 @@ fn run() -> Result<(), String> {
                         None
                     };
                     let mut launch = pressed(Key::L)
-                        || pressed(Key::Tab)
+                        || ((landed.is_some() || pad_landed) && pressed(Key::Tab))
                         || systems_click == Some(ffe_rs::console::SystemsClick::EnginesOn)
                         || (capture_start && frames == 70);
                     // F1056's launch at a starport pad (state 0x30) refuses with 0x9938
@@ -6238,7 +6752,7 @@ fn run() -> Result<(), String> {
                             // warning bit and plays 0x0c then 0x14.
                             model.set_gear(!model.gear_down());
                             gear_warned = false;
-                            sound.play(Cue::Undercarriage);
+                            sound.play_gear(model.gear_down());
                         }
                     }
                     // F1119: the climb puts the normal flight page back.
@@ -6589,6 +7103,16 @@ fn run() -> Result<(), String> {
                     views.mode = views.turret.step(views.mode, pitch, yaw, gun_mounts);
                 }
                 if views.mode == ViewMode::External && !pad_board {
+                    // Modern sits further back than the original's camera so the
+                    // third-person view is flyable; Classic keeps F1054's own
+                    // distance. A distance the player zoomed to is kept.
+                    if prefs.display.graphics == ffe_rs::modern::Graphics::Modern {
+                        if views.external.distance == ffe_rs::camera::DEFAULT_DISTANCE {
+                            views.external.distance = ffe_rs::camera::MODERN_DISTANCE;
+                        }
+                    } else if views.external.distance == ffe_rs::camera::MODERN_DISTANCE {
+                        views.external.distance = ffe_rs::camera::DEFAULT_DISTANCE;
+                    }
                     let keys = ExternalKeys {
                         left: held(&[Key::Left]),
                         right: held(&[Key::Right]),
@@ -6662,6 +7186,7 @@ fn run() -> Result<(), String> {
                 if (state.mode == ffe_rs::flight::Mode::Docked || pad_board)
                     && !station_eye
                     && !status_page
+                    && !docked_map_open
                     && nav.as_ref().is_none_or(|nav| nav.sequence.is_none())
                     && model_lab.is_none()
                     && model_viewer.is_none()
@@ -6816,6 +7341,7 @@ fn run() -> Result<(), String> {
                                     None => (Vec::new(), Vec::new()),
                                 };
                                 let entries: Vec<_> = lines.iter().map(|line| line.entry).collect();
+                                let mut transmission = String::new();
                                 for line in ffe_rs::scripts::expand_all(
                                     &mut state,
                                     nav,
@@ -6826,6 +7352,12 @@ fn run() -> Result<(), String> {
                                     &commander.name,
                                     &entries,
                                 ) {
+                                    if glass_on && !line.trim().is_empty() {
+                                        if !transmission.is_empty() {
+                                            transmission.push('\n');
+                                        }
+                                        transmission.push_str(&line);
+                                    }
                                     pending_log.add(Source::Script, line);
                                 }
                                 // The menu's rows and title, expanded once per
@@ -6882,6 +7414,10 @@ fn run() -> Result<(), String> {
                                     if menu.active && !(2..=8).contains(&menu.screen) {
                                         if dock.screen != StationScreen::Script {
                                             dock.open(StationScreen::Script);
+                                            script_bulletin_transmission.clear();
+                                        }
+                                        if !transmission.is_empty() {
+                                            script_bulletin_transmission = transmission;
                                         }
                                     } else if dock.screen == StationScreen::Script {
                                         dock.open(StationScreen::Bulletin);
@@ -7010,10 +7546,19 @@ fn run() -> Result<(), String> {
                         military_rows,
                     );
                     // F552's conversation rows.
-                    let rows = if dock.screen == StationScreen::Police {
-                        dock.police.as_ref().map_or(1, |desk| desk.codes().len())
-                    } else {
-                        rows
+                    let rows = match dock.screen {
+                        StationScreen::Police => {
+                            dock.police.as_ref().map_or(1, |desk| desk.codes().len())
+                        }
+                        StationScreen::Services if glass_on => station::MODERN_SERVICES.len(),
+                        _ => rows,
+                    };
+                    let menu_entry = |page, index| {
+                        if glass_on && page == StationScreen::Services {
+                            station::MODERN_SERVICES.get(index)
+                        } else {
+                            station::menu_entry(page, index, 0)
+                        }
                     };
                     // F327/F329: a ten-pixel response row whose text wraps is
                     // `10 * lines` tall and moves every row below it, so the
@@ -7034,17 +7579,29 @@ fn run() -> Result<(), String> {
                         StationScreen::Script => Some(script_text_cache.1.clone()),
                         _ => None,
                     };
-                    let dock_heights = dock_row_texts.as_ref().map(|texts| {
-                        station::row_heights(
-                            dock.screen,
-                            texts.iter().map(String::as_str),
-                            |text| screen.text_width(text),
-                        )
-                    });
-                    let dock_visible = dock_heights.as_ref().map(|heights| {
-                        let from = dock.scroll.min(heights.len());
-                        station::visible_rows(station::layout(dock.screen).pitch, &heights[from..])
-                    });
+                    let projected_board = glass_on;
+                    let dock_heights =
+                        dock_row_texts
+                            .as_ref()
+                            .filter(|_| !projected_board)
+                            .map(|texts| {
+                                station::row_heights(
+                                    dock.screen,
+                                    texts.iter().map(String::as_str),
+                                    |text| screen.text_width(text),
+                                )
+                            });
+                    let dock_visible = projected_board
+                        .then(|| bulletin::visible(dock.screen))
+                        .or_else(|| {
+                            dock_heights.as_ref().map(|heights| {
+                                let from = dock.scroll.min(heights.len());
+                                station::visible_rows(
+                                    station::layout(dock.screen).pitch,
+                                    &heights[from..],
+                                )
+                            })
+                        });
                     // The port's journal/comms pages. The original journal is
                     // the ship library's viewer (F76/F78/F81); F4's comms list
                     // is the source of the messages. J/C are the port's keys
@@ -7057,6 +7614,18 @@ fn run() -> Result<(), String> {
                         dock.open(StationScreen::Comms);
                         message = station::hint(StationScreen::Comms, 0, 0).to_owned();
                     }
+                    let projected_click = dock_click.and_then(|(x, y)| {
+                        projected_board
+                            .then(|| {
+                                presenter.projected_station_click(
+                                    prefs.display.rect(inp.get_size()),
+                                    dock.screen,
+                                    x,
+                                    y,
+                                )
+                            })
+                            .flatten()
+                    });
                     let step = i32::from(pressed(Key::Down)) - i32::from(pressed(Key::Up));
                     if reading {
                         // F81's actions: the arrows (5 and 6) and the page
@@ -7072,7 +7641,23 @@ fn run() -> Result<(), String> {
                                 issue_action = Some(action);
                             }
                         }
-                        if let Some((x, y)) = dock_click {
+                        if projected_board {
+                            match projected_click {
+                                Some(station::Hot::Up) => issue_action = Some(page::ACTION_PAGE_UP),
+                                Some(station::Hot::More) => {
+                                    issue_action = Some(page::ACTION_PAGE_DOWN)
+                                }
+                                _ => {}
+                            }
+                            if let Some((_, wheel)) = inp.get_scroll_wheel() {
+                                if wheel >= 0.5 {
+                                    issue_action = Some(page::ACTION_LINE_UP);
+                                }
+                                if wheel <= -0.5 {
+                                    issue_action = Some(page::ACTION_LINE_DOWN);
+                                }
+                            }
+                        } else if let Some((x, y)) = dock_click {
                             if let Some(action) = page::arrow_action(x, y, (10, 10)) {
                                 issue_action = Some(action);
                             }
@@ -7115,20 +7700,27 @@ fn run() -> Result<(), String> {
                             dock.screen, dock.scroll, dock.selected, rows
                         );
                     }
-                    // F354: keys 1..4 are actions 0x31..0x34, one per visible row.
-                    for (key, number) in [
-                        (Key::Key1, 1usize),
-                        (Key::Key2, 2),
-                        (Key::Key3, 3),
-                        (Key::Key4, 4),
-                    ] {
+                    // Classic's F354 dispatches 1–4. Modern numbers the rest of the visible rows too.
+                    let digits = [
+                        Key::Key1,
+                        Key::Key2,
+                        Key::Key3,
+                        Key::Key4,
+                        Key::Key5,
+                        Key::Key6,
+                        Key::Key7,
+                        Key::Key8,
+                    ];
+                    let digit_count = if projected_board { digits.len() } else { 4 };
+                    let mut open_selected_journal = false;
+                    for (rank, &key) in digits[..digit_count].iter().enumerate() {
                         if pressed(key) {
-                            let index = dock.scroll + number - 1;
+                            let index = dock.scroll + rank;
                             // F354's digit picks one of the *drawn* rows; a
                             // wrapped ten-pixel row can leave fewer than four.
                             let visible = dock_visible
                                 .unwrap_or_else(|| station::layout(dock.screen).visible());
-                            if index < rows && number <= visible {
+                            if index < rows && rank < visible {
                                 dock.selected = index;
                                 if dock.screen == StationScreen::Market {
                                     // A number selects the market line; B/N trade it.
@@ -7156,19 +7748,19 @@ fn run() -> Result<(), String> {
                                     });
                                 } else if dock.screen == StationScreen::Comms {
                                     dock_action = Some(StationAction::ReadPage { row: index });
+                                } else if projected_board && dock.screen == StationScreen::Journal {
+                                    open_selected_journal = true;
                                 } else if dock.screen == StationScreen::Military {
                                     dock_action = Some(StationAction::MilitaryPost { row: index });
                                 } else if dock.screen == StationScreen::Briefing {
                                     dock_action = Some(StationAction::MilitaryReply { row: index });
-                                } else if let Some(entry) =
-                                    station::menu_entry(dock.screen, index, 0)
-                                {
+                                } else if let Some(entry) = menu_entry(dock.screen, index) {
                                     dock_action = Some(entry.action);
                                 }
                             }
                         }
                     }
-                    if pressed(Key::Enter)
+                    if (pressed(Key::Enter) || open_selected_journal)
                         && dock.screen != StationScreen::Market
                         && dock.selected < rows
                     {
@@ -7207,9 +7799,7 @@ fn run() -> Result<(), String> {
                             dock_action = Some(StationAction::MilitaryReply { row: dock.selected });
                         } else if dock.screen == StationScreen::Police {
                             dock_action = Some(StationAction::Reply { row: dock.selected });
-                        } else if let Some(entry) =
-                            station::menu_entry(dock.screen, dock.selected, 0)
-                        {
+                        } else if let Some(entry) = menu_entry(dock.screen, dock.selected) {
                             dock_action = Some(entry.action);
                         }
                     }
@@ -7217,16 +7807,22 @@ fn run() -> Result<(), String> {
                         dock_action = Some(StationAction::Back);
                     }
                     if let Some((x, y)) = dock_click {
-                        let hot = station::click_with_heights(
-                            dock.screen,
-                            dock.scroll,
-                            rows,
-                            Some(&upgrade_fitted),
-                            dock_heights.as_deref(),
-                            x,
-                            y,
-                        );
-                        let hot = if prefs.display.graphics == ffe_rs::modern::Graphics::Modern {
+                        let hot = if projected_board {
+                            projected_click.filter(|hot| !reading || *hot == station::Hot::Back)
+                        } else {
+                            station::click_with_heights(
+                                dock.screen,
+                                dock.scroll,
+                                rows,
+                                Some(&upgrade_fitted),
+                                dock_heights.as_deref(),
+                                x,
+                                y,
+                            )
+                        };
+                        let hot = if !projected_board
+                            && prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+                        {
                             hot.or_else(|| {
                                 station::launch_label_hit(dock.screen, dock.scroll, x, y)
                             })
@@ -7236,7 +7832,23 @@ fn run() -> Result<(), String> {
                         if let Some(hot) = hot {
                             match hot {
                                 station::Hot::Row(index) => {
-                                    if dock.screen == StationScreen::Repairs {
+                                    if projected_board && dock.screen == StationScreen::Market {
+                                        dock.selected = index;
+                                    } else if projected_board
+                                        && dock.screen == StationScreen::Upgrades
+                                    {
+                                        dock.selected = index;
+                                        if choosing_mount {
+                                            dock_action = Some(StationAction::Fit { row: index });
+                                        }
+                                    } else if projected_board && dock.screen == StationScreen::Ships
+                                    {
+                                        dock.selected = index;
+                                    } else if projected_board && dock.screen == StationScreen::Comms
+                                    {
+                                        dock.selected = index;
+                                        dock_action = Some(StationAction::ReadPage { row: index });
+                                    } else if dock.screen == StationScreen::Repairs {
                                         dock_action = Some(StationAction::Repair { row: index });
                                     } else if dock.screen == StationScreen::Police {
                                         dock_action = Some(StationAction::Reply { row: index });
@@ -7272,9 +7884,7 @@ fn run() -> Result<(), String> {
                                             issue_scroll = ffe_rs::journal_page::Scroll::open();
                                             issue_action = None;
                                         }
-                                    } else if let Some(entry) =
-                                        station::menu_entry(dock.screen, index, 0)
-                                    {
+                                    } else if let Some(entry) = menu_entry(dock.screen, index) {
                                         dock_action = Some(entry.action);
                                     }
                                 }
@@ -7303,12 +7913,24 @@ fn run() -> Result<(), String> {
                                 station::Hot::More | station::Hot::Down => {
                                     let visible = dock_visible
                                         .unwrap_or_else(|| station::layout(dock.screen).visible());
-                                    dock.arrow(1, rows, visible);
+                                    dock.arrow(
+                                        if projected_board { visible as i32 } else { 1 },
+                                        rows,
+                                        visible,
+                                    );
                                 }
                                 station::Hot::Up => {
                                     let visible = dock_visible
                                         .unwrap_or_else(|| station::layout(dock.screen).visible());
-                                    dock.arrow(-1, rows, visible);
+                                    dock.arrow(
+                                        if projected_board {
+                                            -(visible as i32)
+                                        } else {
+                                            -1
+                                        },
+                                        rows,
+                                        visible,
+                                    );
                                 }
                                 station::Hot::Back => {
                                     dock_action = Some(StationAction::Back);
@@ -7428,7 +8050,20 @@ fn run() -> Result<(), String> {
                                 if let Some(nav) = nav.as_mut() {
                                     match nav.request_launch() {
                                         Ok(text) => {
-                                            pending_log.add(Source::Launch, text);
+                                            let sent = nav.docked.is_some_and(|index| {
+                                                log_surface_player_atc(
+                                                    nav,
+                                                    &cache,
+                                                    &state,
+                                                    index,
+                                                    false,
+                                                    Ok(None),
+                                                    &mut pending_log,
+                                                )
+                                            });
+                                            if !sent {
+                                                pending_log.add(Source::Launch, text);
+                                            }
                                             pad_board = false;
                                             sound.play(Cue::UiBeep);
                                         }
@@ -7437,7 +8072,23 @@ fn run() -> Result<(), String> {
                                             // board's own hint replaces `message` on the
                                             // next frame, and a refusal must not pass
                                             // unseen.
-                                            pending_log.add(Source::Launch, error.clone());
+                                            let sent = nav
+                                                .landed_body()
+                                                .or(nav.docked)
+                                                .is_some_and(|index| {
+                                                    log_surface_player_atc(
+                                                        nav,
+                                                        &cache,
+                                                        &state,
+                                                        index,
+                                                        false,
+                                                        Err(&error),
+                                                        &mut pending_log,
+                                                    )
+                                                });
+                                            if !sent {
+                                                pending_log.add(Source::Launch, error.clone());
+                                            }
                                             message = error;
                                         }
                                     }
@@ -8083,7 +8734,12 @@ fn run() -> Result<(), String> {
                                         buy,
                                         if shift { 10 } else { 1 },
                                     ) {
-                                        Ok(text) => pending_log.add(Source::Trade, text),
+                                        Ok(text) => {
+                                            if glass_on {
+                                                message = text.clone();
+                                            }
+                                            pending_log.add(Source::Trade, text);
+                                        }
                                         Err(error) => message = format!("Trade failed: {error}"),
                                     }
                                 }
@@ -8486,6 +9142,7 @@ fn run() -> Result<(), String> {
                     let ship = ship_position(&original, &state);
                     // Traffic control's replies are F349 comms messages: the
                     // log, not the port's status line.
+                    let mut surface_exchange = false;
                     let reply = match nav.as_mut() {
                         Some(nav) if nav.sequence.is_some() => {
                             "Docking or launching is under way.".to_owned()
@@ -8496,25 +9153,54 @@ fn run() -> Result<(), String> {
                         }
                         Some(nav) => match nav.request_clearance(ship) {
                             // The executable's traffic-control strings.
-                            Some((index, Reply::Granted(bay))) => format!(
-                                "{}: Clearance {} Proceed to bay {}.",
-                                nav.bodies[index].name,
-                                if bay.fresh {
-                                    "granted."
-                                } else {
-                                    "already granted."
-                                },
-                                bay.index + 1,
-                            ),
+                            Some((index, Reply::Granted(bay))) => {
+                                surface_exchange = log_surface_player_atc(
+                                    nav,
+                                    &cache,
+                                    &state,
+                                    index,
+                                    true,
+                                    Ok(Some(bay.index)),
+                                    &mut pending_log,
+                                );
+                                format!(
+                                    "{}: Clearance {} Proceed to bay {}.",
+                                    nav.bodies[index].name,
+                                    if bay.fresh {
+                                        "granted."
+                                    } else {
+                                        "already granted."
+                                    },
+                                    bay.index + 1,
+                                )
+                            }
                             Some((index, other)) => {
-                                format!("{}: {}", nav.bodies[index].name, refusal(other))
+                                surface_exchange = log_surface_player_atc(
+                                    nav,
+                                    &cache,
+                                    &state,
+                                    index,
+                                    true,
+                                    Err(refusal(other)),
+                                    &mut pending_log,
+                                );
+                                let mut text =
+                                    format!("{}: {}", nav.bodies[index].name, refusal(other));
+                                if nav.clearance_queued() && !surface_exchange {
+                                    text.push_str(
+                                        "\nRequest queued: accelerate time and traffic control will call you when a bay is free.",
+                                    );
+                                }
+                                text
                             }
                             None => "No station or starport within 100 km to ask for clearance."
                                 .to_owned(),
                         },
                         None => "No stations: navigation is unavailable.".to_owned(),
                     };
-                    pending_log.add(Source::Docking, reply);
+                    if !surface_exchange {
+                        pending_log.add(Source::Docking, reply);
+                    }
                     // F1020's docking-computer beep.
                     sound.play(Cue::UiBeep);
                     None
@@ -8556,6 +9242,9 @@ fn run() -> Result<(), String> {
                                 dock.police = desk;
                                 let page =
                                     police_page(Some(&*nav), &cache, dock.police.as_ref(), None);
+                                if glass_on {
+                                    message = page.clone();
+                                }
                                 pending_log.add(Source::Legal, page);
                                 None
                             } else {
@@ -8577,7 +9266,12 @@ fn run() -> Result<(), String> {
                                             buying,
                                             if shift { 10 } else { 1 },
                                         ) {
-                                            Ok(text) => pending_log.add(Source::Trade, text),
+                                            Ok(text) => {
+                                                if glass_on {
+                                                    message = text.clone();
+                                                }
+                                                pending_log.add(Source::Trade, text);
+                                            }
                                             Err(error) => {
                                                 message = format!("Trade failed: {error}");
                                             }
@@ -8631,6 +9325,11 @@ fn run() -> Result<(), String> {
                         Ok(path) => {
                             living = None;
                             living_source = Some(path.clone());
+                            // A charge or route set up before the load belongs to the old game.
+                            jump_charge = None;
+                            jump_aim = None;
+                            route_legs.clear();
+                            staged_route.clear();
                             last_mode = state.mode;
                             launch_grace = None;
                             gameover = None;
@@ -8693,7 +9392,7 @@ fn run() -> Result<(), String> {
                             saves::save_quick(&save_dir, &save)
                         };
                         if let Ok(path) = &result {
-                            living_saved(living.as_ref(), &stored_config, path, nav.as_ref());
+                            living_saved(living.as_ref(), enhancements, path, nav.as_ref());
                         }
                         message = match result {
                             Ok(path) => format!(
@@ -8775,6 +9474,9 @@ fn run() -> Result<(), String> {
                 // "Elite control method in space" (`DATA_009023`): F1038's roll.
                 keys.mouse_roll = prefs.others[5];
                 keys.mouse_roll = prefs.others[5];
+                keys.faster |= glass_lever > 0;
+                keys.slower |= glass_lever < 0;
+                glass_thrust = i8::from(keys.faster) - i8::from(keys.slower);
                 // enhancement-15: while the drive charges the ship turns itself to the
                 // destination's heading, whatever the player's hands do.
                 if let (Some(_), Some(aim)) = (jump_charge.as_ref(), jump_aim) {
@@ -8859,6 +9561,11 @@ fn run() -> Result<(), String> {
                         .then(|| ffe_rs::prefs::STATION_APPROACH_KM[prefs.station_approach]);
                     nav.starport_approach_km = (prefs.starport_approach > 0)
                         .then(|| ffe_rs::prefs::STARPORT_APPROACH_KM[prefs.starport_approach]);
+                    let modern = prefs.display.graphics == ffe_rs::modern::Graphics::Modern;
+                    if !modern || model.engines_on() || nav.sequence.is_some() || nav.landed_view()
+                    {
+                        nav.clear_orbit();
+                    }
                     // The ship rides its frame body before anything reads positions:
                     // the bodies were placed for this frame's clock in `advance`, and
                     // the autopilot aiming at a body that has moved while the ship
@@ -8878,7 +9585,26 @@ fn run() -> Result<(), String> {
                         && nav.sequence.is_none()
                         && !nav.landed_view()
                         && model.player().mode != 0x2e;
-                    if flying && autopilot_events == 0 {
+                    let arrival = if flying {
+                        nav.finish_celestial_arrival(model, modern)
+                    } else {
+                        None
+                    };
+                    if let Some(arrival) = arrival {
+                        if modern {
+                            acceleration = 0;
+                        }
+                        let text = match arrival {
+                            ffe_rs::navigation::CelestialArrival::Braking => {
+                                "Destination reached. Autopilot off."
+                            }
+                            ffe_rs::navigation::CelestialArrival::Orbiting => {
+                                "Orbit established. Autopilot off. Cruise engines off."
+                            }
+                        };
+                        pending_log.replace(Source::Autopilot, text);
+                    } else if !nav.command_due(flying, autopilot_events, model.acceleration_step())
+                    {
                         // Between events the thrust words, caps and turn words stay
                         // (F1020 itself only sets the state: the first second keeps
                         // what the ship was doing).
@@ -8900,6 +9626,19 @@ fn run() -> Result<(), String> {
                         if in_transit.is_none() && acceleration != 0 {
                             acceleration = 0;
                             model.set_time_acceleration(0);
+                        }
+                    }
+                    if let Some((index, pad, request)) = nav.surface_player_clearance.take() {
+                        let port = &nav.bodies[index].name;
+                        let callsign = surface_player_callsign(&cache, &state);
+                        let exchange = ffe_rs::navigation::surface_atc_exchange(
+                            &callsign,
+                            port,
+                            true,
+                            Ok(Some(pad)),
+                        );
+                        for line in exchange.into_iter().skip(usize::from(!request)) {
+                            pending_log.add(Source::Docking, line);
                         }
                     }
                     if let Some(notice) = nav.notice.take() {
@@ -9173,9 +9912,23 @@ fn run() -> Result<(), String> {
                                 Some(contact)
                             })
                     }
+                } else if let Some(body) = nav.as_ref().and_then(Navigator::orbit_body) {
+                    model
+                        .step_orbit(
+                            elapsed,
+                            &keys,
+                            body.position,
+                            ffe_rs::navigation::orbital_mu(body),
+                        )
+                        .map(|()| None)
                 } else {
                     model.step(elapsed, &keys).map(|()| None)
                 };
+                // `gta` puts the ship where it likes: no landing, no docking.
+                if debug.driving() {
+                    landed_at = None;
+                    region_touch = None;
+                }
                 match step_result {
                     Ok(contact) => {
                         // F1008: under the autopilot (mode 2) the gear follows
@@ -9543,7 +10296,20 @@ fn run() -> Result<(), String> {
                 if launch_grace.is_none() {
                     nav.door_hold = None;
                 }
-                for event in nav.tick_traffic(frame.tics, frame.seconds()) {
+                let modern_docking = prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+                    && nav.sequence.is_some_and(|sequence| !sequence.launching);
+                let traffic_tics = if modern_docking {
+                    acceleration = 0;
+                    if let Some(model) = original.as_mut() {
+                        model.set_time_acceleration(0);
+                    }
+                    // The frame may have started at the old rate before the
+                    // ship touched the bay. Start the timed stages at 1x.
+                    frame.real_tics
+                } else {
+                    frame.tics
+                };
+                for event in nav.tick_traffic(traffic_tics, frame.seconds()) {
                     match event {
                         Traffic::Stage(text) => {
                             // F863's progress line uses F271's replace flag, so
@@ -9571,7 +10337,9 @@ fn run() -> Result<(), String> {
                             dock.open(StationScreen::Services);
                             // F1091: the docked state stops the song; F1092's
                             // station bed follows.
-                            sound.play(Cue::Station);
+                            sound.play_station_ambience(
+                                location_ambience(Some(nav)).unwrap_or_default(),
+                            );
                             sound.stop_song();
                             message = station::SERVICES_HINT.to_owned();
                             autosave_due = true;
@@ -9620,10 +10388,20 @@ fn run() -> Result<(), String> {
         }
         // enhancement-21: the living galaxy. Its director keeps its own stream and
         // only touches ships it made (`NpcShip::life`); off, nothing here runs.
-        let living_settings = ffe_rs::enhancements::living_galaxy::Settings::from_config(
-            &stored_config,
-            enhancements,
-        );
+        let living_settings =
+            ffe_rs::enhancements::living_galaxy::Settings::from_switches(enhancements);
+        if let Some(nav) = nav.as_mut() {
+            nav.surface_bay_reserve = if living_settings.enabled
+                && prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+            {
+                1 + usize::from(
+                    state.missions.active().next().is_some()
+                        || !state.missions.script_contracts.is_empty(),
+                )
+            } else {
+                0
+            };
+        }
         if !living_settings.enabled {
             living = None;
         } else if active
@@ -9723,7 +10501,17 @@ fn run() -> Result<(), String> {
                 );
                 // What the hunting ships read from the player: F597's accelerated placement
                 // (`DATA_009013`), the velocity a placed ship takes, and `DATA_008839`.
+                // The threat tier adds the player's Elite rating and military rank to
+                // the current system's patrol byte (Modern only; Classic ignores it).
+                let military = nav.career.federal.max(nav.career.imperial);
+                let threat = ffe_core::npc::threat_tier(
+                    nav.career.elite,
+                    military,
+                    nav.patrol(&cache).unwrap_or(0),
+                );
                 nav.pursuit = ffe_core::npc::Pursuit {
+                    dogfights: modern_dogfights && nav.docked.is_none() && !nav.landed_view(),
+                    threat,
                     time_shift: ffe_core::npc::TIME_SHIFTS[acceleration.min(4)],
                     velocity: original
                         .as_ref()
@@ -9732,7 +10520,17 @@ fn run() -> Result<(), String> {
                         .as_ref()
                         .map_or([0; 3], |model| model.combat_velocity()),
                 };
+                let was_dogfighting =
+                    nav.pursuit.dogfights && nav.dogfight_threat(player).is_some();
+                nav.defend_outposts(&cache, player);
                 let events = nav.tick_ships(frame.seconds(), frame.tics, player, radius);
+                if was_dogfighting && nav.dogfight_threat(player).is_none() {
+                    pending_log.add(
+                        Source::Combat,
+                        "Pirate threat clear. You may continue on your way.",
+                    );
+                }
+                let mut dogfight_alerted = was_dogfighting;
                 // F239: the police F238 asked for this frame.
                 nav.spawn_police(&cache, ffe_rs::camera::ship_axes(&state));
                 // F714: canisters the ship's scoop takes into the hold.
@@ -9937,9 +10735,38 @@ fn run() -> Result<(), String> {
                         // the alert clearing (F783) or a ship jumping out
                         // (F738's hyperspace cloud is the only sign).
                         ffe_rs::navigation::ShipEvent::PoliceHostile { .. }
-                        | ffe_rs::navigation::ShipEvent::AlertCleared
-                        | ffe_rs::navigation::ShipEvent::Escaped { .. } => {}
-                        ffe_rs::navigation::ShipEvent::UnderAttack { name: _ } => {
+                        | ffe_rs::navigation::ShipEvent::AlertCleared => {}
+                        ffe_rs::navigation::ShipEvent::Escaped { name, hostile } => {
+                            if hostile && nav.pursuit.dogfights {
+                                // It jumps to the nearest inhabited system.
+                                let nearest = ffe_rs::navigation::inhabited_neighbours(
+                                    &cache,
+                                    nav.current_system_code(),
+                                    10.0,
+                                )
+                                .into_iter()
+                                .min_by(|a, b| a.1.total_cmp(&b.1))
+                                .and_then(|(code, _)| nav.system_name_for(code).map(str::to_owned));
+                                let text = match nearest {
+                                    Some(system) => {
+                                        format!("{name} retreated to {system}.")
+                                    }
+                                    None => format!("{name} retreated."),
+                                };
+                                pending_log.add(Source::Combat, text);
+                            }
+                        }
+                        ffe_rs::navigation::ShipEvent::UnderAttack { name } => {
+                            let pirate_intercept = nav.pursuit.dogfights
+                                && nav.ships.iter().any(|ship| {
+                                    ship.name == name
+                                        && ship.role == ffe_core::npc::Role::Pirate
+                                        && ship.in_combat
+                                });
+                            if pirate_intercept && dogfight_alerted {
+                                continue;
+                            }
+                            dogfight_alerted |= pirate_intercept;
                             // F750: JJFFE's combat velocity, then F217 drops
                             // time to 1x. F349 posts 0x98c3 and F1906 plays the
                             // siren (0x1e) with song 14. The source gates that
@@ -9955,8 +10782,15 @@ fn run() -> Result<(), String> {
                             if let Some(model) = original.as_mut() {
                                 model.set_time_acceleration(0);
                             }
-                            pending_log
-                                .add_repeating(Source::Combat, "WARNING: Ship is Under Attack");
+                            if pirate_intercept {
+                                pending_log.add_repeating(
+                                    Source::Combat,
+                                    format!("Pirate intercept: {name}. Press T to target."),
+                                );
+                            } else {
+                                pending_log
+                                    .add_repeating(Source::Combat, "WARNING: Ship is Under Attack");
+                            }
                             sound.attack_alert();
                         }
                     }
@@ -10441,6 +11275,9 @@ fn run() -> Result<(), String> {
         let player_stats = scene
             .as_ref()
             .and_then(|scene| scene.ship_stats(state.ship));
+        // The Modern model keeps hydrogen for hyperspace and gives the ship its
+        // own weapons reserve; Classic keeps F929's shared fuel pool.
+        let modern_energy = active_graphics == ffe_rs::modern::Graphics::Modern;
         if active && !death_control && !sim_paused {
             state.combat.tick(frame_tics, 0);
             if let Some(stats) = player_stats {
@@ -10451,7 +11288,8 @@ fn run() -> Result<(), String> {
                 if let Some(nav) = nav.as_ref() {
                     state.rng = nav.random;
                 }
-                let (failures, warning) = state.player_events(event_seconds, mode, &stats, thrust);
+                let (failures, warning) =
+                    state.player_events(event_seconds, mode, &stats, thrust, modern_energy);
                 if let Some(nav) = nav.as_mut() {
                     nav.random = state.rng;
                 }
@@ -10596,15 +11434,20 @@ fn run() -> Result<(), String> {
         // shot is the system's first; keep it over the hit text below.
         let mut legal_message: Option<String> = None;
         let mut contract_kills: Vec<u32> = Vec::new();
-        if can_fire && held_controls.contains(&Key::Space) {
+        if can_fire && (held_controls.contains(&Key::Space) || (mouse_flight && mouse_down)) {
             if let Some(mount) = combat::mount(views.mode) {
                 // F931: a shot that would go off asks the scripts first
                 // (global 5 = 0x7cf + the laser's type).
                 let code = state.combat.lasers.get(mount).copied().unwrap_or(0);
+                let reserve = if modern_energy {
+                    state.nrg_level()
+                } else {
+                    state.combat.energy
+                };
                 let ready = code != 0
                     && state.combat.refire == 0
                     && state.combat.heat <= 0xf000
-                    && state.combat.energy != 0;
+                    && reserve != 0;
                 let allowed = !ready
                     || match nav.as_mut() {
                         Some(nav) => ffe_rs::scripts::permits(
@@ -10628,7 +11471,12 @@ fn run() -> Result<(), String> {
                         // F930's cost through F929: paid from the pool, or the
                         // pool emptied and refilled from the hold when the Auto
                         // Refueller is fitted; else the engine fails.
-                        if state.charge_shot(before, shot.energy) {
+                        if modern_energy {
+                            // Modern keeps the fuel pool for FTL: undo F929 and
+                            // draw the shot from the ship's own reserve instead.
+                            state.combat.energy = before;
+                            state.spend_nrg(shot.energy);
+                        } else if state.charge_shot(before, shot.energy) {
                             pending_log.add(Source::Combat, "WARNING: Internal Fuel Tank Empty.");
                         }
                         if let Some(nav) = nav.as_mut() {
@@ -10682,7 +11530,21 @@ fn run() -> Result<(), String> {
                                 );
                                 targets
                             });
-                        if let Some(hit) = laser::hit(origin, beam.axes[2], &targets) {
+                        // Modern gimbal: a locked ship inside the cone pulls
+                        // the shot onto it (the original's laser is fixed).
+                        let aim = if modern_dogfights {
+                            let locked = nav
+                                .as_ref()
+                                .and_then(|nav| nav.locked_ship())
+                                .filter(|ship| ship.visible())
+                                .map(|ship| ship.position);
+                            combat::gimbal_aim(origin, beam.axes[2], locked)
+                        } else {
+                            beam.axes[2]
+                        };
+                        // The drawn beam follows the shot.
+                        beam.axes[2] = aim;
+                        if let Some(hit) = laser::hit(origin, aim, &targets) {
                             beam.length = combat::hit_length(hit.distance);
                             if hit.index < body_count {
                                 if let Some(nav) = nav.as_ref() {
@@ -10840,6 +11702,8 @@ fn run() -> Result<(), String> {
         screen.lasers = state.combat.lasers;
         screen.energy = state.combat.energy;
         screen.heat = state.combat.heat;
+        screen.fuel_gauge = state.fuel_gauge();
+        screen.nrg_gauge = state.nrg_gauge();
         screen.drive = state.combat.drive;
         screen.fixed_laser = enhancements.laser_sight;
         screen.velocity_markers = enhancements.velocity_markers;
@@ -10872,104 +11736,65 @@ fn run() -> Result<(), String> {
             viewer.set_star_class(class);
         }
         // The local star lights ships, stations and the lift scene in a system.
-        screen.sun = nav.as_ref().and_then(|nav| {
-            let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
-            let star = nav.bodies.iter().find(|b| b.kind == NavKind::Star)?;
-            let toward = [
-                star.position[0] as f64 / unit - state.position[0],
-                star.position[1] as f64 / unit - state.position[1],
-                star.position[2] as f64 / unit - state.position[2],
-            ];
-            let length = toward.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
-            Some(toward.map(|v| v / length))
-        });
+        screen.sun = nav
+            .as_ref()
+            .and_then(|nav| ffe_rs::screen::sun_toward(&nav.bodies, state.position));
         let landed_view = nav.as_ref().is_some_and(|nav| nav.landed.is_some());
         screen.discs = nav.as_ref().map_or_else(Vec::new, |nav| {
-            let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
-            nav.bodies
-                .iter()
-                .filter(|b| matches!(b.kind, NavKind::Star | NavKind::Planet | NavKind::Moon))
-                .map(|b| {
-                    let length = b.position.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
-                    // The original's light vector points from the star toward
-                    // the observer (`scene_light`); the star is at the origin.
-                    let light = b.position.map(|v| (v as f64) / length.sqrt().max(1.0));
-                    ffe_rs::screen::Disc {
-                        system_type: Some(b.system_type),
-                        centre: b.position.map(|v| v as f64 / unit),
-                        // The approach draws the base sphere (inner); a settled
-                        // ship draws the outer radius the landing contact uses,
-                        // so it sits on the ground. See `surface_radius`.
-                        radius: surface_radius(b, landed_view),
-                        light,
-                        colours: match b.kind {
-                            NavKind::Star => (17, 17),
-                            NavKind::Planet => (12, 4),
-                            _ => (10, 3),
-                        },
-                        star: b.kind == NavKind::Star,
-                        temperature: u16::try_from(b.temperature)
-                            .ok()
-                            .filter(|t| *t > 0 && (b.kind != NavKind::Star || *t >= 1000)),
-                        model: Some((b.model, b.seed)),
-                        orientation: b.orientation,
-                    }
-                })
-                .collect()
+            // The approach draws the base sphere (inner); a settled ship draws the
+            // outer radius the landing contact uses, so it sits on the ground.
+            ffe_rs::screen::Disc::all(&nav.bodies, landed_view)
         });
+        if active_graphics == ffe_rs::modern::Graphics::Modern {
+            debug.preview_port(nav.as_ref(), &state, &mut screen);
+        } else {
+            screen.port_preview = None;
+        }
         // The system's stations are listed for every view: the launch draws them
         // from inside the station before the ship is in flight.
         screen.stations = match nav.as_ref() {
             Some(nav) => {
-                let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
                 let tics = ffe_core::model_animation::START_TICS.wrapping_add(
                     (nav.clock * ffe_rs::original_flight::TICS_PER_SECOND) as u64 as u32,
                 );
-                nav.bodies
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| matches!(b.kind, NavKind::Station | NavKind::Starport))
-                    .map(|(index, b)| ffe_rs::screen::SystemStation {
-                        model: b.model,
-                        centre: b.position.map(|v| v as f64 / unit),
-                        orientation: b.orientation,
-                        speed: b.spin,
-                        door: nav.door(index),
-                        tics,
-                        seed: b.seed,
-                        surface: (b.kind == NavKind::Starport).then(|| {
-                            ffe_rs::screen::SurfacePort {
-                                pads: std::array::from_fn(|bay| {
-                                    (bay as u16 <= b.bays)
-                                        .then(|| nav.precise_pad_point(index, bay as u16))
-                                        .flatten()
-                                }),
-                            }
-                        }),
-                    })
-                    .collect()
+                ffe_rs::screen::SystemStation::all(nav, tics)
             }
             None => Vec::new(),
         };
         // `enhancement-25`: the settlements on a populated planet near the player.
         screen.city_models = city_models.clone();
         screen.eiffel_port = nav.as_ref().and_then(|nav| nav.eiffel_port());
-        screen.port_town = nav
+        screen.port_site = nav
             .as_ref()
             .filter(|_| enhancements.living_planets)
             .and_then(|nav| {
-                let tier = nav.character().tier();
-                Some((nav.ground_climate(state.position)?, tier))
+                let character = nav.character();
+                Some(ffe_rs::screen::PortSite {
+                    allegiance: ffe_rs::navigation::allegiance_and_tech(
+                        &cache,
+                        nav.current_system_code(),
+                    )
+                    .0,
+                    band: nav.population_band(),
+                    character,
+                    tier: character.tier(),
+                    climate: nav.ground_climate(state.position)?,
+                })
             });
         screen.scenery =
             if enhancements.living_planets && presenter.gpu_available() && state.system_flight {
                 match nav.as_mut() {
-                    Some(nav) => nav.scenery(
-                        &cache,
-                        scene.as_ref(),
-                        state.position,
-                        screen.surface_detail,
-                    ),
+                    Some(nav) => {
+                        nav.set_raised_decks(
+                            prefs.display.graphics == ffe_rs::modern::Graphics::Modern,
+                        );
+                        nav.scenery(
+                            &cache,
+                            scene.as_ref(),
+                            state.position,
+                            screen.surface_detail,
+                        )
+                    }
                     None => Vec::new(),
                 }
             } else {
@@ -10977,23 +11802,44 @@ fn run() -> Result<(), String> {
             };
         // F688's NPC ships: model, position and axes in flight space; a dead ship
         // keeps only F1536's flash marker (F942's particles are not ported).
+        let mut parked_ships = Vec::new();
+        let mut npc_ship_skins = Vec::new();
         screen.ships = match nav.as_ref() {
             Some(nav) => {
                 let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
+                let (allegiance, _) =
+                    ffe_rs::navigation::allegiance_and_tech(&cache, nav.current_system_code());
                 nav.ships
                     .iter()
-                    .filter(|ship| ship.visible() || !ship.alive())
-                    .map(|ship| ffe_rs::screen::SystemShip {
-                        model: ship.model,
-                        centre: ship.position.map(|v| v as f64 / unit),
-                        axes: ship.axes(),
-                        flash: ship.flash > 0.0,
-                        dead: !ship.alive(),
+                    .filter_map(|ship| {
+                        let (position, axes) = if ship.visible() || !ship.alive() {
+                            (ship.position, ship.axes())
+                        } else {
+                            nav.parked_surface_npc(ship)?
+                        };
+                        parked_ships.push(!ship.visible() && ship.alive());
+                        let seed = ship
+                            .life
+                            .as_ref()
+                            .map_or(ship.id ^ (ship.seed as u32).rotate_left(16), |life| {
+                                (life.identity ^ (life.identity >> 32)) as u32
+                            });
+                        npc_ship_skins
+                            .push(ffe_rs::ffed3d::ShipSkin::npc(ship.role, seed, allegiance));
+                        Some(ffe_rs::screen::SystemShip {
+                            model: ship.model,
+                            centre: position.map(|v| v as f64 / unit),
+                            axes,
+                            flash: ship.flash > 0.0,
+                            dead: !ship.alive(),
+                        })
                     })
                     .collect()
             }
             None => Vec::new(),
         };
+        screen.set_parked_ship_gear(&parked_ships);
+        screen.npc_ship_skins = npc_ship_skins;
         // F1776 for the NPC ships whose guns fired (hit or miss, F931 sets the flag
         // either way): model 0x9c at the gun for the frame or so the shot is kept.
         screen.ship_beams = match nav.as_ref() {
@@ -11045,6 +11891,7 @@ fn run() -> Result<(), String> {
                             axes,
                             timer: 0,
                             size: 0,
+                            exit: false,
                             scale: None,
                         });
                     }
@@ -11057,6 +11904,7 @@ fn run() -> Result<(), String> {
                     axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
                     timer: 0,
                     size: 0,
+                    exit: false,
                     scale: None,
                 }));
                 // F1035's space dust (model 0x6d): static objects the ship
@@ -11077,6 +11925,7 @@ fn run() -> Result<(), String> {
                                 size: 0,
                                 // F1035's distance word `+0x7e` (-7..-4) is a
                                 // shift on the model's own scale.
+                                exit: false,
                                 scale: scene
                                     .as_ref()
                                     .and_then(|scene| scene.find(particle.model))
@@ -11233,15 +12082,13 @@ fn run() -> Result<(), String> {
         }
         // F1046/F1042/F1043's F1910 each flight frame: sample 0x10 follows the
         // largest thrust word less 0x221, quiet (1) without thrust.
-        if !sim_paused && state.mode == ffe_rs::flight::Mode::Flight && state.death.is_none() {
+        if !enhancements.ambient_sounds
+            && !sim_paused
+            && state.mode == ffe_rs::flight::Mode::Flight
+            && state.death.is_none()
+        {
             if let Some(model) = original.as_ref() {
-                let thrust = model.player().motion.thrust;
-                let strongest = thrust
-                    .iter()
-                    .map(|word| i32::from(*word).abs())
-                    .max()
-                    .unwrap_or(0);
-                let raw = strongest - 0x221;
+                let raw = thrust_raw(model);
                 sound.engine_noise(if raw >= 0 { raw } else { 1 });
             }
             // F1014 (atmospheric flight, contact flag bit 0, at or below
@@ -11275,12 +12122,97 @@ fn run() -> Result<(), String> {
             || station_eye)
             && state.mode == ffe_rs::flight::Mode::Docked;
         screen.station_view = launching_scene;
+        // enhancement-27: in Modern a docking and a launch are each one scene between
+        // the lift and open space.
+        screen.station_interiors = enhancements.station_interiors;
+        let modern_world = (prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+            || capture_modern.is_some())
+            && presenter.gpu_available();
+        let passage = nav
+            .as_ref()
+            .filter(|_| enhancements.station_interiors && modern_world)
+            .and_then(|nav| {
+                ffe_rs::enhancements::station_interiors::exit::passage(
+                    nav,
+                    &mut left_station,
+                    state.mode == ffe_rs::flight::Mode::Flight,
+                    ship_position(&original, &state),
+                )
+            });
+        screen.station_tunnel =
+            passage
+                .zip(nav.as_ref())
+                .map(|(passage, nav)| ffe_rs::screen::StationTunnel {
+                    centre: nav.bodies[passage.station]
+                        .position
+                        .map(|v| v as f64 / ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT),
+                    shut: passage.shut,
+                    arriving: passage.arriving,
+                });
+        // The aligning time after a docking's touch: the original shows the ship held at
+        // the entrance; here it has just come through the tunnel's outer door.
+        screen.station_align = None;
+        let aligning =
+            passage
+                .filter(|p| p.arriving)
+                .zip(nav.as_ref())
+                .and_then(|(passage, nav)| {
+                    let stages = nav.sequence?.stages;
+                    (stages.state == ffe_core::traffic::state::ALIGN).then_some((
+                        passage.station,
+                        nav,
+                        stages.timeout,
+                    ))
+                });
+        match aligning {
+            Some((station, nav, timeout)) => {
+                use ffe_rs::enhancements::station_interiors::exit::{Align, Touch};
+                let touch = *docking_touch.get_or_insert_with(|| {
+                    let ship = ship_position(&original, &state);
+                    let body = &nav.bodies[station];
+                    Touch::read(
+                        ship_axes(&state),
+                        nav.spun_rows(&cache, station).unwrap_or(body.orientation),
+                        std::array::from_fn(|k| (ship[k] - body.position[k]) as f64),
+                    )
+                });
+                screen.station_align = Some(Align {
+                    touch,
+                    done: 1.0 - f64::from(timeout) / f64::from(ffe_core::traffic::TOUCH_TIMEOUT),
+                });
+            }
+            None => docking_touch = None,
+        }
+        // The original leaves the lift behind while a launch's outer door opens, and has
+        // no lift yet while a docking aligns: hold the tunnel round the cockpit.
+        let held = nav
+            .as_ref()
+            .filter(|_| passage.is_some())
+            .and_then(|nav| nav.sequence)
+            .and_then(|sequence| {
+                use ffe_core::traffic::state;
+                if let Some(align) = screen.station_align {
+                    let mut objects = ffe_core::lift::objects(
+                        state::OPEN_DOOR,
+                        ffe_core::traffic::STAGE_TIMEOUT,
+                    )?;
+                    objects.first_mut()?.depth = align.depth();
+                    return Some((objects, false));
+                }
+                (sequence.stages.state == state::LAUNCHING_STATION)
+                    .then(|| ffe_core::lift::objects(state::LAUNCH_OUT, 0))
+                    .flatten()
+                    .map(|objects| (objects, true))
+            });
         let docked_bay = station_eye
             .then(|| ffe_core::lift::objects(ffe_core::traffic::state::DOCKED, 0))
             .flatten()
             .map(|objects| (objects, false));
-        if let Some((objects, launching)) =
-            nav.as_ref().and_then(|nav| nav.lift_scene()).or(docked_bay)
+        if let Some((objects, launching)) = nav
+            .as_ref()
+            .and_then(|nav| nav.lift_scene())
+            .or(held)
+            .or(docked_bay)
         {
             views.mode = ViewMode::Front;
             let _ = launching;
@@ -11290,6 +12222,9 @@ fn run() -> Result<(), String> {
                     .or(nav.docked)
                     .map(|i| &nav.bodies[i])
             });
+            // enhancement-27: a Thargoid station keeps its own look.
+            screen.station_interiors = enhancements.station_interiors
+                && !station.is_some_and(|body| matches!(body.model, 0x45 | 0x4f));
             let sees_entrance = prefs.display.graphics == ffe_rs::modern::Graphics::Modern
                 && station.is_some_and(|body| body.kind == NavKind::Station)
                 && nav
@@ -11306,10 +12241,39 @@ fn run() -> Result<(), String> {
                 starport: station.is_some_and(|body| body.kind == NavKind::Starport),
                 // Classic retains F1070's lift-only view. Modern draws the
                 // station behind the cage while the entrance is in sight.
-                world: sees_entrance,
+                world: sees_entrance || passage.is_some(),
                 tics: ffe_core::model_animation::START_TICS.wrapping_add(
                     (nav.as_ref().map_or(0.0, |nav| nav.clock) * 49_700.0) as u64 as u32,
                 ),
+            });
+            // The station screens' adverts and news, read without changing the game.
+            let tuned = screen.station_channel.take();
+            let index = nav
+                .as_ref()
+                .filter(|_| screen.station_interiors)
+                .and_then(|nav| nav.sequence.map(|s| s.station).or(nav.docked));
+            screen.station_channel = index.zip(nav.as_mut()).and_then(|(index, nav)| {
+                let wallet = [i64::from(state.ship), i64::from(state.credits)];
+                if let Some(tuned) = tuned.filter(|tuned| tuned.is_current(nav, index, wallet)) {
+                    return Some(tuned);
+                }
+                use ffe_rs::enhancements::station_interiors::{Channel, News};
+                let news = match (script_assets.as_ref(), script_messages.as_ref()) {
+                    (Some(assets), Some(messages)) => ffe_rs::scripts::headlines(
+                        &state,
+                        nav,
+                        &cache,
+                        index,
+                        assets,
+                        messages,
+                        &commander.name,
+                    )
+                    .iter()
+                    .map(|(journal, headline, body)| News::new(journal, headline, body))
+                    .collect(),
+                    _ => Vec::new(),
+                };
+                Channel::tune(nav, &cache, index, wallet, scene.as_ref(), news)
             });
         }
         screen.galaxy = None;
@@ -11384,6 +12348,9 @@ fn run() -> Result<(), String> {
             let context = ffe_rs::enhancements::galaxy_map::SceneContext {
                 sectors: tables,
                 systems: system_details.as_ref(),
+                port_cache: (prefs.display.graphics == ffe_rs::modern::Graphics::Modern
+                    && map_page.is_none())
+                .then_some(&cache),
                 name_of: &|code| {
                     viewer
                         .system_name(code)
@@ -11421,6 +12388,7 @@ fn run() -> Result<(), String> {
             screen.enhanced_galaxy = Some(scene_page);
         }
         screen.dock = None;
+        screen.issue = None;
         screen.ship_view = None;
         screen.market = None;
         // F301/F302: settle contracts due at this system and mark overdue
@@ -11566,6 +12534,13 @@ fn run() -> Result<(), String> {
             }
         }
         screen.pad_services = pad_board;
+        let station_visible = |page| {
+            if glass_on {
+                bulletin::visible(page)
+            } else {
+                station::layout(page).visible()
+            }
+        };
         if state.mode == ffe_rs::flight::Mode::Docked || pad_board {
             if let Some(nav) = nav.as_mut() {
                 if let Some(station) = nav.docked {
@@ -11582,7 +12557,7 @@ fn run() -> Result<(), String> {
                         if let Ok(rows) =
                             trade::listing_with(nav, &cache, station, &state, dock.black_market)
                         {
-                            let visible = station::layout(StationScreen::Market).visible();
+                            let visible = station_visible(StationScreen::Market);
                             dock.selected = dock.selected.min(rows.len().saturating_sub(1));
                             dock.scroll = dock.scroll.min(rows.len().saturating_sub(visible));
                             // enhancement-19: the galactic average follows the row under the
@@ -11655,7 +12630,7 @@ fn run() -> Result<(), String> {
                             &state.combat.lasers,
                             dock.price_multiplier,
                         );
-                        let visible = station::layout(StationScreen::Upgrades).visible();
+                        let visible = station_visible(StationScreen::Upgrades);
                         // F428's menu takes the list's place (F342 cleared it).
                         let (rows, total): (Vec<ffe_rs::station::DockRow>, usize) =
                             if let Some(choice) = dock.mounting {
@@ -11707,7 +12682,7 @@ fn run() -> Result<(), String> {
                         });
                     } else if dock.screen == StationScreen::Repairs {
                         let repairs = station_repairs(&state, scene.as_ref());
-                        let visible = station::layout(StationScreen::Repairs).visible();
+                        let visible = station_visible(StationScreen::Repairs);
                         dock.selected = dock.selected.min(repairs.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(repairs.len().saturating_sub(visible));
                         let rows = repairs
@@ -11757,7 +12732,7 @@ fn run() -> Result<(), String> {
                             }
                             None => posts.iter().map(|post| post.text.clone()).collect(),
                         };
-                        let visible = station::layout(StationScreen::Bulletin).visible();
+                        let visible = station_visible(StationScreen::Bulletin);
                         dock.selected = dock.selected.min(texts.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(texts.len().saturating_sub(visible));
                         let rows = texts
@@ -11798,6 +12773,11 @@ fn run() -> Result<(), String> {
                             station::layout(StationScreen::Reply).pitch,
                             &heights[from..],
                         );
+                        let visible = if glass_on {
+                            bulletin::visible(dock.screen)
+                        } else {
+                            visible
+                        };
                         dock.selected = dock.selected.min(texts.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(texts.len().saturating_sub(visible));
                         let rows = texts
@@ -11842,6 +12822,11 @@ fn run() -> Result<(), String> {
                             station::layout(StationScreen::Briefing).pitch,
                             &heights[from..],
                         );
+                        let visible = if glass_on {
+                            bulletin::visible(dock.screen)
+                        } else {
+                            visible
+                        };
                         dock.selected = dock.selected.min(texts.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(texts.len().saturating_sub(visible));
                         let rows = texts
@@ -11878,6 +12863,11 @@ fn run() -> Result<(), String> {
                             station::layout(StationScreen::Script).pitch,
                             &heights[from..],
                         );
+                        let visible = if glass_on {
+                            bulletin::visible(dock.screen)
+                        } else {
+                            visible
+                        };
                         dock.selected = dock.selected.min(texts.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(texts.len().saturating_sub(visible));
                         let rows = texts
@@ -11926,7 +12916,7 @@ fn run() -> Result<(), String> {
                             }
                             None => offers.iter().map(|offer| offer.text.clone()).collect(),
                         };
-                        let visible = station::layout(StationScreen::Military).visible();
+                        let visible = station_visible(StationScreen::Military);
                         dock.selected = dock.selected.min(texts.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(texts.len().saturating_sub(visible));
                         let rows = texts
@@ -12037,7 +13027,7 @@ fn run() -> Result<(), String> {
                                                 script_messages.as_ref().and_then(|messages| {
                                                     ffe_rs::journal_page::subscription_status(
                                                         journal,
-                                                        nav.day(),
+                                                        nav.clock(),
                                                         messages,
                                                     )
                                                 })
@@ -12060,7 +13050,7 @@ fn run() -> Result<(), String> {
                                 .map(|page| (Some(page.day), page.text.clone(), Vec::new()))
                                 .collect()
                         };
-                        let visible = station::layout(dock.screen).visible();
+                        let visible = station_visible(dock.screen);
                         dock.selected = dock.selected.min(lines.len().saturating_sub(1));
                         dock.scroll = dock.scroll.min(lines.len().saturating_sub(visible));
                         let rows = lines
@@ -12096,7 +13086,7 @@ fn run() -> Result<(), String> {
                             .station_offers(&cache, station)
                             .map(|offers| offers.rows(state.ship, None))
                             .unwrap_or_default();
-                        let visible = station::layout(StationScreen::Ships).visible();
+                        let visible = station_visible(StationScreen::Ships);
                         // F439's View page lists only the viewed hull.
                         let viewed = dock.view_ship.filter(|row| *row < hulls.len());
                         if dock.view_ship.is_some() && viewed.is_none() {
@@ -12113,6 +13103,7 @@ fn run() -> Result<(), String> {
                             screen.ship_view =
                                 ffe_rs::ship_view::page(&cache, hull.model, hull.seed).map(
                                     |page| ffe_rs::screen::ShipViewFrame {
+                                        skin_seed: hull.seed,
                                         page,
                                         tics: (session.total * 65_536.0) as u32,
                                         spin: (ship_view_spin * 65_536.0) as u32,
@@ -12177,6 +13168,7 @@ fn run() -> Result<(), String> {
                         });
                     } else {
                         let entries: &[station::Entry] = match dock.screen {
+                            StationScreen::Services if glass_on => &station::MODERN_SERVICES,
                             StationScreen::Services => &station::SERVICES,
                             StationScreen::Shipyard => &station::SHIPYARD,
                             _ => &[],
@@ -12232,7 +13224,7 @@ fn run() -> Result<(), String> {
             );
             match saves::save_auto(&save_dir, &save) {
                 Ok(path) => {
-                    living_saved(living.as_ref(), &stored_config, &path, nav.as_ref());
+                    living_saved(living.as_ref(), enhancements, &path, nav.as_ref());
                     pending_log.add(Source::Docking, "Game saved automatically.")
                 }
                 Err(error) => {
@@ -12244,6 +13236,11 @@ fn run() -> Result<(), String> {
         // a line of text and brackets in the view.
         let engaged = nav.as_ref().and_then(|nav| nav.target);
         let locked_ship = nav.as_ref().and_then(|nav| nav.locked_ship());
+        let player_at = ship_position(&original, &state);
+        let dogfight_threat = nav
+            .as_ref()
+            .filter(|nav| modern_dogfights && nav.pursuit.dogfights)
+            .and_then(|nav| nav.dogfight_threat(player_at));
         let marked = if locked_ship.is_none() {
             engaged.or_else(|| nav.as_ref().and_then(|nav| nav.locked))
         } else {
@@ -12251,7 +13248,6 @@ fn run() -> Result<(), String> {
         };
         screen.has_lock =
             locked_ship.is_some() || nav.as_ref().is_some_and(|nav| nav.locked.is_some());
-        let player_at = ship_position(&original, &state);
         screen.lock = if let Some(ship) = locked_ship {
             format!(
                 "TARGET: {} {}",
@@ -12389,6 +13385,81 @@ fn run() -> Result<(), String> {
                     mass: None,
                 }],
             },
+        });
+        // The glass dashboard's radar and scan screen read true distances in the ship's frame.
+        screen.glass_data = glass_on.then(|| {
+            let mut data = glass_data(
+                nav.as_ref(),
+                player_at,
+                ship_axes(&state),
+                locked_ship.or(dogfight_threat),
+                marked,
+                scene.as_ref(),
+                &mut glass_wires,
+            );
+            data.own = scene
+                .as_ref()
+                .and_then(|scene| glass_wires.get(scene, state.ship));
+            data.thrust = glass_thrust;
+            data.bulletin = (|| {
+                let nav = nav.as_ref()?;
+                let port = nav.bodies.get(nav.docked?)?;
+                if nav.view != NavView::Closed || screen.station_view || status_page || station_eye
+                {
+                    return None;
+                }
+                let mut view = if let Some(market) = &screen.market {
+                    market.dock_view(bulletin::visible(StationScreen::Market), true)
+                } else {
+                    screen.dock.clone()?
+                };
+                let preview = screen.ship_view.as_ref().map(|frame| bulletin::Preview {
+                    wire: scene
+                        .as_ref()
+                        .and_then(|scene| glass_wires.get(scene, frame.page.model)),
+                    spin: frame.spin,
+                    specifications: frame.page.specifications(),
+                });
+                let issue = screen
+                    .issue
+                    .as_ref()
+                    .map(|issue| issue.projection(|code| screen.glyph_advance(code)));
+                let transmission = match view.screen {
+                    StationScreen::Script => script_bulletin_transmission.clone(),
+                    StationScreen::Briefing => dock
+                        .briefing
+                        .as_ref()
+                        .map_or_else(String::new, |briefing| briefing.page.clone()),
+                    _ if !station::is_prompt(&message) => message.clone(),
+                    _ => String::new(),
+                };
+                let port_name = screen
+                    .market
+                    .as_ref()
+                    .filter(|market| market.black_market)
+                    .map_or_else(|| port.name.clone(), |market| market.station.clone());
+                view.rows.truncate(bulletin::visible(view.screen));
+                Some(bulletin::Board {
+                    view,
+                    port: port_name,
+                    transmission,
+                    mounting: dock.mounting.is_some(),
+                    preview,
+                    issue,
+                })
+            })();
+            // The two view lists, projected in the glass style instead of the
+            // classic rows (`Screen::draw_places`, `draw_npc_list`).
+            data.ships = screen
+                .npc_list_open
+                .then(|| ships_projection(&screen.combat_labels, combat_labels_selection));
+            data.places = (|| {
+                let nav = nav.as_ref()?;
+                (nav.view == NavView::Places).then(|| {
+                    places_projection(nav.system_name(), &nav.lines(player_at), nav.selected)
+                })
+            })();
+            data
         });
         // The Graphic Detail page's space colour and the Others page's stars
         // option (the original's DATA_008815..817 / DATA_009019).
@@ -12639,7 +13710,8 @@ fn run() -> Result<(), String> {
                         screen.target_info = cloud_lines(navigator, ship);
                     }
                 }
-                let readout = (engines_page && state.loadout.general & RADAR_MAPPER_BIT != 0)
+                let readout = ((engines_page || glass_on)
+                    && state.loadout.general & RADAR_MAPPER_BIT != 0)
                     || enhancements.npc_speed;
                 // enhancement-10: the Combat Targeting Computer names the
                 // selected ship, its registration and its commander, with or
@@ -12707,6 +13779,56 @@ fn run() -> Result<(), String> {
                             player_velocity,
                         );
                 }
+            }
+        }
+        screen.dogfight_hud = None;
+        if state.mode == ffe_rs::flight::Mode::Flight {
+            if let (Some((nav, ship)), Some(mount)) =
+                (nav.as_ref().zip(dogfight_threat), combat::mount(views.mode))
+            {
+                let unit = ffe_rs::original_flight::UNITS_PER_FLIGHT_UNIT;
+                let position = ship.position.map(|v| v as f64 / unit);
+                let closing = nav.dogfight_closing_speed(ship, player_at);
+                let range = (0..3)
+                    .map(|axis| (ship.position[axis] as f64 - player_at[axis] as f64).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let fitted = state.combat.lasers[mount] != 0;
+                let in_range = fitted && range <= laser::RANGE;
+                let change = if closing >= 0.0 { "Closing" } else { "Opening" };
+                let rate = closing.abs() / 1000.0;
+                let detail = if ship.state == ffe_core::npc::State::Pass {
+                    format!("Breaking away | {change} {rate:.0} m/s")
+                } else if range > ffe_core::npc::DOGFIGHT_FIRE_RANGE && closing > 1000.0 {
+                    let seconds = (range - ffe_core::npc::DOGFIGHT_FIRE_RANGE) / closing;
+                    format!("Closing {rate:.0} m/s | Pirate range in {seconds:.0}s")
+                } else if in_range {
+                    format!("{change} {rate:.0} m/s | Laser in range")
+                } else {
+                    format!("{change} {rate:.0} m/s")
+                };
+                let label = format!("{}  {}", ship.name, range_label(player_at, ship.position));
+                let mark = Screen::body_screen(
+                    &state,
+                    &views,
+                    scene.as_ref(),
+                    position,
+                    ship.radius as f64 / unit,
+                )
+                .filter(|(x, y, _)| (0..320).contains(x) && (0..158).contains(y));
+                if mark.is_none() {
+                    screen.edge_indicator = ffe_rs::enhancements::edge_indicator::edge_indicator(
+                        true,
+                        Screen::camera_point(&state, &views, scene.as_ref(), position),
+                        ffe_rs::targeter::COMBAT_COLOUR,
+                    );
+                }
+                screen.dogfight_hud = Some(ffe_rs::screen::DogfightHud {
+                    label,
+                    detail,
+                    mark,
+                    in_range,
+                });
             }
         }
         // DATA_007252: F1023 takes `DATA_008799 / 0xc22e` (accelerated game
@@ -12792,6 +13914,20 @@ fn run() -> Result<(), String> {
                 nav.as_ref()
                     .map_or(String::new(), |nav| nav.system_name().to_owned())
             });
+        screen.free_camera = nav.as_mut().and_then(|nav| {
+            debug.camera(
+                &mut debug_cheats::World {
+                    cache: &cache,
+                    state: &mut state,
+                    nav,
+                    original: &mut original,
+                    acceleration,
+                    ships: &ships,
+                    art: model_art.as_ref(),
+                },
+                measured,
+            )
+        });
         // F1099's speed words are the original's ~0.1 m/s units; the flight model
         // reports m/s, so scale by `1000 / MM_PER_SECOND` before F1393.
         let source_speed =
@@ -12988,7 +14124,7 @@ fn run() -> Result<(), String> {
         let modern_3d = (prefs.display.graphics == ffe_rs::modern::Graphics::Modern
             || capture_modern.is_some())
             && presenter.gpu_available();
-        if launching_scene {
+        let inside = if launching_scene {
             // Inside the station, from the cockpit: the flight view with only the lift in it.
             let mut inside = state.clone();
             inside.mode = ffe_rs::flight::Mode::Flight;
@@ -13039,8 +14175,7 @@ fn run() -> Result<(), String> {
                     inside.pitch = (to[1] / length).asin();
                 }
             }
-            screen.capture = modern_3d;
-            screen.draw(&inside, views, scene.as_ref(), prefs.modern, &message);
+            Some(inside)
         } else {
             // enhancement-15 draws the streaks in place of F1066's tunnel.
             let transit = nav.as_ref().and_then(|nav| nav.transit);
@@ -13074,8 +14209,9 @@ fn run() -> Result<(), String> {
                 jump_charge = None;
             }
             // The star the charge is for, by name, for the "ALIGNING TO ..." label.
-            screen.hyperspace_target = jump_charge.as_ref().and_then(|(_, legs)| {
-                let code = legs
+            screen.hyperspace_target = jump_charge.as_ref().and_then(|charge| {
+                let code = charge
+                    .legs
                     .first()
                     .map(|(code, _)| *code)
                     .or_else(|| nav.as_ref()?.destination.map(|d| d.code))?;
@@ -13093,26 +14229,107 @@ fn run() -> Result<(), String> {
                         !ffe_rs::enhancements::hyperspace::heading::aligned(nose_of(model), aim)
                     })
                 });
-            screen.hyperspace_charge = jump_charge.as_ref().map(|(at, _)| {
-                ffe_rs::enhancements::hyperspace::streaks::CHARGE_SECONDS
-                    - now.duration_since(*at).as_secs_f64()
-            });
-            screen.capture = modern_3d;
-            screen.draw(&state, views, scene.as_ref(), prefs.modern, &message);
-        }
+            screen.hyperspace_charge = jump_charge.as_ref().map(JumpCharge::left);
+            if let Some(data) = screen.glass_data.as_mut() {
+                data.hyper = ffe_rs::glass_dash::Hyper::from_flight(
+                    state.mode == ffe_rs::flight::Mode::Flight
+                        && nav
+                            .as_ref()
+                            .is_some_and(|nav| nav.destination.is_some() || nav.course_ready),
+                    jump_charge.is_some(),
+                    transit.is_some(),
+                );
+            }
+            None
+        };
+        let loading = std::mem::take(&mut startup_loading);
+        screen.capture = modern_3d;
+        // The boost burns the exhaust yellow (and longer), and the boosters light
+        // over a moment rather than in one frame.
+        let wanted_boost =
+            if modern_dogfights && original.as_ref().is_some_and(|model| model.boosting()) {
+                1.0
+            } else {
+                0.0
+            };
+        let rate = if wanted_boost > boost_level { 0.9 } else { 1.8 };
+        let step = (real_dt as f32 * rate).clamp(0.0, 1.0);
+        boost_level += (wanted_boost - boost_level).clamp(-step, step);
+        screen.boost = boost_level;
+        let living =
+            enhancements.living_planets && presenter.gpu_available() && state.system_flight;
+        let drawn = draw_startup_view(
+            &mut window,
+            &mut presenter,
+            &mut screen,
+            loading,
+            |screen| {
+                if !living {
+                    return false;
+                }
+                let Some(nav) = nav.as_mut() else {
+                    return false;
+                };
+                screen.scenery = nav.scenery(
+                    &cache,
+                    scene.as_ref(),
+                    screen
+                        .free_camera
+                        .map_or(state.position, |camera| camera.position),
+                    screen.surface_detail,
+                );
+                nav.scenery_pending()
+            },
+            |screen| {
+                if screen.free_camera.is_some() {
+                    screen.lift = None;
+                }
+                screen.draw(
+                    inside
+                        .as_ref()
+                        .filter(|_| screen.free_camera.is_none())
+                        .unwrap_or(&state),
+                    views,
+                    scene.as_ref(),
+                    prefs.modern,
+                    &message,
+                );
+                Ok(())
+            },
+        );
         screen.capture = false;
-        if screen.modern_console && !paused {
-            if let Some((key, level)) = screen.weather_thunder {
+        if !drawn? {
+            return Ok(());
+        }
+        if enhancements.ambient_sounds && !paused {
+            let location = location_ambience(nav.as_ref());
+            if let Some((key, level)) = screen.weather_thunder.filter(|_| location.is_none()) {
                 if last_thunder != Some(key) {
-                    sound.weather_thunder(level);
+                    sound.weather_thunder(key, level);
                     last_thunder = Some(key);
                 }
             }
+            let cockpit_powered = state.mode == ffe_rs::flight::Mode::Flight
+                && nav.as_ref().is_none_or(|nav| nav.transit.is_none())
+                && original.as_ref().is_some_and(|model| model.engines_on());
+            sound.set_ambience(if state.death.is_some() {
+                ffe_rs::sound::Ambient::Silent
+            } else {
+                location.unwrap_or_else(|| cockpit_ambience(views.mode, cockpit_powered))
+            });
         }
+        let mut projected = None;
         if let Some(player) = &fmv_player {
-            player.draw(screen.logical_pixels_mut(), ffe_rs::indexed::LOGICAL_WIDTH);
-            screen.recompose();
+            // enhancement-28 projects the clip over the finished Modern frame instead
+            // of stamping it into the page, so the 3-D view stays behind it.
+            if enhancements.holographic_video && window.projects_holograms() {
+                projected = Some(player.hologram());
+            } else {
+                player.draw(screen.logical_pixels_mut(), ffe_rs::indexed::LOGICAL_WIDTH);
+                screen.recompose();
+            }
         }
+        presenter.set_hologram(projected);
         if let Some(dir) = &options.capture {
             if frames % 10 == 0 {
                 write_shot(dir, &format!("shot-{frames:04}.ppm"), &screen);
@@ -13211,6 +14428,18 @@ fn run() -> Result<(), String> {
         if let Some(notice) = presenter.graphics_notice() {
             screen.draw_graphics_notice(notice);
         }
+        if debug.take_viewer_art_reload() {
+            presenter.reload_model_art();
+        }
+        let modern_viewer = active_graphics == ffe_rs::modern::Graphics::Modern;
+        debug.preview_ship(
+            scene.as_ref(),
+            &mut screen,
+            modern_viewer,
+            modern_viewer && modern_3d,
+        );
+        let (corner, status, lines) = debug.overlay(nav.as_ref());
+        screen.draw_debug_overlay(&corner, &status, &lines);
         presenter.modern_mut().set_text(screen.take_text());
         presenter.set_dashboard(screen.modern_dashboard());
         if let Some(error) = presenter.present_engine_change(
@@ -13224,6 +14453,12 @@ fn run() -> Result<(), String> {
         }
         for line in presenter.take_art_problems() {
             eprintln!("{line}");
+        }
+
+        if loading {
+            last = Instant::now();
+            audio_last = last;
+            held_controls.disarm(&window.get_keys());
         }
 
         if trace_replay_state {
@@ -13836,6 +15071,50 @@ fn comms_context(nav: &Navigator, ship: [i64; 3], last_sender: bool) -> ffe_rs::
     }
 }
 
+fn log_surface_player_atc(
+    nav: &Navigator,
+    cache: &ffe_content::VerifiedCache,
+    state: &Flight,
+    station: usize,
+    docking: bool,
+    result: Result<Option<u16>, &str>,
+    log: &mut PendingLog,
+) -> bool {
+    let Some(body) = nav.bodies.get(station) else {
+        return false;
+    };
+    if nav.surface_bay_reserve == 0 || body.kind != NavKind::Starport {
+        return false;
+    }
+    let callsign = surface_player_callsign(cache, state);
+    for line in ffe_rs::navigation::surface_atc_exchange(&callsign, &body.name, docking, result) {
+        log.add(
+            if docking {
+                Source::Docking
+            } else {
+                Source::Launch
+            },
+            line,
+        );
+    }
+    if docking && nav.clearance_queued() {
+        log.add(
+            Source::Docking,
+            "Request queued. Traffic Control will call you when a pad is free.",
+        );
+    }
+    true
+}
+
+fn surface_player_callsign(cache: &ffe_content::VerifiedCache, state: &Flight) -> String {
+    let hull = ffe_rs::ships::npc_spec(cache, state.ship)
+        .map_or_else(|| "Ship".to_owned(), |ship| ship.name);
+    match state.script_name.as_deref().filter(|name| !name.is_empty()) {
+        Some(registration) => format!("{hull} {registration}"),
+        None => hull,
+    }
+}
+
 /// F364-F380 for one row of the comms list; returns the list to show next
 /// (`None` where the source closes it with F359).
 #[allow(clippy::too_many_arguments)]
@@ -13863,7 +15142,16 @@ fn comms_action(
             let reply = if nav.sequence.is_some() {
                 "Docking or launching is under way.".to_owned()
             } else {
-                match nav.request_clearance_at(station) {
+                let reply = nav.request_clearance_at(station);
+                let result = match reply {
+                    Reply::Granted(bay) => Ok(Some(bay.index)),
+                    other => Err(refusal(other)),
+                };
+                if log_surface_player_atc(nav, cache, state, station, true, result, pending_log) {
+                    sound.play(Cue::UiBeep);
+                    return None;
+                }
+                match reply {
                     Reply::Granted(bay) => format!(
                         "{name}: Clearance {} Proceed to bay {}.",
                         if bay.fresh {
@@ -13873,7 +15161,15 @@ fn comms_action(
                         },
                         bay.index + 1
                     ),
-                    other => format!("{name}: {}", refusal(other)),
+                    other => {
+                        let mut text = format!("{name}: {}", refusal(other));
+                        if nav.clearance_queued() {
+                            text.push_str(
+                                "\nRequest queued: accelerate time and traffic control will call you when a bay is free.",
+                            );
+                        }
+                        text
+                    }
                 }
             };
             pending_log.add(Source::Docking, reply);
@@ -14302,6 +15598,108 @@ fn ship_position(original: &Option<OriginalFlight>, state: &Flight) -> [i64; 3] 
     )
 }
 
+/// A dock or landing site takes precedence over the cockpit, even when silent.
+fn location_ambience(nav: Option<&Navigator>) -> Option<ffe_rs::sound::Ambient> {
+    use ffe_rs::modern_world::Kind as WorldKind;
+    use ffe_rs::navigation::Kind;
+    use ffe_rs::sound::Ambient;
+
+    let nav = nav?;
+    let index = nav
+        .sequence
+        .map(|sequence| sequence.station)
+        .or(nav.docked)
+        .or(nav.landed.map(|landed| landed.index))?;
+    let place = nav.bodies.get(index)?;
+    if place.kind == Kind::Station {
+        return Some(Ambient::Station);
+    }
+    let at_port = place.kind == Kind::Starport;
+    let (planet, position) = if at_port {
+        (nav.bodies.get(place.parent?)?, place.position)
+    } else {
+        (place, nav.player_at)
+    };
+    let world = WorldKind::from_model(planet.model);
+    let snowy = world == WorldKind::Ice
+        || ffe_rs::screen::Screen::surface_cover(planet, position)
+            == Some(ffe_rs::modern_zones::Cover::Snow);
+    Some(surface_ambience(world, snowy, at_port))
+}
+
+fn surface_ambience(
+    world: ffe_rs::modern_world::Kind,
+    snowy: bool,
+    at_port: bool,
+) -> ffe_rs::sound::Ambient {
+    use ffe_rs::modern_world::Kind;
+    use ffe_rs::sound::Ambient;
+    match (world, snowy, at_port) {
+        (Kind::Other, _, _) => Ambient::Silent,
+        (_, true, _) => Ambient::Wind,
+        (_, false, true) => Ambient::SpacePort,
+        _ => Ambient::Silent,
+    }
+}
+
+fn cockpit_ambience(view: ViewMode, powered: bool) -> ffe_rs::sound::Ambient {
+    use ffe_rs::sound::Ambient;
+    if powered && matches!(view, ViewMode::Front | ViewMode::Rear) {
+        Ambient::Cockpit
+    } else {
+        Ambient::Silent
+    }
+}
+
+/// The closest missile chasing the player and the closest of the player's own
+/// missiles chasing its target, in metres, for the warning beeps.
+fn missile_ranges(nav: &Navigator) -> (Option<f64>, Option<f64>) {
+    use ffe_core::missile::PLAYER_TARGET;
+    let mut incoming: Option<f64> = None;
+    let mut outgoing: Option<f64> = None;
+    for missile in nav
+        .missiles
+        .missiles
+        .iter()
+        .filter(|missile| missile.alive())
+    {
+        if missile.target == Some(PLAYER_TARGET) {
+            let range = range_metres(missile.position, nav.player_at);
+            incoming = Some(incoming.map_or(range, |near| near.min(range)));
+        } else if missile.owner == PLAYER_TARGET {
+            let Some(target) = missile
+                .target
+                .and_then(|id| nav.ships.iter().find(|ship| ship.id == id))
+            else {
+                continue;
+            };
+            let range = range_metres(missile.position, target.position);
+            outgoing = Some(outgoing.map_or(range, |near| near.min(range)));
+        }
+    }
+    (incoming, outgoing)
+}
+
+/// The distance between two system-frame positions, in metres.
+fn range_metres(a: [i64; 3], b: [i64; 3]) -> f64 {
+    let d = [0, 1, 2].map(|i| (a[i] - b[i]) as f64);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / 1000.0
+}
+
+/// The largest thrust word less F1910's 0x221 floor: what F1046 hands to
+/// `engine_noise` (negative when the ship is drifting with no thrust).
+fn thrust_raw(model: &OriginalFlight) -> i32 {
+    let strongest = model
+        .player()
+        .motion
+        .thrust
+        .iter()
+        .map(|word| i32::from(*word).abs())
+        .max()
+        .unwrap_or(0);
+    strongest - 0x221
+}
+
 /// F1098: the ship the player left becomes a derelict (AI state 0x16, thrust
 /// zeroed) drifting where it was, and the wanted state (`DATA_008647` and
 /// `DATA_008646` bit 0) is cleared.
@@ -14357,6 +15755,191 @@ fn apply_misjump(
 /// nearest starport.
 /// F931's hit range (`0x7fffff` mm): a pirate group nearer than this is on the
 /// scanner, a farther one is still on F702's far orbit (EXP-022).
+/// What the glass dashboard's radar and scan screen show: every visible body and ship in the
+/// ship's frame, in metres, and the selected target with its model's wireframe. The selected
+/// target is shown at any distance, whether or not the scanner could see it. Presentation only.
+fn glass_data(
+    nav: Option<&Navigator>,
+    player_at: [i64; 3],
+    axes: [[f64; 3]; 3],
+    locked_ship: Option<&ffe_core::npc::NpcShip>,
+    marked: Option<usize>,
+    scene: Option<&ModelViewer>,
+    wires: &mut ffe_rs::glass_wire::Wires,
+) -> ffe_rs::glass_dash::Data {
+    use ffe_rs::glass_dash::{Contact, Data, Kind, Relation, Target};
+    let mut wire = |model: u32| scene.and_then(|scene| wires.get(scene, model));
+    let Some(nav) = nav else {
+        return Data::default();
+    };
+    let frame = nav.frame();
+    let in_ship_frame = |position: [i64; 3]| {
+        let rel = [
+            (position[0] - player_at[0]) as f64 / 1000.0,
+            (position[1] - player_at[1]) as f64 / 1000.0,
+            (position[2] - player_at[2]) as f64 / 1000.0,
+        ];
+        let at = axes.map(|row| (row[0] * rel[0] + row[1] * rel[1] + row[2] * rel[2]) as f32);
+        (
+            at,
+            (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt(),
+        )
+    };
+    let mut data = Data::default();
+    for (index, body) in nav.bodies.iter().enumerate() {
+        let contact = ffe_rs::scanner::Contact {
+            position: body.position,
+            frame: body.parent,
+            body: Some(index),
+            starport: body.kind == NavKind::Starport,
+            mass: None,
+        };
+        let selected = locked_ship.is_none() && marked == Some(index);
+        if !selected && !ffe_rs::scanner::visible(&contact, frame) {
+            continue;
+        }
+        let kind = match body.kind {
+            NavKind::Station | NavKind::Starport => Kind::Station,
+            _ => Kind::Planet,
+        };
+        let (at, range) = in_ship_frame(body.position);
+        data.contacts.push(Contact {
+            right: at[0],
+            up: at[1],
+            ahead: at[2],
+            kind,
+            relation: Relation::Neutral,
+            selected,
+        });
+        if selected {
+            data.target = Some(Target {
+                name: body.name.clone(),
+                class: format!("{:?}", body.kind),
+                kind,
+                range,
+                hull: None,
+                shields: None,
+                wire: (kind == Kind::Station).then(|| wire(body.model)).flatten(),
+            });
+        }
+    }
+    for ship in nav
+        .ships
+        .iter()
+        .filter(|ship| ship.visible() || locked_ship.is_some_and(|locked| locked.id == ship.id))
+    {
+        let relation = match ship.role {
+            ffe_core::npc::Role::Police | ffe_core::npc::Role::Military if !ship.hostile => {
+                Relation::Friendly
+            }
+            ffe_core::npc::Role::Pirate | ffe_core::npc::Role::Thargoid => Relation::Hostile,
+            _ if ship.hostile => Relation::Hostile,
+            _ => Relation::Neutral,
+        };
+        let (at, range) = in_ship_frame(ship.position);
+        let selected = locked_ship.is_some_and(|locked| locked.id == ship.id);
+        data.contacts.push(Contact {
+            right: at[0],
+            up: at[1],
+            ahead: at[2],
+            kind: Kind::Ship,
+            relation,
+            selected,
+        });
+        if selected {
+            let full = f32::from(ship.damage.mass.max(1)) * 4.0;
+            data.target = Some(Target {
+                // The ship's type fills the location's line, its role the second.
+                name: if ship.type_name.is_empty() {
+                    ship.name.clone()
+                } else {
+                    ship.type_name.clone()
+                },
+                class: format!("{:?}", ship.role),
+                kind: Kind::Ship,
+                range,
+                hull: Some((f32::from(ship.damage.hull) / full).clamp(0.0, 1.0)),
+                shields: (ship.damage.shields_max > 0)
+                    .then(|| ship.shield_percent() as f32 / 100.0),
+                wire: wire(ship.model),
+            });
+        }
+    }
+    data
+}
+
+/// The Combat Targeting Computer's ships as a projection panel: the rows the
+/// classic list draws, in the glass style. The tone follows the row's status
+/// colour and the value is the true range.
+fn ships_projection(
+    rows: &[ffe_rs::enhancements::targeting_computer::CombatLabel],
+    selected: Option<u32>,
+) -> ffe_rs::glass_dash::projection::Panel {
+    use ffe_rs::enhancements::targeting_computer::LabelColour;
+    use ffe_rs::glass_dash::projection::{Panel, Row, Tone};
+    Panel {
+        title: "Local Ships".into(),
+        subtitle: if rows.is_empty() {
+            "Combat targeting".into()
+        } else {
+            format!("{} in range", rows.len())
+        },
+        rows: rows
+            .iter()
+            .map(|label| Row {
+                label: label.name.clone(),
+                detail: label.registration.clone(),
+                value: ffe_rs::glass_dash::format_range(f64::from(label.range) * 10.0),
+                tone: match label.colour {
+                    LabelColour::Red => Tone::Hostile,
+                    LabelColour::Blue => Tone::Police,
+                    LabelColour::Green => Tone::Friendly,
+                },
+                selected: selected == Some(label.ship),
+                ..Row::default()
+            })
+            .collect(),
+        empty: "No ships in range.".into(),
+        footer: "Click a ship to target it".into(),
+        ..Panel::default()
+    }
+}
+
+/// The navigation computer's places list as a projection panel, the selected
+/// row focused.
+fn places_projection(
+    system: &str,
+    rows: &[String],
+    selected: usize,
+) -> ffe_rs::glass_dash::projection::Panel {
+    use ffe_rs::glass_dash::projection::{Panel, Row, Tone};
+    Panel {
+        title: if system.is_empty() {
+            "Local Places".into()
+        } else {
+            system.to_uppercase()
+        },
+        subtitle: "Navigation computer".into(),
+        rows: rows
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Row {
+                label: name.clone(),
+                tone: if index == selected {
+                    Tone::Focus
+                } else {
+                    Tone::Paper
+                },
+                selected: index == selected,
+                ..Row::default()
+            })
+            .collect(),
+        empty: "No local destinations.".into(),
+        footer: "Click a place to engage the autopilot".into(),
+        ..Panel::default()
+    }
+}
+
 const PIRATE_SCANNER_RANGE: f64 = 8_388_607.0;
 
 fn playership_destroyed(
@@ -14743,6 +16326,14 @@ fn main() {
         println!("{text}");
         return;
     }
+    // The launcher's tile pictures: no window, then exit.
+    if let Some(result) = ffe_rs::launcher_pictures::answer(std::env::args_os().skip(1)) {
+        if let Err(error) = result {
+            eprintln!("FFE-RS ERROR: {error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if let Err(error) = run() {
         eprintln!("FFE-RS ERROR: {error}");
         // Started by double-click, the console closes on exit: keep the message
@@ -14760,6 +16351,27 @@ mod lifecycle_input_tests {
     use super::*;
 
     #[test]
+    fn modern_surface_ambience_is_exclusive() {
+        use ffe_rs::modern_world::Kind;
+        use ffe_rs::sound::Ambient;
+        assert_eq!(surface_ambience(Kind::Other, true, true), Ambient::Silent);
+        assert_eq!(surface_ambience(Kind::Ice, true, true), Ambient::Wind);
+        assert_eq!(surface_ambience(Kind::Ice, true, false), Ambient::Wind);
+        assert_eq!(surface_ambience(Kind::Wet, false, true), Ambient::SpacePort);
+        assert_eq!(surface_ambience(Kind::Wet, false, false), Ambient::Silent);
+    }
+
+    #[test]
+    fn modern_cockpit_ambience_requires_a_powered_cockpit_view() {
+        use ffe_rs::sound::Ambient;
+        assert_eq!(cockpit_ambience(ViewMode::Front, true), Ambient::Cockpit);
+        assert_eq!(cockpit_ambience(ViewMode::Rear, true), Ambient::Cockpit);
+        assert_eq!(cockpit_ambience(ViewMode::Front, false), Ambient::Silent);
+        assert_eq!(cockpit_ambience(ViewMode::External, true), Ambient::Silent);
+        assert_eq!(cockpit_ambience(ViewMode::Missile, true), Ambient::Silent);
+    }
+
+    #[test]
     fn a_route_does_not_survive_a_jump() {
         // The map was made at `old`; a jump moved the ship to `new`. A map parked under its
         // own home is not marked as a route from the new system, and is not reused there.
@@ -14775,6 +16387,24 @@ mod lifecycle_input_tests {
             Some(1)
         );
         assert!(reusable_at(parked.as_ref().unwrap().0, old));
+    }
+
+    #[test]
+    fn the_loading_screen_always_ends() {
+        // Pending terrain or towns keep it up...
+        assert!(keep_loading(true, false, false, false));
+        assert!(keep_loading(false, true, false, false));
+        // ...until each one's own limit is spent.
+        assert!(!keep_loading(true, false, true, false));
+        assert!(!keep_loading(false, true, false, true));
+        // The limits are independent: towns still settling keep the screen up
+        // after the cover's limit, and a cover still arriving outlasts them.
+        assert!(keep_loading(true, true, true, false));
+        assert!(keep_loading(true, true, false, true));
+        // A pending cover after its limit is what used to hang: it is let go.
+        assert!(!keep_loading(true, true, true, true));
+        // Nothing pending is nothing to wait for.
+        assert!(!keep_loading(false, false, false, false));
     }
 
     #[test]

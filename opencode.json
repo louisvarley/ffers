@@ -15,5 +15,15 @@
       "mode": "subagent",
       "model": "opencode/deepseek-v4.1-flash"
     }
+  },
+  "mcp": {
+    "servers": {
+      "sozai": {
+        "type": "local",
+        "command": [
+          "C:/Users/louis/Documents/GitHub/ffers/.cache/sozai-venv/Scripts/sozai.exe"
+        ]
+      }
+    }
   }
 }

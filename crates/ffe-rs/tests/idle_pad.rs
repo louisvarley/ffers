@@ -154,11 +154,8 @@ fn new_commander_and_restart_share_complete_pad_initialization() {
         let port = &nav.bodies[nav.docked.unwrap()];
         let axes = first.axes.unwrap();
         for (row, values) in axes.iter().enumerate() {
-            let sign = if start_type == 0 && row != 1 {
-                -1.0
-            } else {
-                1.0
-            };
+            // Both open-air starts take F997's half-turn: up is unchanged.
+            let sign = if row == 1 { 1.0 } else { -1.0 };
             for (value, expected) in values.iter().zip(port.orientation[row]) {
                 assert!((*value - sign * expected).abs() < 1.0e-8);
             }

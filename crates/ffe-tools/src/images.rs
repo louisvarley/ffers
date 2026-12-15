@@ -8,6 +8,7 @@
 //! Nothing here is resized, and the output is not a graphics pack.
 use crate::cache::{bitmap_layout, font_layout, texture_layout};
 use crate::external::{output_destination, recorded_bytes, write_new_directory};
+use crate::source::Place;
 use crate::{inspect_game, FileRecord, Severity};
 use ffe_convert::embedded::{
     decode_bitmaps, decode_colour_map, decode_font, decode_texture_descriptors, EmbeddedBitmap,
@@ -218,7 +219,7 @@ pub fn export_images(root: &Path, output: &Path) -> Result<ImageManifest, String
         .iter()
         .find(|record| crate::is_executable(&record.path))
         .ok_or("inspection did not fingerprint FIRSTENC.EXE")?;
-    let exe = recorded_bytes(&root, executable)?;
+    let exe = recorded_bytes(&Place::Folder(root.to_path_buf()), executable)?;
     let decoded = decode_bitmaps(&exe, bitmap_layout(profile.id)?)?;
     let font = decode_font(&exe, font_layout(profile.id)?)?;
     let (descriptors, colour_map) = match texture_layout(profile.id) {
@@ -252,7 +253,7 @@ pub fn export_images(root: &Path, output: &Path) -> Result<ImageManifest, String
         if !(record.path.starts_with("CABIN") && record.path.ends_with(".BMP")) {
             continue;
         }
-        let bytes = recorded_bytes(&root, record)?;
+        let bytes = recorded_bytes(&Place::Folder(root.to_path_buf()), record)?;
         let image =
             decode_indexed_bmp(&bytes).map_err(|error| format!("{}: {error}", record.path))?;
         let name = record.path.trim_end_matches(".BMP").to_ascii_lowercase();

@@ -1,34 +1,18 @@
-# Optional enhancements (launcher toggles)
+# Built-in engine features
 
-Owner request (2026-11-20): a set of optional, toggleable improvements to the
-like-for-like port. Each is a single toggle in the launcher under an
-"Enhancements" page, stored in `saves/config.cfg` (session/config scope), never
-in the commander save. The step-by-step recipe for adding a new one is
-[adding-enhancements.md](adding-enhancements.md).
+Classic enables missile launcher immunity, swept missile collision, turret
+movement while paused, the fixed laser sight, ECM against NN500 missiles,
+autopilot braking with retro thrust and gravity, mission fixes, and autosaving
+on docking or starport landing.
 
-## Rules (owner, 2026-11-20)
+Modern enables all the features below, including the eight Classic features.
+Station list scrolling and Accurate Earth are built into both modes.
 
-1. Every enhancement is a clear on/off toggle.
-2. Toggling it mid-game, or saving/loading, never changes or corrupts game state.
-   So enhancements must be applied at a safe boundary (input/frame/render), and
-   their state lives in `config.cfg`, not the save.
-3. Defaults are decided per item; bug-fix items may default on, balance/QoL items
-   off, but each stays individually toggleable.
+The original request numbers remain as references to the deviation log.
+The launcher page and individual feature preferences were retired on
+2026-12-09. Existing config files still load and their enhancement keys are ignored.
 
 ## The items
-
-**Engines and layout.** `crates/ffe-rs/src/enhancements/catalog.rs` lists every
-item with the graphics engines it supports; all work with both except
-`enhancement-25` (Modern only). The launcher labels each card and greys out those
-the chosen engine does not support. Features with code of their own have a folder
-under `enhancements/`; older module names further down this page now live there.
-
-The launcher groups these under headers: **Combat enhancements** (the items in
-the Combat & missiles and Combat display sections below), **Flight**,
-**Autopilot**, **Missions** (the mission fixes and the tracker), **Galaxy map**,
-**Hyperspace** and **Stations** (the price guide and the autosave). The
-`enhancement-n` numbers are the original request numbers and are not the
-display order.
 
 ### Combat & missiles
 
@@ -49,7 +33,7 @@ display order.
   red, orange, white, yellow, blue or green by laser type). The external (third-person)
   view is unchanged.
 
-### Autopilot (three toggles)
+### Autopilot
 
 - `enhancement-3` — **Offset waypoint around intervening bodies.** Before each leg,
   test the flight path against the collision spheres of nearby bodies and add an
@@ -67,7 +51,7 @@ display order.
   autopilot's 1x pad descent into bare terrain and a rough landing without
   services (owner report at Reorte, 2026-11-27).
 
-### Mission fixes (one toggle covering all of these)
+### Mission fixes
 
 - `enhancement-7` — **Mission fixes** (from Jades' known-issues list; check which
   are already fixed before implementing):
@@ -99,11 +83,11 @@ EXP-046.
 - `enhancement-9` — **NPC relative speed.** When an NPC is selected, show its
   relative speed along with its hull and shield.
 - `enhancement-10` — **Combat Targeting Computer.** Adds a dashboard button for
-  seeing local ships and auto targeting them. The port-only button (the embedded
-  `npc-targeting.png`) takes the console slot of the escape-capsule icon at
+  seeing local ships and auto targeting them. The port-only button (the project's
+  `assets/Icons/npc-targeting.png`) takes the console slot of the escape-capsule icon at
   (237,174), the system map's zoom-out button, so it lines up with the dashboard;
   F12 and X still launch the escape craft. It opens the navigation computer's
-  own list style over the flight view for all NPC ships within 50 km: grey
+  own list style over the flight view for all NPC ships within 500 km: grey
   marker bitmaps and names, nine rows in each of two columns, no separate
   screen. Names are red for pirates/hostiles, blue for non-hostile police and
   green for neutrals; clicking a row locks that ship, returns to the flight
@@ -163,8 +147,12 @@ EXP-046.
   the star the map points at is out of range; an unflyable route says which leg and
   why (a leg longer than the drive reaches, or the fuel the whole course needs against
   the hold). The map draws every star in view at any zoom (it used to draw only the
-  nine sectors around the centre). The course does not plan refuelling stops: when the
-  hold is short it says so.
+  nine sectors around the centre). Far out, stars that land on the same few pixels
+  are merged into one dot per cell - the largest stands for the cell, and the cell
+  widens until the map keeps at most 700 dots - the dot glow is left off once there
+  are more than 400, and the projected list is kept while the centre and zoom hold,
+  so a still view does not walk dozens of sectors every frame. The course does not
+  plan refuelling stops: when the hold is short it says so.
   Danger is the system record's patrol byte, the value F688 draws a new arrival's
   pirate groups from (`RND(patrol * 4)` groups): none is "Safe", 1-2 "Low", 3-4
   "Moderate", 5 and over "High".
@@ -177,13 +165,90 @@ EXP-046.
   stays on screen. The arrows themselves are not part of the toggle: both move
   one entry, as the original's F355(±1) does (the port's down arrow used to page
   a whole window, so a few clicks ran to the end of the market).
+- `enhancement-27` — **Station interiors** (Modern only). The game builds the
+  docking lift and the bay itself, in relief, with its own door and surface
+  textures and lamps that leave highlights (EXP-109), in place of FFED3D's. The bay's screens show a welcome spot naming the station, system
+  and faction, with the station turning over its world, then adverts for the
+  dearest ships on sale that have FFED3D models, the lowest-priced legal goods and
+  hydrogen fuel, at the station's own prices, with headlines from the journals;
+  the two screens never show the same item. A launch and a docking are each one
+  scene: the lift's tunnel runs on to the station's outer door. Launching, it
+  opens ahead and you fly out; docking, you come through it as the station takes
+  hold, level out and glide to the lift. This replaces the original's views of
+  the station's model while the door opens and while the ship aligns
+  ([station-interiors.md](station-interiors.md)). Each station's colours, door,
+  floor, walls, wear, freight and number of screens follow the system's faction,
+  tech level, danger and population (EXP-113), as do the hall's shape, its signs
+  and banners, signs of wear and planters (EXP-115). Thargoid stations are left alone.
+- `enhancement-28` — **Holographic videos** (Modern only). The CD's videos are
+  projected over the finished Modern frame at the place the original draws them:
+  cleaned up, enlarged smoothly, tinted blue, with drifting scanlines, a halo,
+  flicker and a projector beam, unfolding as a clip starts and folding away as
+  it ends. The 3-D view stays behind them. Timing, sound, the early end on a key
+  or click and the "Video" option are unchanged. Only the player's own clips are
+  used; nothing is made or stored. It needs Modern's own window presentation
+  (Windows); the software presenter shows the videos as before (EXP-111).
+- `enhancement-29` — **Modern weapon sounds** (Modern only). The 1MW pulse laser,
+  the 5MW pulse laser, every beam laser and the ECM (standard and naval) use the
+  owner's new sounds by David Dumais Audio (`assets/Sounds/weapons/`, shipped
+  in `asset.bin`) instead of `laser1`, `laser2`, `ecm` and `necm`. Pulse shots and ECM
+  bursts are one-shot samples on the effect mixer's voices, so quick shots overlap as
+  the original's do. A beam fires every frame it is held, so its sound is one looping
+  layer that keeps playing while any beam fires and fades out 0.15 s after the last
+  shot. The same cues as before trigger them (the player's shot and a laser hitting
+  the player); the effects switch and volume apply; a clip that is missing leaves its
+  cue on the original sample (EXP-123). The button and selection clicks
+  (`Sounds/interface/click.wav`, SoundShelf Studio) replace the `bip` sample, keeping
+  the "Icon beeps" switch; new messages (`Sounds/interface/message.wav`, SoundShelf
+  Studio) replace `bong` (EXP-124). A docking or landing transition plays the
+  power-down (`Sounds/docking/power_down.wav`, a Freesound community upload) in place
+  of `airopen`; the airlock door keeps its sample (EXP-125). The undercarriage motor
+  plays the owner's gear up or gear down clip for the new state (`Sounds/undercarriage`)
+  in place of `airopen` (EXP-126).
+- `enhancement-30` — **Docking queue** (Modern only). When traffic control
+  refuses a docking or landing request because it is busy or every bay is
+  taken, the request stays with that station. As time runs (the time
+  acceleration keys) it is asked again, and when a ship leaves and a bay
+  frees, clearance is granted and announced with traffic control's message
+  and the clearance music, dropping time to 1x. Asking again, cancelling,
+  docking, landing or leaving the system drops the queued request. Off (and
+  in Classic), the original's refusal stands and the player asks again by
+  hand, as F655 expects.
+
+### Modern ambience (2026-12-10)
+
+- `enhancement-31` — **Modern ambience** (Modern only). The owner's ambient
+  recordings (`assets/new/sounds`, converted to mono WAV in
+  `assets/Sounds/ambient/` and `Sounds/thunder/`, shipped in `asset.bin`)
+  play as looping beds on their own mixer layers: the engine's hum in flight
+  (its level and playback rate follow the thrust, as the original's 0x10 bed
+  does), an
+  orbital station's hum while docked or in its docking/launch stages, an open-air
+  starport's ambience while at one, and the local weather's wind and rain in an
+  atmosphere (their levels follow the same cloud field the sky and rain particles
+  use; both are silent in space). A lightning strike's thunder is now one of the
+  four supplied claps, chosen by the strike's key, in place of the synthesized
+  sample (which remains the fallback when a clap is missing). Each bed fades in
+  and out with its level and stops when the feature is off; effects volume and
+  the "Sound effects" switch apply (EXP-125).
+
+### Modern boost (2026-12-12)
+
+- **Boost** (Modern only; part of Modern's flight, no separate toggle). Hold
+  **Tab** in free flight: the engine runs past its set-speed request at full
+  forward thrust (integrated uncapped) up to a ceiling of half the set speed
+  above it (at least 20,000 units, at most 250,000), and the turn tightens by
+  1.35. Letting go returns to the original step, whose cap brakes the ship back
+  to the set speed. The engine hum rises and the exhaust flames burn yellow and
+  longer. The boost plays a roar: the owner's `Sounds/engine/boost.wav` when
+  present, else a synthesized one. On a pad Tab still launches (EXP-126).
 
 ### Hyperspace
 
 - `enhancement-15` — **Elite Dangerous Hyperspace** (the launcher's name; earlier
   "Streaking hyperspace"). While a jump runs, the view shows the
   stars and dust streaking past (in the manner of Elite Dangerous) instead of the
-  original's tunnel, over the player's space colour: the view that was showing (its
+  original's tunnel, over the player's space colour (Modern: near-black, EXP-093): the view that was showing (its
   stars, nebula and bodies) stretches into streaks and rushes outwards as the speed
   gathers over 2.2 s, with more stars fading in among them, while space brightens round
   a black hole in the middle; through the cruise the hole grows a little and the
@@ -199,8 +264,8 @@ EXP-046.
   charge stops it), the ramp down is timed to end with the jump (its fall is
   the 2.2 s slow-down), and the drone fills the gap, fading in over the last second of
   the ramp up and out over the first second of the ramp down. The clips are the owner's
-  own WAV files, embedded in the game (`crates/ffe-rs/assets/hyperspace/`); should one
-  fail to decode, the original sample repeats as before. Off, the original tunnel, sound
+  own WAV files (`assets/Sounds/hyperspace/`, shipped in `asset.bin`); should one
+  be missing or fail to decode, the original sample repeats as before. Off, the original tunnel, sound
   and timing are kept.
   **The ship lines up first, and a route is flown a star at a time.** While the drive
   charges, the ship turns itself (up to about 29 degrees a second, easing off as the nose closes
@@ -307,8 +372,18 @@ EXP-046.
     Ships already touching down or launching, the original's traffic and
     mission ships are never moved. The same helper gives the autopilot paths
     `enhancement-7`'s full-station fallback, which only the D key had.
-  - `living.density=0|1|2` (quiet, normal, busy) and `living.max_ships=4..100`
-    (default 40, every ship in the player's system) in `config.cfg`.
+  - Traffic is fixed (owner, 2026-12-08): the normal density and at most 40
+    ships in the player's system (`DENSITY`, `MAX_SHIPS`). The former
+    `living.density` and `living.max_ships` settings are ignored.
+  - In Modern, nearby surface ports stage local traders in their spare bays
+    and cycle them through the live landing and launch AI. Parked ships appear
+    on their assigned pads. Ambient traffic leaves one player slot and one
+    additional slot while a mission is active. A pad the player already holds
+    counts as the player slot. Ships make their next departure when an
+    occupied port needs to restore the reserve. Large freighters use orbital
+    stations. At the player's docked port, a clearance produces a paired
+    request and Control reply. The player uses the same wording, and the
+    docking reply gives the one-based number of the assigned pad.
   - "Surrender or die" (F377) to a living ship is its choice: a frightened
     civilian cuts its drive and dumps its cargo, anyone else refuses.
   - Debug: `--dev` with Ctrl+I shows the locked ship's identity, journey,
@@ -317,6 +392,18 @@ EXP-046.
 
 ### Living planets (2026-12-02)
 
+- **Modern, 2026-12-08 (EXP-108).** Towns and sealed colonies have the colony
+  pack's landing zones, and settlements have solar farms of two panel designs,
+  large fields on airless worlds (`town_plan/fittings.rs`, `domes.rs`).
+- **Modern, 2026-12-08 (EXP-106).** Towns, cities and starport towns are laid out
+  in blocks (`town_plan/blocks.rs`): cross streets close the side streets, and the
+  ground inside each block is split into lots for gardens, courts, works yards
+  and a few parks.
+- **Modern, 2026-12-07 (EXP-096).** Traffic flies in two-way rings and spokes
+  above the roofs, not on the roads. A starport keeps its own buildings, yards
+  and pads and the planner fills the ground between them; copied port blocks and
+  whole-tile paving are gone. Lamp light falls only under lamps. This replaces
+  the hover traffic and grown port towns described below.
 - **Modern, 2026-12-06 (EXP-080, EXP-081).** Worlds with no air or only ice get a
   colony of linked domes (`town_plan/domes.rs`) with homes and works under the
   glass and only gas storage, solar panels and pads outside. Places with air
@@ -328,17 +415,19 @@ EXP-046.
   described below, districts, farms, mines, landing pads, hover traffic, drones
   and lamps, all suited to the system's technology, economy and policing
   (`ffe_core::planet`). Bought vehicle, container, lamp and drone models are
-  baked by `tools/bake-props.py` into `cities.bin`.
+  baked by `tools/bake-props.py` into `asset.bin`.
 - **Modern, 2026-12-04.** The Hardware Modern engine now draws this differently from the
   description below: every solid world of a populated system is settled (those without
   a starport far less), the ground is generated paving, roads, pads and fields, airless
-  worlds have domed colonies, lots use the modular pieces from `cities.bin`, and
-  starports grow into towns (EXP-073, `docs/WORK_HANDOFF.md`).
+  worlds have domed colonies, lots use the modular pieces from `asset.bin`, and
+  starports grow into towns (EXP-073).
 - `enhancement-25` — **Living planets** (launcher group Living galaxy, one toggle that works on its own). Populated
   planets grow settlements round their starports, made from the system's
   population band (the byte the map's People page prints as "Less than 1,000" up to
   "More than 10 Billion"; `ffe_core::settlement`). Display only: the original's
   random numbers, objects and saves are untouched, and nothing in play changes.
+  - [Procedural surface ports](procedural-ports.md) describes the port plan,
+    art sources and local GPU sample worlds.
   - **What is built.** Only a planet or moon with an open-air starport is settled.
     Each starport gets a city beside it (the biggest class the band allows), and
     most of the rest cluster in the regions round the ports. A class runs outpost,
@@ -371,69 +460,21 @@ EXP-046.
 
 ## Implementation convention
 
-### Keys
+The game selects the feature set from the active graphics engine at the frame
+boundary through settings::Enhancements::for_graphics. Baseline regression
+tests can still construct an all-off set.
 
-The launcher's **Enhancements** page (its own sidebar entry since 2026-11-27)
-shows one card per item: a category column with on/total counts (Combat, Flight,
-Autopilot, Missions, Navigation, Stations, Living galaxy), a search box, All on /
-All off per category, "Turn all off", a "Needs ..." line on a card whose parent
-is off, and the Living galaxy's `living.density` and `living.max_ships`. Each writes `enhancement.<name>=on|off` into
-`saves/config.cfg` (never into a commander save). Writing a config never removes
-the other settings: the launcher loads `config.cfg` with the game's own reader and
-saves the whole file with its writer, so `bind.*`, display and preference pages
-are preserved. The page saves as soon as a checkbox changes, while the game is not
-running (the existing Settings page is disabled during play; the game writes
-its own options on exit).
-
-| Item | Key | Field in `settings::Enhancements` | Default |
-|---|---|---|---|
-| `enhancement-1` | `enhancement.turrets_paused` | `turrets_paused` | off |
-| `enhancement-2` | `enhancement.missile_launch` | `missile_launch` | off |
-| `enhancement-3` | `enhancement.autopilot_waypoint` | `autopilot_waypoint` | off |
-| `enhancement-4` | `enhancement.autopilot_braking` | `autopilot_braking` | off |
-| `enhancement-5` | `enhancement.autopilot_collisions` | `autopilot_collisions` | off |
-| `enhancement-6` | `enhancement.missile_swept` | `missile_swept` | off |
-| `enhancement-7` | `enhancement.mission_fixes` | `mission_fixes` | off |
-| `enhancement-8` | `enhancement.ecm_nn500` | `ecm_nn500` | off |
-| `enhancement-9` | `enhancement.npc_speed` | `npc_speed` | off |
-| `enhancement-10` | `enhancement.npc_labels` | `npc_labels` | off |
-| `enhancement-11` | `enhancement.edge_indicator` | `edge_indicator` | off |
-| `enhancement-12` | `enhancement.enhanced_galaxy_map` | `enhanced_galaxy_map` | off |
-| `enhancement-13` | `enhancement.laser_sight` | `laser_sight` | off |
-| `enhancement-14` | (was `enhancement.list_scroll`) | always on since 2026-11-25; the line is ignored | n/a |
-| `enhancement-15` | `enhancement.hyperspace_streaks` | `hyperspace_streaks` | off |
-| `enhancement-16` | `enhancement.velocity_markers` | `velocity_markers` | off |
-| `enhancement-17` | `enhancement.mission_tracker` | `mission_tracker` | off |
-| `enhancement-18` | `enhancement.autosave` | `autosave` | off |
-| `enhancement-19` | `enhancement.market_average` | `market_average` | off |
-| `enhancement-20` | `enhancement.no_crew` | `no_crew` | off |
-| `enhancement-21` | `enhancement.living_galaxy` | `living_galaxy` | off |
-| `enhancement-21` | `enhancement.living_persistent` | `living_persistent` | off |
-| `enhancement-21` | `enhancement.living_conflict` | `living_conflict` | off |
-| `enhancement-21` | `enhancement.living_radio` | `living_radio` | off |
-| `enhancement-25` | `enhancement.living_planets` | `living_planets` | off |
-
-Values are `on|off` when written; `on|off|true|false|1|0` are accepted when
-read. A missing key keeps the default (off). An unknown `enhancement.*` name is
-ignored and is not written back. A known key with a bad value keeps that item's
-default without rejecting the rest of the file.
-
-### Game side
-
-`settings::load_config` fills `Config::enhancements` at start-up
-(`crates/ffe-rs/src/settings.rs`); read a toggle as
-`config.enhancements.<field>`. The in-game options save path
-(`config_from_prefs` in `main.rs`) copies the block through, so the game's own
-options never clear the launcher's choices. Each behaviour agent reads its
-field at the frame/input/render boundary where the behaviour lives (autopilot,
-missile tick, mission dialogue, HUD) and must leave the original path
-byte-for-byte when the toggle is off. Each item also carries a `DEVIATIONS.md`
-entry (`EXP-xxx`, `enhancement`) and a regression test.
 
 ### Implemented
 
 | Item | Where | Behaviour when off |
 |---|---|---|
+| `enhancement-27` `station_interiors` | `enhancements::station_interiors`, `screen::Screen::station_interiors`, `modern3d.rs` facility pass, `main.rs` lift block | the lift scene submits FFED3D's models as before |
+| `enhancement-28` `holographic_video` | `enhancements::holographic_video`, `modern_present.rs`, `main.rs` video block | the clip is stamped into the 320 x 200 page as JJFFE's F120 does |
+| `enhancement-29` `weapon_sounds` | `sound::{WeaponSounds, GameAudio::set_weapon_sounds}`, `ffe_audio::mixer::{PULSE_LOW_SAMPLE, PULSE_HIGH_SAMPLE, ECM_SAMPLE}`, mixer layer 3, `main.rs` frame start | `laser1`/`laser2`/`ecm`/`necm` play as F930 and F935 ask |
+| `enhancement-30` `docking_queue` | `navigation::{Navigator::request_clearance_at, Navigator::tick_traffic}`, `main.rs` clearance messages | a refusal leaves no queued request; the player asks again by hand as F655 expects |
+| `enhancement-31` `ambient_sounds` | `sound::{AmbientSounds, Ambient, GameAudio::set_ambience}`, `main.rs` ambient beds, `screen::{weather_rain, weather_wind}` from `modern_rain`/`modern_scene`, mixer layers 4 to 8 | the synthesized thunder stays, no ambient beds play, and the owner's clips are not read |
+| Boost (Modern's flight) | `original_flight::{set_boost, boosting}`, `main.rs` Tab input and `ambient_beds`, `screen::boost`, `screen::ship_flames::boost_flames`, `sound::boost`, mixer `BOOST_SAMPLE` | Classic has no boost: Tab is the original launch action, the set speed and turn are the original's, and the exhaust is unchanged |
 | `enhancement-1` `turrets_paused` | `main.rs` paused frame, `camera::turret_aims_when_paused` | paused input block is skipped exactly as before |
 | `enhancement-2` `missile_launch` | `ffe_core::missile::TickOptions::ignore_launcher`, `main.rs` missile tick | off keeps F575's launcher skip in F718's point contact test (the original path, so `M` flies); on also keeps the launcher out of `enhancement-6`'s swept ray |
 | `enhancement-9` `npc_speed` | `combat_computer::relative_speed_line`, `screen::Screen::target_speed` | no extra readout line |

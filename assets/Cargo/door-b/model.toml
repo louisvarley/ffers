@@ -1,0 +1,7 @@
+mesh = "model.obj"
+materials = "model.mtl"
+
+[material_maps.body]
+albedo = "albedo.jpg"
+normal_opengl = "normal_opengl.png"
+roughness = "roughness.png"

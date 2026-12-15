@@ -8,7 +8,7 @@
 
 use super::{
     Cargo, Director, EventKind, Identity, Location, Profession, Reach, Settings, SystemInfo, World,
-    DAY,
+    DAY, DENSITY, MAX_ROSTER, MAX_SHIPS,
 };
 use crate::navigation::{self, Kind, Navigator};
 use ffe_content::VerifiedCache;
@@ -92,11 +92,11 @@ impl CacheWorld<'_> {
     fn generate(&self, kind: u32, seed: u32) -> Option<String> {
         let names = ffe_core::names::Names::new(self.cache.asset("base:text/names")?).ok()?;
         let bytes = names.generate(kind, seed)?;
-        let text: String = bytes
+        let end = bytes
             .iter()
-            .take_while(|byte| **byte != 0)
-            .map(|byte| char::from(*byte))
-            .collect();
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        let text = crate::modern::text(&bytes[..end]);
         (!text.trim().is_empty()).then(|| text.trim().to_owned())
     }
 }
@@ -154,12 +154,146 @@ pub struct Living {
     wronged: BTreeSet<u64>,
     /// Navy pairs warned this visit, with when.
     warned: BTreeMap<(u64, u64), f64>,
+    visited_surface_ports: BTreeSet<usize>,
 }
 
 /// Seconds between the bridge's ticks (game time).
 const TICK: f64 = 1.0;
 /// Metres to millimetres.
 const KM: f64 = 1.0e6;
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the locally verified game cache"]
+    fn surface_ships_use_real_pads_launch_and_radio_the_current_port() {
+        let cache = ffe_content::read(
+            &std::fs::read(std::env::var_os("FFE_WORLD_CACHE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut nav = Navigator::new_game(&cache, 0).unwrap();
+        nav.relocate_docked(&cache, 44341016).unwrap();
+        let london = nav
+            .bodies
+            .iter()
+            .position(|body| body.name == "London")
+            .unwrap();
+        nav.dock(london);
+        nav.surface_bay_reserve = 1;
+        let settings = Settings {
+            enabled: true,
+            persistent: false,
+            conflict: false,
+            radio: true,
+        };
+        let mut living = Living::seeded(&nav);
+        let player = PlayerView {
+            position: nav.precise_pad_point(london, 0).unwrap(),
+            sheltered: true,
+            ..PlayerView::default()
+        };
+        nav.spawn_traffic(&cache, player.position, [0.0, 0.0, 1.0]);
+        living.frame(&mut nav, &cache, settings, 1.0, player);
+        let protected = |nav: &mut Navigator| {
+            let port = nav.starport(london);
+            port.free_bays() + usize::from(port.bay_of(navigation::PLAYER).is_some())
+        };
+        assert_eq!(
+            protected(&mut nav),
+            1,
+            "{} ships, {} identities, visited {:?}",
+            nav.ships.len(),
+            living.director.roster.len(),
+            living.visited_surface_ports
+        );
+        assert!(nav
+            .ships
+            .iter()
+            .any(|ship| ship.station == Some(london) && nav.parked_surface_npc(ship).is_some()));
+        let mut departure = false;
+        let mut clearance = None;
+        for _ in 0..1_800 {
+            nav.clock += 0.25;
+            nav.tick_traffic(16, 0.25);
+            nav.tick_ships(0.25, 16, player.position, 0);
+            let lines = living.frame(&mut nav, &cache, settings, 0.25, player);
+            for exchange in lines.windows(2) {
+                if exchange[0].starts_with("This is ") {
+                    assert!(exchange[0].ends_with(" at London."), "{exchange:?}");
+                    assert!(
+                        exchange[1].contains("this is London Control."),
+                        "{exchange:?}"
+                    );
+                }
+                if exchange[1].contains("Launch permission granted.") {
+                    assert!(exchange[0].contains("requesting launch permission"));
+                    departure = true;
+                }
+                if let Some(pad) = exchange[1]
+                    .split_once("Proceed to pad ")
+                    .and_then(|(_, pad)| pad.trim_end_matches('.').parse::<u16>().ok())
+                {
+                    assert!(exchange[0].contains("requesting docking permission"));
+                    let approaching = nav
+                        .ships
+                        .iter()
+                        .find(|ship| {
+                            ship.station == Some(london)
+                                && ship.state == State::Approach
+                                && ship.bay == Some(pad - 1)
+                        })
+                        .expect("the announced pad belongs to the approaching ship");
+                    clearance = Some((approaching.id, pad - 1));
+                }
+            }
+            assert!(protected(&mut nav) >= 1);
+            if departure
+                && clearance.is_some_and(|(id, bay)| {
+                    nav.ships.iter().any(|ship| {
+                        ship.id == id && ship.state == State::Docked && ship.bay == Some(bay)
+                    })
+                })
+            {
+                break;
+            }
+        }
+        assert!(departure, "a parked ship obtained launch permission");
+        let (id, bay) = clearance.expect("a ship obtained landing permission");
+        assert!(
+            nav.ships.iter().any(|ship| {
+                ship.id == id && ship.state == State::Docked && ship.bay == Some(bay)
+            }),
+            "ship {id} landed on the pad announced by Control"
+        );
+        nav.surface_bay_reserve = 2;
+        for _ in 0..480 {
+            nav.clock += 0.25;
+            nav.tick_traffic(16, 0.25);
+            nav.tick_ships(0.25, 16, player.position, 0);
+            living.frame(&mut nav, &cache, settings, 0.25, player);
+        }
+        assert!(protected(&mut nav) >= 2);
+        let here = nav.current_system_code();
+        let freighter = living.director.create(
+            Profession::Freighter,
+            here,
+            Location::Present {
+                system: here,
+                until: nav.clock + 100.0,
+                docked: true,
+            },
+            &mut Living::world(&mut living.memo, &cache),
+        );
+        let identity = living.director.get(freighter).unwrap();
+        assert!(Living::civilian_place(&nav, &[london], identity).is_none());
+        assert!(
+            Living::civilian_place(&nav, &Living::places(&nav), identity)
+                .is_none_or(|place| nav.bodies[place].kind == Kind::Station)
+        );
+    }
+}
 
 impl Living {
     pub fn new(director: Director) -> Self {
@@ -175,6 +309,7 @@ impl Living {
             hailed: BTreeSet::new(),
             wronged: BTreeSet::new(),
             warned: BTreeMap::new(),
+            visited_surface_ports: BTreeSet::new(),
         }
     }
 
@@ -189,8 +324,7 @@ impl Living {
         CacheWorld { cache, memo }
     }
 
-    /// One frame. Returns the radio lines to post (already rate limited; empty
-    /// when the radio is off).
+    /// One frame. Returns the radio lines to post when the radio is enabled.
     pub fn frame(
         &mut self,
         nav: &mut Navigator,
@@ -217,11 +351,18 @@ impl Living {
             self.demands.clear();
             self.inspections.clear();
             self.distress.clear();
+            self.visited_surface_ports.clear();
             let mut world = Self::world(&mut self.memo, cache);
-            self.director
-                .populate(here, now, settings.density_factor(), &mut world);
-            self.enter(nav, cache, settings);
+            self.director.populate(here, now, DENSITY, &mut world);
+            self.surface_traffic(nav, cache, player.position);
+            self.enter(nav, cache);
             self.last_tick = now;
+        }
+        self.director.radio.listen(player.position);
+        for (station, exchange) in std::mem::take(&mut nav.surface_atc) {
+            if settings.radio && nav.docked.or_else(|| nav.landed_body()) == Some(station) {
+                radio.extend(exchange);
+            }
         }
         if now < self.last_tick {
             // A load went back in time: start ticking afresh.
@@ -234,8 +375,7 @@ impl Living {
         {
             let mut world = Self::world(&mut self.memo, cache);
             self.director.advance(now, here, &mut world);
-            self.director
-                .populate(here, now, settings.density_factor(), &mut world);
+            self.director.populate(here, now, DENSITY, &mut world);
         }
         // Who can hear whom this tick: the player and every living ship.
         self.director.radio.listen(player.position);
@@ -244,10 +384,11 @@ impl Living {
                 self.director.radio.place(life.identity, ship.position);
             }
         }
-        self.arrivals(nav, cache, settings, &mut radio);
+        self.arrivals(nav, cache, &mut radio);
         self.reconcile(nav, cache, &mut radio);
+        self.surface_traffic(nav, cache, player.position);
         if settings.conflict {
-            self.conflict(nav, cache, settings, player, &mut radio);
+            self.conflict(nav, cache, player, &mut radio);
         }
         self.snapshot =
             nav.ships
@@ -295,10 +436,128 @@ impl Living {
             .collect()
     }
 
+    fn civilian_place(nav: &Navigator, places: &[usize], identity: &Identity) -> Option<usize> {
+        let needs_orbit = nav.surface_bay_reserve != 0
+            && (matches!(
+                identity.profession,
+                Profession::Freighter | Profession::Liner
+            ) || npc::SHIP_TYPES[0xf].contains(&identity.model));
+        if !needs_orbit {
+            return places
+                .get((identity.id as usize) % places.len().max(1))
+                .copied();
+        }
+        let stations: Vec<_> = places
+            .iter()
+            .copied()
+            .filter(|&index| nav.bodies[index].kind == Kind::Station)
+            .collect();
+        stations
+            .get((identity.id as usize) % stations.len().max(1))
+            .copied()
+    }
+
+    fn surface_traffic(&mut self, nav: &mut Navigator, cache: &VerifiedCache, player: [i64; 3]) {
+        if nav.surface_bay_reserve == 0 {
+            return;
+        }
+        nav.reconcile_surface_reserve();
+        // Fill the port the player can observe before spending slots on distant traffic.
+        let Some((index, body)) = nav
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body.kind == Kind::Starport)
+            .filter(|(_, body)| navigation::distance(body.position, player) <= super::RADIO_LOCAL)
+            .min_by(|(_, a), (_, b)| {
+                navigation::distance(a.position, player)
+                    .total_cmp(&navigation::distance(b.position, player))
+            })
+        else {
+            return;
+        };
+        let anchor = body.position;
+        let Some(approach) = nav.starport_approach_point(index) else {
+            return;
+        };
+        let first_visit = self.visited_surface_ports.insert(index);
+        if first_visit {
+            nav.stagger_surface_departures(index);
+        }
+        let room = Self::room(nav);
+        let vacant = nav.surface_bays_available(index).min(room);
+        if vacant == 0 {
+            return;
+        }
+        if !first_visit
+            && nav.ships.iter().any(|ship| {
+                ship.station == Some(index)
+                    && matches!(
+                        ship.state,
+                        State::Transit | State::Approach | State::Launch | State::Depart
+                    )
+                    && navigation::distance(ship.position, anchor) < 20.0 * KM
+            })
+        {
+            return;
+        }
+        let here = nav.current_system_code();
+        let now = nav.clock;
+        let mut batch = Vec::new();
+        for ordinal in 0..if first_visit { vacant } else { 1 } {
+            let present = self.director.roster.iter().find(|identity| {
+                identity.profession == Profession::Trader
+                    && matches!(identity.location, Location::Present { system, .. } if system == here)
+            }).map(|identity| identity.id);
+            let id = if let Some(id) = present {
+                id
+            } else if self.director.roster.len() < MAX_ROSTER {
+                self.director.create(
+                    Profession::Trader,
+                    here,
+                    Location::Present {
+                        system: here,
+                        until: now + 300.0,
+                        docked: first_visit,
+                    },
+                    &mut Self::world(&mut self.memo, cache),
+                )
+            } else {
+                break;
+            };
+            let dwell = 45.0 + 32.0 * ordinal as f64 + (id % 25) as f64;
+            let (reason, position) = if first_visit {
+                (LifeReason::Docked, anchor)
+            } else {
+                (LifeReason::Arrival, approach)
+            };
+            if let Some(mut ship) = self.ship_for(
+                cache,
+                id,
+                reason,
+                position,
+                anchor,
+                Some(index),
+                dwell,
+                here,
+            ) {
+                if let Some(life) = ship.life.as_mut() {
+                    life.reason = LifeReason::SurfaceService;
+                }
+                if let Some(identity) = self.director.get_mut(id) {
+                    identity.spawn_reason = Some(LifeReason::SurfaceService);
+                }
+                batch.push(ship);
+            }
+        }
+        nav.add_living_ships(batch);
+        self.release_unplaced(nav, now);
+    }
+
     /// How many more ships the cap allows.
-    fn room(nav: &Navigator, settings: Settings) -> usize {
+    fn room(nav: &Navigator) -> usize {
         let alive = nav.ships.iter().filter(|ship| ship.alive()).count();
-        usize::from(settings.max_ships).saturating_sub(alive)
+        MAX_SHIPS.saturating_sub(alive)
     }
 
     /// A point `distance` mm from `centre` in a direction from `seed`.
@@ -373,7 +632,7 @@ impl Living {
     /// become ships, up to the cap. The original's own traders count toward
     /// the density (no duplication): fewer living civilians are put in the
     /// bays when F688 already filled them.
-    fn enter(&mut self, nav: &mut Navigator, cache: &VerifiedCache, settings: Settings) {
+    fn enter(&mut self, nav: &mut Navigator, cache: &VerifiedCache) {
         let here = nav.current_system_code();
         let places = Self::places(nav);
         let original_traders = nav
@@ -405,7 +664,7 @@ impl Living {
                 }
             }
         }
-        let mut room = Self::room(nav, settings);
+        let mut room = Self::room(nav);
         let mut civilians_skip = original_traders / 2;
         let mut batch = Vec::new();
         let now = nav.clock;
@@ -425,11 +684,16 @@ impl Living {
                     civilians_skip -= 1;
                     continue;
                 }
-                let Some(&place) = places.get((id as usize) % places.len().max(1)) else {
+                let Some(place) = Self::civilian_place(nav, &places, &identity) else {
                     continue;
                 };
                 let anchor = nav.bodies[place].position;
-                let seconds = (until - now).clamp(120.0, 8.0 * 3600.0);
+                let seconds =
+                    if nav.surface_bay_reserve != 0 && nav.bodies[place].kind == Kind::Starport {
+                        60.0 + (id % 120) as f64
+                    } else {
+                        (until - now).clamp(120.0, 8.0 * 3600.0)
+                    };
                 if let Some(ship) = self.ship_for(
                     cache,
                     id,
@@ -496,13 +760,7 @@ impl Living {
 
     /// Hyperspace arrivals due in the player's system: they come out of an
     /// exit cloud and call traffic control (a convoy arrives together).
-    fn arrivals(
-        &mut self,
-        nav: &mut Navigator,
-        cache: &VerifiedCache,
-        settings: Settings,
-        radio: &mut Vec<String>,
-    ) {
+    fn arrivals(&mut self, nav: &mut Navigator, cache: &VerifiedCache, radio: &mut Vec<String>) {
         let here = nav.current_system_code();
         let now = nav.clock;
         let due = self.director.arrivals_due(here, now);
@@ -510,7 +768,7 @@ impl Living {
             return;
         }
         let places = Self::places(nav);
-        let mut room = Self::room(nav, settings);
+        let mut room = Self::room(nav);
         for id in due {
             let Some(identity) = self.director.get(id).cloned() else {
                 continue;
@@ -545,7 +803,14 @@ impl Living {
                 }
                 continue;
             }
-            let place = places[(id as usize) % places.len()];
+            let Some(place) = Self::civilian_place(nav, &places, &identity) else {
+                let mut world = Self::world(&mut self.memo, cache);
+                self.director.arrive_unseen(id, now, &mut world);
+                for escort in escorts {
+                    self.director.arrive_unseen(escort, now, &mut world);
+                }
+                continue;
+            };
             let anchor = nav.bodies[place].position;
             let distance = (70.0 + f64::from(id as u32 % 60)) * KM;
             let position = Self::around(anchor, (id as u32).wrapping_mul(0x85eb_ca6b), distance);
@@ -590,7 +855,7 @@ impl Living {
             ));
             nav.add_living_ships(batch);
             self.director.radio.place(id, position);
-            if civilian {
+            if civilian && nav.surface_bay_reserve == 0 {
                 let place_name = nav.bodies[place].name.clone();
                 let mut world = Self::world(&mut self.memo, cache);
                 let from = world.name(identity.origin);
@@ -675,7 +940,7 @@ impl Living {
                             arrive: now + travel.max(3600.0),
                         };
                     }
-                    if identity.profession.civilian() {
+                    if identity.profession.civilian() && nav.surface_bay_reserve == 0 {
                         let destination = world.name(to);
                         if let Some(line) = self.director.radio.say(
                             id,
@@ -944,7 +1209,6 @@ impl Living {
         &mut self,
         nav: &mut Navigator,
         cache: &VerifiedCache,
-        settings: Settings,
         player: PlayerView,
         radio: &mut Vec<String>,
     ) {
@@ -1318,7 +1582,7 @@ impl Living {
             .any(|d| !d.answered && real - d.when < 120.0);
         if (unanswered || fighting_pirates > police.len())
             && police.len() < 4
-            && Self::room(nav, settings) > 0
+            && Self::room(nav) > 0
         {
             // A patrol from the system (an identity, never invented) launches.
             let reserve = self

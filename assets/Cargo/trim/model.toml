@@ -1,0 +1,8 @@
+mesh = "trim.obj"
+materials = "trim.mtl"
+
+[material_maps."Trim"]
+albedo = "albedo.png"
+normal_opengl = "normal.png"
+roughness = "roughness.png"
+ao = "ao.png"

@@ -11,6 +11,8 @@
 # The player's own Frontier: Elite II copy (the optional intro): never commit.
 /elite2/
 /Frontier-Elite-II*/
+# The intro copied from it (ffe-tools pack-frontier-intro): Elite II content, never commit.
+/frontier-intro.bin
 legacy/Elite 3/
 legacy/Elite3/
 legacy/ffed3d/
@@ -31,19 +33,12 @@ legacy/ffed3d-master/
 /upscaled/
 /extracted/
 /img-export/
-# The owner's images and the local asset pack. Only the CC0 project materials are tracked.
-/assets/*
-!/assets/Materials/
-/assets/Materials/*
-!/assets/Materials/README.md
-!/assets/Materials/lift-metal-*.png
-!/assets/Materials/pad-concrete-*.png
-!/assets/Materials/forest-floor-*.png
-!/assets/Materials/beach-sand-*.png
-!/assets/Materials/snow-*.png
-!/assets/Materials/rock-*.png
-!/assets/Materials/port-grass-*.png
-!/assets/Materials/port-pavers-*.png
+# Everything under assets/ is tracked (release packs are built from git). Raw
+# downloads live outside the repo in ../ffers-art-source.
+/assets/upscaled/
+/assets/found_assets/
+/assets/Dashboard/glass-before-*/
+/asset.bin
 /assets.bin
 /assets.bin.tmp
 /music.bin
@@ -54,10 +49,12 @@ legacy/ffed3d-master/
 /docs/evidence/**/*.png
 /assets-old/
 /saves/
+# The debug console's name lists, made from the player's own game.
+/debug/
 *upscaled/working/
 *.ffe-cache
 
-# Derived art stays local until distribution rights are resolved.
+# Distribution rights still need review before derived art is shipped.
 # The existing LFS attribute does not grant permission to publish a pack.
 
 # ---------------------------------------------------------------------------
@@ -149,5 +146,9 @@ tools/redraw-swarmui.ps1
 # Developer screenshots and captured frames (PPM) are never tracked.
 *.ppm
 
-# Baked bought city models: a release artifact built by ffe-tools, never committed.
+# An earlier name of asset.bin.
 /cities.bin
+/.codex-attachments
+
+# The launcher-downloaded Elite Club shareware (original game data): never commit.
+/game.bin

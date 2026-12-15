@@ -87,6 +87,10 @@ pub trait Audio {
     /// from `w32sound.cpp` (`0x14` = bip, `0x1e` = siren, ...), not a file name.
     fn play_sample(&mut self, code: u8, volume: u8, pitch: i32);
 
+    /// Stop every voice playing sample `code` (the Modern beds replace the
+    /// original station ambience). The default ignores it.
+    fn stop_sample(&mut self, _code: u8) {}
+
     /// Advance the player. Call once per frame with the elapsed wall time.
     fn tick(&mut self, elapsed: Duration);
 
@@ -117,6 +121,9 @@ pub trait Audio {
 
     /// Fade layer `slot` to `volume` times `fade`.
     fn set_layer_fade(&mut self, _slot: usize, _volume: u8, _fade: f64) {}
+
+    /// Set how fast layer `slot` advances (1 is the recorded rate).
+    fn set_layer_speed(&mut self, _slot: usize, _speed: f64) {}
 
     fn stop_layer(&mut self, _slot: usize) {}
 }
@@ -399,6 +406,10 @@ impl Audio for AudioEngine {
             .play_sample(code, self.settings.effect_level(volume), pitch);
     }
 
+    fn stop_sample(&mut self, code: u8) {
+        self.samples.stop_sample(code);
+    }
+
     fn play_stream(&mut self, pcm: std::sync::Arc<Vec<i16>>, volume: u8) {
         if !self.settings.effects_on {
             return;
@@ -434,6 +445,10 @@ impl Audio for AudioEngine {
             0.0
         };
         self.samples.set_layer_gain(slot, gain);
+    }
+
+    fn set_layer_speed(&mut self, slot: usize, speed: f64) {
+        self.samples.set_layer_speed(slot, speed);
     }
 
     fn stop_layer(&mut self, slot: usize) {

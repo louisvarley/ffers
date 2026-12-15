@@ -8,16 +8,19 @@
 //! longer than it. A cancelled charge stops the ramp up. With the clips missing the
 //! original hyperspace sample is used instead.
 //!
-//! The clips are the owner's own, embedded in the game (`assets/hyperspace/`); they are not
-//! original game data.
+//! The clips are the owner's own (`assets/Sounds/hyperspace/`, shipped in
+//! `asset.bin`); they are not original game data.
 
+use crate::art_source::ArtSource;
 use ffe_audio::Audio;
 use std::sync::Arc;
 
-/// The embedded clips: ramp up, drone, ramp down.
-const RAMP_UP_WAV: &[u8] = include_bytes!("../../../assets/hyperspace/ramp_up.wav");
-const DRONE_WAV: &[u8] = include_bytes!("../../../assets/hyperspace/drone.wav");
-const RAMP_DOWN_WAV: &[u8] = include_bytes!("../../../assets/hyperspace/ramp_down.wav");
+/// The clips' files: ramp up, drone, ramp down.
+const FILES: [&str; 3] = [
+    "Sounds/hyperspace/ramp_up.wav",
+    "Sounds/hyperspace/drone.wav",
+    "Sounds/hyperspace/ramp_down.wav",
+];
 /// The seconds the drone overlaps each ramp, fading.
 pub const OVERLAP: f64 = 1.0;
 /// The level the clips play at (the effects scale, `0..=63`); the effects volume applies.
@@ -43,17 +46,19 @@ pub struct Clips {
 }
 
 impl Clips {
-    /// Decode the embedded clips.
-    pub fn embedded() -> Result<Self, String> {
-        let read = |name: &str, bytes: &[u8]| -> Result<Arc<Vec<i16>>, String> {
-            read_wav(bytes)
+    /// Read and decode the project's clips.
+    pub fn load(art: &ArtSource) -> Result<Self, String> {
+        let read = |name: &str| -> Result<Arc<Vec<i16>>, String> {
+            let bytes = art.read(name).ok_or_else(|| format!("{name} is missing"))?;
+            read_wav(&bytes)
                 .map(Arc::new)
                 .map_err(|e| format!("{name}: {e}"))
         };
+        let [up, drone, down] = FILES;
         Ok(Self {
-            up: read("ramp up", RAMP_UP_WAV)?,
-            drone: read("drone", DRONE_WAV)?,
-            down: read("ramp down", RAMP_DOWN_WAV)?,
+            up: read(up)?,
+            drone: read(drone)?,
+            down: read(down)?,
         })
     }
 
@@ -76,7 +81,7 @@ impl Clips {
     }
 }
 
-/// A PCM WAV (8- or 16-bit, mono or stereo, any rate) as mono 16-bit at the mixer's rate.
+/// A PCM WAV (8-, 16- or 24-bit, mono or stereo) as mono 16-bit at the mixer's rate.
 pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>, String> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("not a RIFF WAVE file".to_owned());
@@ -105,7 +110,7 @@ pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>, String> {
                 if tag != 1 {
                     return Err(format!("format {tag} is not PCM"));
                 }
-                if !(1..=2).contains(&channels) || !matches!(bits, 8 | 16) || rate == 0 {
+                if !(1..=2).contains(&channels) || !matches!(bits, 8 | 16 | 24) || rate == 0 {
                     return Err(format!("{channels} channel(s), {bits}-bit, {rate} Hz"));
                 }
                 format = Some((channels as usize, bits, rate));
@@ -117,18 +122,20 @@ pub fn read_wav(bytes: &[u8]) -> Result<Vec<i16>, String> {
     }
     let (channels, bits, rate) = format.ok_or("no fmt chunk")?;
     let data = data.ok_or("no data chunk")?;
-    let width = usize::from(bits / 8) * channels;
+    let sample_bytes = usize::from(bits / 8);
     let samples: Vec<f64> = data
-        .chunks_exact(width)
+        .chunks_exact(sample_bytes * channels)
         .map(|frame| {
-            let channel = |c: usize| -> f64 {
-                if bits == 8 {
-                    (f64::from(frame[c]) - 128.0) * 256.0
-                } else {
-                    f64::from(i16::from_le_bytes([frame[c * 2], frame[c * 2 + 1]]))
-                }
-            };
-            (0..channels).map(channel).sum::<f64>() / channels as f64
+            frame
+                .chunks_exact(sample_bytes)
+                .map(|sample| match sample {
+                    [byte] => (f64::from(*byte) - 128.0) * 256.0,
+                    [lo, hi] => f64::from(i16::from_le_bytes([*lo, *hi])),
+                    [lo, mid, hi] => f64::from(i32::from_le_bytes([0, *lo, *mid, *hi])) / 65_536.0,
+                    _ => unreachable!("validated PCM sample width"),
+                })
+                .sum::<f64>()
+                / channels as f64
         })
         .collect();
     if rate == RATE || samples.is_empty() {
@@ -195,28 +202,51 @@ impl HyperspaceSound {
     /// the jump's elapsed and whole real seconds; both are off when nothing is under way (or
     /// the enhancement is off).
     pub fn update(&mut self, audio: &mut dyn Audio, charging: bool, transit: Option<(f64, f64)>) {
-        let Some(clips) = self.clips.as_ref() else {
+        let Some(clips) = self.clips.clone() else {
             return;
         };
-        let Some((t, whole)) = transit else {
-            if charging {
-                if !self.charging {
-                    // The lead-in plays under the charge's countdown.
-                    self.charging = true;
-                    audio.stop_layer(DOWN);
-                    audio.play_layer(UP, clips.up.clone(), VOLUME, 1.0, false);
-                }
-            } else if self.charging || self.in_jump {
-                // A cancelled or refused charge stops the ramp up; after a jump the ramp
-                // down ends by itself and the others stop.
-                audio.stop_layer(UP);
-                audio.stop_layer(DRONE);
-                self.charging = false;
-                self.in_jump = false;
-            }
+        if let Some((t, whole)) = transit {
+            self.jump(audio, &clips, t, whole);
+        } else if charging {
+            self.charge(audio, &clips);
+        } else {
+            self.settle(audio);
+        }
+    }
+
+    /// The drive began charging: the lead-in plays under the countdown.
+    fn charge(&mut self, audio: &mut dyn Audio, clips: &Clips) {
+        if self.charging {
             return;
-        };
-        if !self.in_jump {
+        }
+        // A charge can start on the arrival frame of the last jump (a route's
+        // next leg), before the idle frame that would stop its layers.
+        audio.stop_layer(DOWN);
+        audio.stop_layer(DRONE);
+        self.charging = true;
+        self.in_jump = false;
+        self.drone = false;
+        self.down = false;
+        audio.play_layer(UP, clips.up.clone(), VOLUME, 1.0, false);
+    }
+
+    /// Nothing is under way: a cancelled or refused charge stops the ramp up;
+    /// after a jump the ramp down ends by itself and the others stop.
+    fn settle(&mut self, audio: &mut dyn Audio) {
+        if !self.charging && !self.in_jump {
+            return;
+        }
+        audio.stop_layer(UP);
+        audio.stop_layer(DRONE);
+        self.charging = false;
+        self.in_jump = false;
+        self.drone = false;
+        self.down = false;
+    }
+
+    /// The jump is under way, at `t` of `whole` real seconds.
+    fn jump(&mut self, audio: &mut dyn Audio, clips: &Clips, t: f64, whole: f64) {
+        if self.charging || !self.in_jump {
             self.in_jump = true;
             self.drone = false;
             self.down = false;
@@ -262,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn eight_bit_wav_reads_as_sixteen_bit_and_other_rates_are_resampled() {
+    fn pcm_widths_are_converted_and_other_rates_are_resampled() {
         fn wav(rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
             let mut out = b"RIFF".to_vec();
             out.extend((36 + data.len() as u32).to_le_bytes());
@@ -283,14 +313,110 @@ mod tests {
         assert_eq!(pcm, [0, 127 * 256, -128 * 256]);
         let pcm = read_wav(&wav(44_100, 16, &[0; 400])).unwrap();
         assert_eq!(pcm.len(), 100);
+        let pcm = read_wav(&wav(22_050, 24, &[0xff, 0xff, 0x7f, 0, 0, 0x80])).unwrap();
+        assert_eq!(pcm, [i16::MAX, i16::MIN]);
         assert!(read_wav(b"nonsense").is_err());
     }
 
     #[test]
     fn the_embedded_clips_decode_and_the_ramp_up_has_its_lead_in() {
-        let clips = Clips::embedded().unwrap();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let clips = Clips::load(&ArtSource::Folder(folder)).unwrap();
         assert!(clips.up_seconds() > LEAD, "{}", clips.up_seconds());
         assert!(!clips.drone.is_empty());
         assert!(clips.down_seconds() > 2.2);
+    }
+
+    /// One recorded layer call: what, which slot, and its fade.
+    type Recorded = Vec<(&'static str, usize, f64)>;
+
+    /// Records the layer calls, as the mixer would receive them.
+    #[derive(Clone, Default)]
+    struct Layers(std::sync::Arc<std::sync::Mutex<Recorded>>);
+
+    impl Layers {
+        fn take(&self) -> Recorded {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+
+    impl Audio for Layers {
+        fn play_song(&mut self, _index: i16) -> Result<(), ffe_audio::AudioError> {
+            Ok(())
+        }
+        fn stop_song(&mut self) {}
+        fn song_done(&self) -> bool {
+            true
+        }
+        fn play_sample(&mut self, _code: u8, _volume: u8, _pitch: i32) {}
+        fn tick(&mut self, _elapsed: std::time::Duration) {}
+        fn settings(&self) -> ffe_audio::AudioSettings {
+            ffe_audio::AudioSettings::default()
+        }
+        fn set_settings(&mut self, _settings: ffe_audio::AudioSettings) {}
+        fn sound_flags(&self) -> ffe_audio::SoundFlags {
+            ffe_audio::SoundFlags::default()
+        }
+        fn set_sound_flags(&mut self, _flags: ffe_audio::SoundFlags) {}
+        fn play_layer(
+            &mut self,
+            slot: usize,
+            _pcm: Arc<Vec<i16>>,
+            _volume: u8,
+            fade: f64,
+            _looping: bool,
+        ) {
+            self.0.lock().unwrap().push(("play", slot, fade));
+        }
+        fn set_layer_fade(&mut self, slot: usize, _volume: u8, fade: f64) {
+            self.0.lock().unwrap().push(("fade", slot, fade));
+        }
+        fn stop_layer(&mut self, slot: usize) {
+            self.0.lock().unwrap().push(("stop", slot, 0.0));
+        }
+    }
+
+    fn test_clips() -> Clips {
+        Clips {
+            up: Arc::new(vec![1; RATE as usize * 7]),
+            drone: Arc::new(vec![2; RATE as usize * 2]),
+            down: Arc::new(vec![3; RATE as usize * 4]),
+        }
+    }
+
+    /// Every jump starts its own ramp up and ramp down, including one that
+    /// chains straight into the next charge (a route's next leg) with no idle
+    /// frame between them.
+    #[test]
+    fn every_jump_starts_its_ramps_again() {
+        for chained in [false, true] {
+            let calls = Layers::default();
+            let mut audio = calls.clone();
+            let mut sound = HyperspaceSound::new(Some(test_clips()));
+            for jump in 0..5 {
+                for _ in 0..5 {
+                    sound.update(&mut audio, true, None);
+                }
+                for second in 0..=10 {
+                    sound.update(&mut audio, false, Some((f64::from(second), 10.0)));
+                }
+                if !chained {
+                    sound.update(&mut audio, false, None);
+                }
+                let log = calls.take();
+                let played = |slot: usize| {
+                    log.iter()
+                        .any(|(call, at, _)| *call == "play" && *at == slot)
+                };
+                assert!(
+                    played(UP),
+                    "jump {jump}, chained {chained}: no ramp up in {log:?}"
+                );
+                assert!(
+                    played(DOWN),
+                    "jump {jump}, chained {chained}: no ramp down in {log:?}"
+                );
+            }
+        }
     }
 }

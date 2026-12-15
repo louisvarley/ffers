@@ -21,8 +21,7 @@
 //! entry wrap, 124-pixel display wrap, line height, window position and scroll
 //! clamp. It uses the port's text colours (15 for entries, 17 for the header, 4
 //! for the shadow) because the original injects `0x01 0x04`/`0x01 0x06` colours
-//! through `F1399` and the runtime upper palette is not reproduced
-//! (`docs/STATUS.md` item 2).
+//! through `F1399` and the runtime upper palette is not reproduced.
 
 use std::collections::VecDeque;
 

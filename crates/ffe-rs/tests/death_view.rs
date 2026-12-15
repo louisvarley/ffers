@@ -245,6 +245,7 @@ fn no_dust_is_drawn_while_the_player_dies() {
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             timer: 0,
             size: 0,
+            exit: false,
             scale,
         })
         .collect();

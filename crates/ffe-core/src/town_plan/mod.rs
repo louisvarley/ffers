@@ -7,12 +7,14 @@
 //! A world with no air, or only ice, gets a sealed colony of domes instead
 //! (`domes`), with nothing outside but gas storage, solar panels and pads.
 
+mod blocks;
 mod buildings;
 mod domes;
 mod fittings;
 mod geometry;
 mod life;
 mod network;
+mod port;
 mod roads;
 mod sites;
 mod terrain;
@@ -25,10 +27,11 @@ pub use fittings::{Fitting, FittingKind, CABIN_MODELS, HOME_MODELS};
 pub use geometry::{Point, Rect};
 pub use motion::{Circuit, DroneKind, Patrol, Vehicle, VehicleKind};
 pub use network::{Junction, Road, Route};
+pub use port::{equip_bay_extras, equip_bays, Bay, REACH as BAY_REACH};
 pub use terrain::Ground;
 
 use crate::planet::{Character, Purpose, Tier};
-use crate::settlement::{self, Climate, Part, Profile, Settlement, Shape, Stream};
+use crate::settlement::{self, Climate, Material, Part, Profile, Settlement, Shape, Stream};
 use network::Network;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
@@ -154,6 +157,8 @@ struct Planner<'a> {
     network: Network,
     plots: Plots,
     plan: Plan,
+    /// Trees planted inside the blocks, added after the streets' own.
+    gardens: Vec<Tree>,
 }
 
 impl Planner<'_> {
@@ -258,7 +263,12 @@ pub fn plan(
     settlement: &Settlement,
     ground: &Ground,
 ) -> Plan {
-    let purpose = settlement.purpose(character, profile.climate);
+    let purpose = if profile.polluted {
+        // Works air: the place lives off its factories and mines.
+        Purpose::Industrial
+    } else {
+        settlement.purpose(character, profile.climate)
+    };
     let tier = character.tier();
     let mut stream = Stream::new(settlement.seed, 0x3000);
     let waves = [(2.0, 0.06, 0.13), (3.0, 0.05, 0.10), (6.0, 0.02, 0.06)]
@@ -285,6 +295,7 @@ pub fn plan(
         industry,
         network: Network::default(),
         plots: Plots::default(),
+        gardens: Vec::new(),
         plan: Plan {
             purpose,
             tier,
@@ -310,10 +321,17 @@ pub fn plan(
         planner.main_roads();
         planner.side_streets();
         planner.link_pieces();
+        planner.cross_streets();
         planner.landing_pads();
+        if planner.profile.polluted {
+            planner.habitat_domes();
+            planner.polluted_works();
+        }
         planner.countryside();
         planner.squares();
+        let blocks = planner.blocks();
         planner.buildings();
+        planner.fill_blocks(&blocks);
         planner.yards();
         planner.equipment();
     }
@@ -325,9 +343,39 @@ impl Planner<'_> {
         matches!(self.profile.climate, Climate::Airless | Climate::Frozen)
     }
 
+    /// A polluted town's homes: a few glass domes standing in the works, each
+    /// with houses under it.
+    fn habitat_domes(&mut self) {
+        let count = 1 + usize::from(self.profile.band) / 3;
+        for k in 0..count {
+            let bearing = self.industry + std::f64::consts::TAU * (k as f64 + 0.5) / count as f64;
+            let wanted = self.out(bearing, self.edge(bearing) * 0.55);
+            let diameter = 44.0 + 4.0 * f64::from(self.profile.band);
+            let half_apron = diameter * 0.5 + 8.0;
+            let Some(rect) = self.find_room(wanted, [half_apron; 2], bearing, 400.0) else {
+                continue;
+            };
+            self.plots.take(rect);
+            let at = rect.centre;
+            settlement::dome(&mut self.plan.parts, at, diameter);
+            for home in 0..4 {
+                let angle = bearing + std::f64::consts::TAU * home as f64 / 4.0;
+                self.plan.parts.push(Part {
+                    shape: Shape::Block,
+                    material: Material::Wall(home as u8),
+                    at: geometry::towards(at, angle, diameter * 0.22),
+                    size: [9.0, 5.0, 7.0],
+                    yaw: angle,
+                });
+            }
+        }
+    }
+
     fn finish(mut self) -> Plan {
+        self.wind_farms();
         self.lamps();
         self.trees();
+        self.plan.trees.append(&mut self.gardens);
         let (routes, junctions) = std::mem::take(&mut self.network).finish();
         self.plan.routes = routes;
         self.plan.junctions = junctions;

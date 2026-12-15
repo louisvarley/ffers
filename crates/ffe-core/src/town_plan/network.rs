@@ -22,10 +22,11 @@ impl Road {
     /// Its width in metres, kerb to kerb.
     pub fn width(self) -> f64 {
         match self {
-            Road::Track => 6.0,
-            Road::Street => 10.0,
-            Road::Avenue => 17.0,
-            Road::Approach => 22.0,
+            Road::Track => 4.5,
+            // Two 3.5 m lanes.
+            Road::Street => 7.0,
+            Road::Avenue => 12.0,
+            Road::Approach => 14.0,
         }
     }
 
@@ -142,7 +143,8 @@ impl Network {
                 continue;
             }
             let (gap, along) = point_segment(to, segment.a, segment.b);
-            let reach = snap + (self.routes[segment.route].class.width() - 10.0).max(0.0) * 0.5;
+            let reach = snap
+                + (self.routes[segment.route].class.width() - Road::Street.width()).max(0.0) * 0.5;
             if gap < reach && close.is_none_or(|(best, ..)| gap < best) {
                 close = Some((gap, id, along));
             }
@@ -377,17 +379,42 @@ impl Network {
         (self.routes.clone(), &self.junctions)
     }
 
-    /// The roads, with every meeting point in both, and the junctions.
-    pub(super) fn finish(mut self) -> (Vec<Route>, Vec<Junction>) {
-        self.splits
-            .sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
+    /// The road nearest `at` within `reach`: its class, the way it runs there
+    /// and the point of it nearest.
+    pub(super) fn met(&self, at: Point, reach: f64) -> Option<(Road, Point, Point)> {
+        self.near(at, at, reach)
+            .into_iter()
+            .map(|id| {
+                let segment = self.segments[id];
+                let (gap, along) = point_segment(at, segment.a, segment.b);
+                (gap, along, segment)
+            })
+            .filter(|(gap, ..)| *gap < reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, along, segment)| {
+                let way = [segment.b[0] - segment.a[0], segment.b[1] - segment.a[1]];
+                let near = std::array::from_fn(|k| segment.a[k] + way[k] * along);
+                (self.routes[segment.route].class, way, near)
+            })
+    }
+
+    /// The roads so far, with every meeting point in both.
+    pub(super) fn joined(&self) -> Vec<Route> {
+        let mut routes = self.routes.clone();
+        let mut splits = self.splits.clone();
+        splits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
         // From the far end of each route, so earlier places stay where they are.
-        for &(route, index, _, at) in self.splits.iter().rev() {
-            let points = &mut self.routes[route].points;
+        for &(route, index, _, at) in splits.iter().rev() {
+            let points = &mut routes[route].points;
             if points.iter().all(|p| distance(*p, at) > 0.5) {
                 points.insert(index + 1, at);
             }
         }
-        (self.routes, self.junctions)
+        routes
+    }
+
+    /// The roads, with every meeting point in both, and the junctions.
+    pub(super) fn finish(self) -> (Vec<Route>, Vec<Junction>) {
+        (self.joined(), self.junctions)
     }
 }

@@ -1,16 +1,21 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub use source::{GameSource, BIN_FILE};
+
+pub mod assets;
 pub mod cache;
 pub mod census;
-pub mod cities;
 pub mod external;
 pub mod images;
 pub mod media;
+pub mod prop_lod;
 pub mod reference;
+pub mod source;
+pub mod texture_tiers;
 
 const MAX_EXECUTABLE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -184,13 +189,13 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
 
 fn read_required(
     report: &mut Inspection,
-    directory: &Path,
+    directory: &source::Place,
     name: &str,
     relative: &str,
     limit: u64,
 ) -> Option<Vec<u8>> {
-    let path = match find_child(directory, name) {
-        Ok(Some(path)) => path,
+    let place = match directory.child(name) {
+        Ok(Some(place)) => place,
         Ok(None) => {
             report.error("missing_file", relative, "Required original file is missing; copy a complete installed game into this directory.");
             return None;
@@ -200,7 +205,7 @@ fn read_required(
             return None;
         }
     };
-    match read_bounded(&path, limit) {
+    match place.read_file(limit) {
         Ok(bytes) => {
             report.files.push(FileRecord {
                 path: relative.to_owned(),
@@ -216,11 +221,16 @@ fn read_required(
     }
 }
 
-fn directory(report: &mut Inspection, root: &Path, name: &str, required: bool) -> Option<PathBuf> {
-    match find_child(root, name) {
-        Ok(Some(path)) => match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_dir() => Some(path),
-            Ok(_) => {
+fn directory(
+    report: &mut Inspection,
+    root: &source::Place,
+    name: &str,
+    required: bool,
+) -> Option<source::Place> {
+    match root.child(name) {
+        Ok(Some(place)) => match place.is_dir() {
+            Ok(true) => Some(place),
+            Ok(false) => {
                 report.error(
                     "invalid_directory",
                     name,
@@ -229,7 +239,7 @@ fn directory(report: &mut Inspection, root: &Path, name: &str, required: bool) -
                 None
             }
             Err(error) => {
-                report.error("read_error", name, contextual_error(&path, error));
+                report.error("read_error", name, error);
                 None
             }
         },
@@ -259,6 +269,7 @@ fn check_digest(report: &mut Inspection, path: &str, bytes: &[u8], expected: &st
     }
 }
 
+/// Inspect an installed game folder.
 pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
     if !root.is_dir() {
         return Err(contextual_error(
@@ -266,6 +277,12 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
             "game directory does not exist or is not a directory; supply an installed/extracted copy, not a disc image or patch installer",
         ));
     }
+    inspect(&GameSource::Folder(root.to_path_buf()))
+}
+
+/// Inspect a game folder or `game.bin`, the same checks either way.
+pub fn inspect(source: &GameSource) -> Result<Inspection, String> {
+    let root = source.place();
     let mut report = Inspection {
         report_version: 1,
         simulation_reference: "jjffe-2.8a7",
@@ -284,16 +301,13 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
     // Only an absent FIRSTENC.EXE selects the .DAT name; a lookup error (such
     // as two names differing only in case) is reported as a diagnostic by
     // `read_required` below rather than aborting the whole inspection.
-    let executable_name = match (
-        find_child(root, "FIRSTENC.EXE"),
-        find_child(root, "FIRSTENC.DAT"),
-    ) {
+    let executable_name = match (root.child("FIRSTENC.EXE"), root.child("FIRSTENC.DAT")) {
         (Ok(None), Ok(Some(_))) => "FIRSTENC.DAT",
         _ => "FIRSTENC.EXE",
     };
     if let Some(bytes) = read_required(
         &mut report,
-        root,
+        &root,
         executable_name,
         executable_name,
         MAX_EXECUTABLE_BYTES,
@@ -309,7 +323,7 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
     }
     if let Some(bytes) = read_required(
         &mut report,
-        root,
+        &root,
         "MISSION.DAT",
         "MISSION.DAT",
         MAX_ASSET_BYTES,
@@ -318,11 +332,11 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
     }
     for (index, digest) in CABIN_SHA256.iter().enumerate() {
         let name = format!("CABIN{index}.BMP");
-        if let Some(bytes) = read_required(&mut report, root, &name, &name, MAX_ASSET_BYTES) {
+        if let Some(bytes) = read_required(&mut report, &root, &name, &name, MAX_ASSET_BYTES) {
             check_digest(&mut report, &name, &bytes, digest);
         }
     }
-    if let Some(fx) = directory(&mut report, root, "FX", true) {
+    if let Some(fx) = directory(&mut report, &root, "FX", true) {
         for effect in EFFECTS {
             let name = format!("{effect}.RAW");
             let relative = format!("FX/{name}");
@@ -334,7 +348,7 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
             }
         }
     }
-    if let Some(music) = directory(&mut report, root, "MUSIC", true) {
+    if let Some(music) = directory(&mut report, &root, "MUSIC", true) {
         for song in SONGS {
             let name = format!("{song}.HMP");
             let relative = format!("MUSIC/{name}");
@@ -347,7 +361,7 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
             }
         }
     }
-    inspect_optional_media(&mut report, root);
+    inspect_optional_media(&mut report, &root);
     report.diagnostic(Severity::Warning, "inspection_only", "", "This is installation inspection, not a working game or converter. Audio checks cover file presence, PCM length and HMP signature, not full decoding or original-audio hash equivalence. Optional media is counted, not decoded.");
     report
         .files
@@ -363,7 +377,7 @@ pub fn inspect_game(root: &Path) -> Result<Inspection, String> {
     Ok(report)
 }
 
-fn inspect_optional_media(report: &mut Inspection, root: &Path) {
+fn inspect_optional_media(report: &mut Inspection, root: &source::Place) {
     let Some(data) = directory(report, root, "DATA", false) else {
         report.diagnostic(
             Severity::Warning,
@@ -373,26 +387,20 @@ fn inspect_optional_media(report: &mut Inspection, root: &Path) {
         );
         return;
     };
-    let result = (|| -> io::Result<()> {
-        for entry in fs::read_dir(&data)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                continue;
-            }
-            let path = entry.path();
-            let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            if extension.eq_ignore_ascii_case("avi") {
-                report.optional_media.avi_files += 1;
-            } else if extension.eq_ignore_ascii_case("bmp") {
-                report.optional_media.bmp_files += 1;
+    match data.file_names() {
+        Ok(names) => {
+            for name in names {
+                let Some(extension) = name.rsplit_once('.').map(|(_, ext)| ext) else {
+                    continue;
+                };
+                if extension.eq_ignore_ascii_case("avi") {
+                    report.optional_media.avi_files += 1;
+                } else if extension.eq_ignore_ascii_case("bmp") {
+                    report.optional_media.bmp_files += 1;
+                }
             }
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        report.error("read_error", "DATA", contextual_error(&data, error));
+        Err(error) => report.error("read_error", "DATA", error),
     }
 }
 

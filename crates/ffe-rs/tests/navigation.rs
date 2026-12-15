@@ -1188,6 +1188,7 @@ fn planet_discs_are_drawn() {
     let range = 4.0e10 / UNIT;
     screen.discs = vec![Disc {
         system_type: None,
+        polluted: false,
         centre: [0.0, 0.0, range],
         radius,
         light: [1.0, 0.0, 0.0],
@@ -2623,6 +2624,8 @@ fn locking_and_engaging_a_target() {
 fn the_place_list_is_stations_and_starports_in_system_order() {
     let body = |name: &str, kind: Kind| Body {
         system_type: 0,
+        polluted: false,
+        outpost: false,
         name: name.to_owned(),
         kind,
         position: [0; 3],

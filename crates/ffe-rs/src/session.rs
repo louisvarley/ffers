@@ -94,6 +94,8 @@ pub struct Frame {
     pub raw_mouse: Option<(i32, i32)>,
     pub left: bool,
     pub right: bool,
+    /// The middle button, which toggles Modern mouse steering.
+    pub middle: bool,
     /// The scroll wheel since the last frame (`x`, `y`); `None` for a replay.
     pub wheel: Option<(f32, f32)>,
 }
@@ -112,6 +114,7 @@ impl Frame {
             raw_mouse: window.take_raw_mouse(),
             left: window.get_mouse_down(MouseButton::Left),
             right: window.get_mouse_down(MouseButton::Right),
+            middle: window.get_mouse_down(MouseButton::Middle),
             wheel: window.get_scroll_wheel(),
         };
         let keys: &[_] = match window.take_graphics_press() {
@@ -208,7 +211,7 @@ impl Frame {
         match button {
             MouseButton::Left => self.left,
             MouseButton::Right => self.right,
-            MouseButton::Middle => false,
+            MouseButton::Middle => self.middle,
         }
     }
 
@@ -249,9 +252,10 @@ impl Frame {
             .mouse
             .map_or_else(|| "-".to_owned(), |(x, y)| format!("{x},{y}"));
         let buttons = format!(
-            "{}{}",
+            "{}{}{}",
             if self.left { "L" } else { "" },
-            if self.right { "R" } else { "" }
+            if self.right { "R" } else { "" },
+            if self.middle { "M" } else { "" }
         );
         // The counts are a ninth field, only when there are some.
         let counts = self
@@ -315,6 +319,7 @@ impl Frame {
             },
             left: parts[7].contains('L'),
             right: parts[7].contains('R'),
+            middle: parts[7].contains('M'),
             wheel: None,
         })
     }
@@ -547,6 +552,7 @@ mod tests {
             raw_mouse: Some((-7, 3)),
             left: true,
             right: false,
+            middle: true,
             wheel: Some((0.0, 1.0)),
         };
         let again = Frame::parse(&frame.line()).unwrap();
@@ -558,7 +564,7 @@ mod tests {
         // A line from before the counts were recorded still reads.
         let old_line = frame.line().rsplit_once('|').unwrap().0.to_owned();
         assert_eq!(Frame::parse(&old_line).unwrap().raw_mouse, None);
-        assert!(again.left && !again.right && again.active);
+        assert!(again.left && !again.right && again.middle && again.active);
         assert!((again.dt - frame.dt).abs() < 1e-6);
         let idle = Frame::default();
         assert_eq!(Frame::parse(&idle.line()).unwrap().down, Vec::<Key>::new());

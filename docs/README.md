@@ -1,21 +1,22 @@
 # Documentation map
 
-Start with [STATUS.md](STATUS.md) (the current state and the work list), then
-[BURNDOWN.md](BURNDOWN.md) (what is left). [../CLAUDE.MD](../CLAUDE.MD) holds the
-owner's decisions, scope and working rules; [../README.md](../README.md) is how to
-build, play and test.
+Use the section that matches the task. Search longer notes and records by
+heading, Rust symbol or decision ID before reading.
+
+- Owner decisions: [scope and working rules](../CLAUDE.MD#1-project-goal-and-working-rules),
+  [graphics](../CLAUDE.MD#4-classic-and-modern-graphics),
+  [audio](../CLAUDE.MD#audio-decision),
+  [verification](../CLAUDE.MD#verification-principles).
+- Project commands: [build](../README.md#building-from-source),
+  [tests](../README.md#tests), [packaging](../README.md#packages-and-releases).
 
 ## Records
 
 | Document | What it is |
 |---|---|
-| [STATUS.md](STATUS.md) | The handoff: the two workstreams and the ordered work list. |
-| [BURNDOWN.md](BURNDOWN.md) | Open work by area; generated from [../dashboard/burndown.js](../dashboard/burndown.js). |
-| [PORT_LOG.md](PORT_LOG.md) | Every change with its evidence and trace hashes, newest first. |
 | [DEVIATIONS.md](DEVIATIONS.md) | The register of intentional differences from the source (SIM/EXP rows). |
 | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | Known source and reference issues, and the bug policy. |
 | [ACCEPTED_PARITY.md](ACCEPTED_PARITY.md) | Parity items closed as about 95% close to the original, with the gaps left on purpose. |
-| [audits/](audits/gameplay-parity-2026-10-26.md) | The source-parity audit (PAR-nn items) and its JSON progress record. |
 
 ## Reference, formats and conventions
 
@@ -28,6 +29,7 @@ build, play and test.
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The workspace design and determinism rules (partly the original proposal). |
 | [GAME_FILES.md](GAME_FILES.md) | The supplied releases: every file, size and hash. |
 | [CONVENTIONS.md](CONVENTIONS.md) | Code conventions: errors, numerics, budgets, process. |
+| [GRAPHICS_PERFORMANCE.md](GRAPHICS_PERFORMANCE.md) | The frame budget and the rules for keeping 60 FPS: measure, reuse buffers, batch draws, bound shader loops. |
 | [CONTROLS.md](CONTROLS.md) | The Modern and Classic bindings and the input routing audit. |
 | [NAVIGATION.md](NAVIGATION.md) | Systems, maps and the autopilot as the player uses them. |
 | [LEGAL.md](LEGAL.md), [TAKEDOWN.md](TAKEDOWN.md) | The project's legal stance and the rights-holder contact. |
@@ -60,9 +62,11 @@ Each note maps the original routines to the Rust and records what is verified.
 [sysgen](notes/sysgen.md),
 [name-generation](notes/name-generation.md),
 [objects](notes/objects.md),
+[object-system](notes/object-system.md),
 [terrain](notes/terrain.md),
 [rings](notes/rings.md),
-[galaxy-map](notes/galaxy-map.md).
+[galaxy-map](notes/galaxy-map.md),
+[system-map](notes/system-map.md).
 
 **Models and drawing:**
 [animation](notes/animation.md),
@@ -87,6 +91,7 @@ Each note maps the original routines to the Rust and records what is verified.
 [prefs](notes/prefs.md),
 [station](notes/station.md),
 [intro](notes/intro.md),
+[frontier-intro-shots](notes/frontier-intro-shots.md),
 [death](notes/death.md),
 [gameover](notes/gameover.md).
 
@@ -97,6 +102,7 @@ Each note maps the original routines to the Rust and records what is verified.
 [market](notes/market.md),
 [mining](notes/mining.md),
 [missions](notes/missions.md),
+[broken-missions](notes/broken-missions.md),
 [mission-scripts](notes/mission-scripts.md),
 [journal](notes/journal.md),
 [legal](notes/legal.md),
@@ -109,22 +115,14 @@ Each note maps the original routines to the Rust and records what is verified.
 [sound-cues](notes/sound-cues.md),
 [music](notes/music.md),
 [cd-media](notes/cd-media.md),
-[launcher](notes/launcher.md),
-display filters: [README](notes/display-filters-README.md),
-[summary](notes/display-filters-summary.md),
-[design](notes/display-filters-design.md),
-[comparison](notes/display-filters-comparison.md),
-[implementation guide](notes/display-filters-implementation-guide.md),
-[implementation record](notes/display-filters-implementation-summary.md),
-[testing](notes/display-filters-testing.md).
+[launcher](notes/launcher.md).
 
-**Enhancements (launcher toggles):**
-[enhancements](notes/enhancements.md) — the items and rules;
-[adding-enhancements](notes/adding-enhancements.md) — the recipe for wiring a
-new toggle-gated feature.
+**Built-in features**
 
-## Archive
+[Classic and Modern features](notes/enhancements.md),
+[adding enhancements](notes/adding-enhancements.md).
 
-[archive/](archive/README.md) keeps superseded and out-of-scope documents
-verbatim: the Phase 0 study, the renderer and graphics-pack plans, one-off
-incident notes from October and the old README.
+Plan:
+[station-interiors](notes/station-interiors.md) — Modern station interiors;
+[editable-art](notes/editable-art.md) — the PNGs the owner can repaint;
+[bevy-migration](notes/bevy-migration.md) — Bevy rendering inside the Modern engine.

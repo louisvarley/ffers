@@ -106,7 +106,18 @@ impl Report {
 /// The original game files: `FIRSTENC.EXE` must be one of the recognised
 /// English releases and the other files must match it.
 pub fn verify_game(folder: &Path) -> Report {
-    let inspection = match ffe_tools::inspect_game(folder) {
+    let source = match ffe_tools::GameSource::open(folder) {
+        Ok(source) => source,
+        Err(error) => {
+            return Report {
+                level: Level::Bad,
+                summary: "Game files not found".to_owned(),
+                lines: vec![Line::bad(error)],
+                release: None,
+            }
+        }
+    };
+    let inspection = match ffe_tools::inspect(&source) {
         Ok(inspection) => inspection,
         Err(error) => {
             return Report {
@@ -189,7 +200,10 @@ pub fn verify_game_and_prepare_music(folder: &Path, music_bin: &Path) -> Report 
     let line = if music_bin.exists() {
         Line::good(format!("Using existing {}", music_bin.display()))
     } else {
-        let library = ffe_audio::MusicLibrary::from_game_dir(folder);
+        let library = match ffe_tools::GameSource::open(folder) {
+            Ok(source) => ffe_audio::MusicLibrary::from_reader(|path| source.read_path(path)),
+            Err(_) => ffe_audio::MusicLibrary::from_game_dir(folder),
+        };
         match ffe_audio::RenderedMusic::ensure_music_bin(&library, music_bin) {
             Ok(true) => Line::good(format!(
                 "Generated {} with all 17 rendered music tracks",

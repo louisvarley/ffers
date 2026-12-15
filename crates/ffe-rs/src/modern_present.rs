@@ -1,6 +1,7 @@
 //! Direct presentation for Modern game screens.
 
 use crate::display::{Rect, WORLD_MASK_BIT};
+use crate::enhancements::holographic_video::{render::HologramPass, Hologram};
 use crate::indexed::{LOGICAL_HEIGHT, LOGICAL_WIDTH};
 use crate::modern::{ModernRenderer, PANEL_TOP};
 use crate::modern3d::World;
@@ -170,6 +171,8 @@ pub(crate) struct WindowSurface {
     art: [Option<(u64, Image)>; 2],
     mask: Vec<u32>,
     layer: Vec<u32>,
+    /// `enhancement-28`'s pass, made when a video is first projected.
+    hologram: Option<HologramPass>,
 }
 
 pub(crate) enum Frame {
@@ -278,6 +281,7 @@ impl WindowSurface {
             art: [None, None],
             mask: Vec::new(),
             layer: Vec::new(),
+            hologram: None,
         })
     }
 
@@ -318,6 +322,7 @@ impl WindowSurface {
         rect: Rect,
         modern: &mut ModernRenderer,
         dashboard: Option<(&ModernPanel, &Dashboard)>,
+        video: Option<&Hologram>,
     ) {
         let device = renderer.device();
         let queue = renderer.queue();
@@ -336,7 +341,7 @@ impl WindowSurface {
         if let Some((world, _)) = scene {
             for (index, pixel) in self.mask[..view_pixels].iter_mut().enumerate() {
                 if (!world.ship_preview
-                    || World::preview_contains(index % LOGICAL_WIDTH, index / LOGICAL_WIDTH))
+                    || world.preview_contains(index % LOGICAL_WIDTH, index / LOGICAL_WIDTH))
                     && (*pixel == world.snapshot[index]
                         || world.crisp.get(index) == Some(&Some(*pixel)))
                 {
@@ -390,13 +395,36 @@ impl WindowSurface {
             crate::modern3d::draw_hud(&world.hud, &mut self.layer, rect.width, local, true);
         }
         modern.finish_text(&mut self.layer, rect.width, local, true);
+        let mut overlay_width = rect.width;
+        let mut overlay_rect = local;
         if let Some((panel, dashboard)) = dashboard {
-            panel.draw_panel(&mut self.layer, rect.width, local, dashboard, modern, true);
+            let window_width = frame.texture.width() as usize;
+            if panel.uses_glass() && rect.width < window_width {
+                overlay_width = window_width;
+                overlay_rect.x = rect.x;
+                self.layer.resize(overlay_width * rect.height, 0);
+                // Move the already-drawn HUD into the wider layer without changing its origin.
+                for y in (0..rect.height).rev() {
+                    let from = y * rect.width;
+                    let to = y * overlay_width + rect.x;
+                    self.layer.copy_within(from..from + rect.width, to);
+                    self.layer[y * overlay_width..to].fill(0);
+                    self.layer[to + rect.width..(y + 1) * overlay_width].fill(0);
+                }
+            }
+            panel.draw_panel(
+                &mut self.layer,
+                overlay_width,
+                overlay_rect,
+                dashboard,
+                modern,
+                true,
+            );
         }
         if (self.overlay.texture.width(), self.overlay.texture.height())
-            != (rect.width as u32, rect.height as u32)
+            != (overlay_width as u32, rect.height as u32)
         {
-            self.overlay = Image::new(device, [rect.width, rect.height], UPLOAD);
+            self.overlay = Image::new(device, [overlay_width, rect.height], UPLOAD);
         }
         self.overlay.write(queue, &self.layer);
 
@@ -447,7 +475,89 @@ impl WindowSurface {
             draw(&mut encoder, &target.view, &self.upscale, source, None);
         }
         let target = frame.texture.create_view(&Default::default());
-        draw(&mut encoder, &target, &self.compose, &group, Some(rect));
+        let viewport = Rect {
+            x: if overlay_width > rect.width {
+                0
+            } else {
+                rect.x
+            },
+            width: overlay_width,
+            ..rect
+        };
+        draw(&mut encoder, &target, &self.compose, &group, Some(viewport));
+        if let Some(video) = video {
+            let format = self.config.format;
+            let view_rows = if dashboard.is_some_and(|(_, dash)| dash.glass.is_some()) {
+                crate::glass_dash::forward_view_rows(rect)
+            } else {
+                rect.height
+            };
+            self.hologram
+                .get_or_insert_with(|| HologramPass::new(device, format))
+                .draw(
+                    device,
+                    queue,
+                    &mut encoder,
+                    &target,
+                    (rect, view_rows),
+                    video,
+                );
+        }
+        queue.submit([encoder.finish()]);
+        queue.present(frame);
+    }
+
+    /// Show `picture`, opaque and the size of the window, as it is: the loading
+    /// screen, drawn before there is any scene to compose.
+    pub(crate) fn draw_picture(
+        &mut self,
+        renderer: &Renderer,
+        frame: wgpu::SurfaceTexture,
+        picture: &[u32],
+    ) {
+        let device = renderer.device();
+        let queue = renderer.queue();
+        let size = [self.config.width, self.config.height];
+        // `acquire` zeroes the width to force a reconfigure; the picture's own
+        // frame says how big it is.
+        let size = if size[0] == 0 {
+            [frame.texture.width(), frame.texture.height()]
+        } else {
+            size
+        };
+        if (self.overlay.texture.width(), self.overlay.texture.height()) != (size[0], size[1]) {
+            self.overlay = Image::new(device, [size[0] as usize, size[1] as usize], UPLOAD);
+        }
+        self.overlay.write(queue, picture);
+        let mut parameters = [0u32; 12];
+        parameters[2..4].copy_from_slice(&size);
+        parameters[10] = u32::from(self.config.format.is_srgb());
+        queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&parameters));
+        // The picture covers everything, so the other layers are never read.
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Modern loading screen"),
+            layout: &self.compose.get_bind_group_layout(0),
+            entries: &[
+                binding(0, &self.logical.view),
+                binding(1, &self.scaled[1].view),
+                binding(2, &self.empty.view),
+                binding(3, &self.overlay.view),
+                binding(4, &self.empty.view),
+                binding(5, &self.empty.view),
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.parameters.as_entire_binding(),
+                },
+                binding(8, &self.empty.view),
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let target = frame.texture.create_view(&Default::default());
+        draw(&mut encoder, &target, &self.compose, &group, None);
         queue.submit([encoder.finish()]);
         queue.present(frame);
     }

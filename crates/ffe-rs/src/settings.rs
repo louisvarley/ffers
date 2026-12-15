@@ -19,10 +19,7 @@
 //! Settings > Controls page edits the separate `controls=custom` scheme
 //! (`custom.<action>=` lines, [`crate::controls`]); `docs/CONTROLS.md` lists the names.
 //!
-//! The optional enhancements (`docs/notes/enhancements.md`) are
-//! `enhancement.<name>=on|off` lines, all off unless a line turns one on. An
-//! unknown `enhancement.*` name is ignored and a known one with a bad value
-//! keeps its default, so a damaged line never resets the rest of the file.
+//! Legacy enhancement keys are ignored. Features are built into each engine.
 
 use crate::controls::CustomControls;
 use crate::display::DisplaySettings;
@@ -41,9 +38,7 @@ pub const CONTROLS_FILE: &str = "controls.cfg";
 pub const DISPLAY_FILE: &str = "display.cfg";
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
-/// The optional enhancements from `docs/notes/enhancements.md`, in item order.
-/// Every one is off by default: with the whole block off the game keeps the
-/// original behaviour.
+/// Runtime feature flags. The all-off default is used by baseline tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Enhancements {
     /// `enhancement-1`: turrets turn while time is paused.
@@ -104,124 +99,62 @@ pub struct Enhancements {
     /// from the system's population band (`ffe_core::settlement`): towns, cities,
     /// roads, farmland, domes on airless worlds.
     pub living_planets: bool,
+    /// `enhancement-26`: the Modern engine's dashboard as a canopy and glass
+    /// console (`glass_dash`). Display only; every control is an existing button.
+    pub glass_dashboard: bool,
+    /// `enhancement-27`: the Modern engine's station interiors built by the game
+    /// (`enhancements::station_interiors`). Display only.
+    pub station_interiors: bool,
+    /// `enhancement-28`: the CD videos shown as holograms over the Modern view
+    /// (`enhancements::holographic_video`). Display only.
+    pub holographic_video: bool,
+    /// `enhancement-29`: the Modern engine's own laser and ECM sounds
+    /// (`sound::WeaponSounds`). Sound only.
+    pub weapon_sounds: bool,
+    /// `enhancement-30`: a docking request traffic control refused stays
+    /// queued: it is asked again as time runs, and a grant is announced.
+    pub docking_queue: bool,
+    /// `enhancement-31`: Modern's ambient beds (cockpit, wind, rain, space port,
+    /// station) and the owner's thunder claps in place of the synthesized one.
+    pub ambient_sounds: bool,
 }
 
 impl Enhancements {
-    /// The `enhancement.<name>` key suffixes, in item order.
-    pub const KEYS: [&'static str; 24] = [
-        "turrets_paused",
-        "missile_launch",
-        "autopilot_waypoint",
-        "autopilot_braking",
-        "autopilot_collisions",
-        "missile_swept",
-        "mission_fixes",
-        "ecm_nn500",
-        "npc_speed",
-        "npc_labels",
-        "edge_indicator",
-        "enhanced_galaxy_map",
-        "laser_sight",
-        "hyperspace_streaks",
-        "velocity_markers",
-        "mission_tracker",
-        "autosave",
-        "market_average",
-        "no_crew",
-        "living_galaxy",
-        "living_persistent",
-        "living_conflict",
-        "living_radio",
-        "living_planets",
-    ];
-
-    /// The field at `index` in [`Self::KEYS`] order.
-    pub fn slot(&mut self, index: usize) -> Option<&mut bool> {
-        Some(match index {
-            0 => &mut self.turrets_paused,
-            1 => &mut self.missile_launch,
-            2 => &mut self.autopilot_waypoint,
-            3 => &mut self.autopilot_braking,
-            4 => &mut self.autopilot_collisions,
-            5 => &mut self.missile_swept,
-            6 => &mut self.mission_fixes,
-            7 => &mut self.ecm_nn500,
-            8 => &mut self.npc_speed,
-            9 => &mut self.npc_labels,
-            10 => &mut self.edge_indicator,
-            11 => &mut self.enhanced_galaxy_map,
-            12 => &mut self.laser_sight,
-            13 => &mut self.hyperspace_streaks,
-            14 => &mut self.velocity_markers,
-            15 => &mut self.mission_tracker,
-            16 => &mut self.autosave,
-            17 => &mut self.market_average,
-            18 => &mut self.no_crew,
-            19 => &mut self.living_galaxy,
-            20 => &mut self.living_persistent,
-            21 => &mut self.living_conflict,
-            22 => &mut self.living_radio,
-            23 => &mut self.living_planets,
-            _ => return None,
-        })
-    }
-
-    /// The switch called `key` (one of [`Self::KEYS`]).
-    pub fn by_key(&mut self, key: &str) -> Option<&mut bool> {
-        let index = Self::KEYS.iter().position(|name| *name == key)?;
-        self.slot(index)
-    }
-
-    /// The `enhancement.<name>=on|off` lines, in item order.
-    pub fn to_config(self) -> String {
-        let mut out = String::new();
-        for (name, on) in Self::KEYS.iter().zip(self.values()) {
-            out.push_str(&format!("enhancement.{name}={}\n", on_off(on)));
+    /// The built-in features of the active graphics engine.
+    pub fn for_graphics(graphics: crate::modern::Graphics) -> Self {
+        let modern = graphics == crate::modern::Graphics::Modern;
+        Self {
+            turrets_paused: true,
+            missile_launch: true,
+            autopilot_waypoint: modern,
+            autopilot_braking: true,
+            autopilot_collisions: modern,
+            missile_swept: true,
+            mission_fixes: true,
+            ecm_nn500: true,
+            npc_speed: modern,
+            npc_labels: modern,
+            edge_indicator: modern,
+            enhanced_galaxy_map: modern,
+            laser_sight: true,
+            hyperspace_streaks: modern,
+            velocity_markers: modern,
+            mission_tracker: modern,
+            autosave: true,
+            market_average: modern,
+            no_crew: modern,
+            living_galaxy: modern,
+            living_persistent: modern,
+            living_conflict: modern,
+            living_radio: modern,
+            living_planets: modern,
+            glass_dashboard: modern,
+            station_interiors: modern,
+            holographic_video: modern,
+            weapon_sounds: modern,
+            docking_queue: modern,
+            ambient_sounds: modern,
         }
-        out
-    }
-
-    /// Read one `enhancement.<name>` value. Unknown names and bad values leave
-    /// the setting at its default instead of rejecting the whole file.
-    pub fn set(&mut self, name: &str, value: &str) {
-        let Some(index) = Self::KEYS.iter().position(|key| *key == name) else {
-            return;
-        };
-        if let Some(on) = parse_on_off(value) {
-            if let Some(slot) = self.slot(index) {
-                *slot = on;
-            }
-        }
-    }
-
-    /// Every field in [`Self::KEYS`] order.
-    fn values(&self) -> [bool; 24] {
-        [
-            self.turrets_paused,
-            self.missile_launch,
-            self.autopilot_waypoint,
-            self.autopilot_braking,
-            self.autopilot_collisions,
-            self.missile_swept,
-            self.mission_fixes,
-            self.ecm_nn500,
-            self.npc_speed,
-            self.npc_labels,
-            self.edge_indicator,
-            self.enhanced_galaxy_map,
-            self.laser_sight,
-            self.hyperspace_streaks,
-            self.velocity_markers,
-            self.mission_tracker,
-            self.autosave,
-            self.market_average,
-            self.no_crew,
-            self.living_galaxy,
-            self.living_persistent,
-            self.living_conflict,
-            self.living_radio,
-            self.living_planets,
-        ]
     }
 }
 
@@ -239,6 +172,9 @@ pub struct Config {
     /// Start in the borderless full-screen window (the launcher's Display
     /// setting). Alt+Enter and the in-game toggle stay session-only.
     pub fullscreen: bool,
+    /// Port addition: the mouse steers in flight without the right button held
+    /// (Modern only, from the Advanced Options page).
+    pub mouse_steer: bool,
     pub space_colour: usize,
     pub shape_detail: usize,
     pub others: [bool; 10],
@@ -249,12 +185,6 @@ pub struct Config {
     /// Port addition: the Docking Options page's indices.
     pub station_approach: usize,
     pub starport_approach: usize,
-    /// The optional enhancements; all off by default.
-    pub enhancements: Enhancements,
-    /// The living galaxy's traffic density (0 quiet, 1 normal, 2 busy) and
-    /// its cap on active ships in the player's system.
-    pub living_density: u8,
-    pub living_max_ships: u8,
     /// The Modern engine's text font (a [`crate::modern::FONTS`] Windows file
     /// name); `None` uses the default order (Agency FB first).
     pub font: Option<String>,
@@ -270,6 +200,7 @@ impl Default for Config {
             custom_controls: CustomControls::modern(),
             display: prefs.display,
             fullscreen: false,
+            mouse_steer: prefs.mouse_steer,
             space_colour: prefs.space_colour,
             shape_detail: prefs.shape_detail,
             others: prefs.others,
@@ -278,9 +209,6 @@ impl Default for Config {
             songs: prefs.songs,
             station_approach: prefs.station_approach,
             starport_approach: prefs.starport_approach,
-            enhancements: Enhancements::default(),
-            living_density: 1,
-            living_max_ships: 40,
             font: None,
             remap: BTreeMap::new(),
         }
@@ -326,9 +254,7 @@ impl Config {
 ",
             on_off(self.fullscreen)
         ));
-        out.push_str(&self.enhancements.to_config());
-        out.push_str(&format!("living.density={}\n", self.living_density.min(2)));
-        out.push_str(&format!("living.max_ships={}\n", self.living_max_ships));
+        out.push_str(&format!("mouse_steer={}\n", on_off(self.mouse_steer)));
         if let Some(font) = &self.font {
             out.push_str(&format!("font={font}\n"));
         }
@@ -434,21 +360,8 @@ impl Config {
                     }
                     config.remap.insert(action.to_owned(), value.to_owned());
                 }
-                // A bad living value keeps its default (as an enhancement does).
-                "living.density" => {
-                    if let Some(density) = value.parse::<u8>().ok().filter(|d| *d <= 2) {
-                        config.living_density = density;
-                    }
-                }
-                "living.max_ships" => {
-                    if let Some(cap) = value.parse::<u8>().ok().filter(|c| (4..=100).contains(c)) {
-                        config.living_max_ships = cap;
-                    }
-                }
-                _ if key.starts_with("enhancement.") => {
-                    config.enhancements.set(&key["enhancement.".len()..], value);
-                }
                 "fullscreen" => config.fullscreen = parse_on_off(value)?,
+                "mouse_steer" => config.mouse_steer = parse_on_off(value)?,
                 "scale" | "fit" | "filter" | "aspect" => {}
                 _ => {}
             }
@@ -701,37 +614,71 @@ mod tests {
     }
 
     #[test]
-    fn enhancement_toggles_round_trip_and_damaged_lines_keep_defaults() {
-        // All on, written in item order and read back unchanged.
-        let mut all_on = Config::default();
-        for index in 0..Enhancements::KEYS.len() {
-            *all_on.enhancements.slot(index).unwrap() = true;
-        }
-        let text = all_on.to_config();
-        assert_eq!(Config::from_config(&text), Some(all_on.clone()));
-        assert!(text.contains("enhancement.turrets_paused=on\n"), "{text}");
-        assert!(text.contains("enhancement.edge_indicator=on\n"), "{text}");
-
-        // The default is every item off, and the keys are still written.
-        let off = Config::default().to_config();
-        assert!(off.contains("enhancement.mission_fixes=off\n"), "{off}");
-        let parsed = Config::from_config(&off).unwrap();
-        assert_eq!(parsed.enhancements, Enhancements::default());
-        assert_eq!(parsed, Config::default());
-
-        // A bad value keeps that item's default without rejecting the file.
+    fn retired_enhancement_keys_do_not_change_other_preferences() {
         let config = Config::from_config(
-            "version=2\nenhancement.missile_swept=maybe\nenhancement.ecm_nn500=on\n",
+            "version=2\nfullscreen=on\nenhancement.mission_fixes=off\n\
+             enhancement.npc_speed=on\nenhancement.missile_swept=maybe\n",
         )
         .unwrap();
-        assert!(!config.enhancements.missile_swept);
-        assert!(config.enhancements.ecm_nn500);
-        assert!(!config.enhancements.npc_speed);
+        assert!(config.fullscreen);
+        assert!(!config.to_config().contains("enhancement."));
+    }
 
-        // Unknown enhancement names are ignored and never written back.
-        let config = Config::from_config("version=2\nenhancement.teleport=on\n").unwrap();
-        assert_eq!(config, Config::default());
-        assert!(!config.to_config().contains("enhancement.teleport"));
+    #[test]
+    fn classic_has_exactly_the_eight_built_in_features() {
+        assert_eq!(
+            Enhancements::for_graphics(crate::modern::Graphics::Classic),
+            Enhancements {
+                turrets_paused: true,
+                missile_launch: true,
+                autopilot_braking: true,
+                missile_swept: true,
+                mission_fixes: true,
+                ecm_nn500: true,
+                laser_sight: true,
+                autosave: true,
+                ..Enhancements::default()
+            },
+        );
+    }
+
+    #[test]
+    fn modern_enables_every_built_in_feature() {
+        assert_eq!(
+            Enhancements::for_graphics(crate::modern::Graphics::Modern),
+            Enhancements {
+                turrets_paused: true,
+                missile_launch: true,
+                autopilot_waypoint: true,
+                autopilot_braking: true,
+                autopilot_collisions: true,
+                missile_swept: true,
+                mission_fixes: true,
+                ecm_nn500: true,
+                npc_speed: true,
+                npc_labels: true,
+                edge_indicator: true,
+                enhanced_galaxy_map: true,
+                laser_sight: true,
+                hyperspace_streaks: true,
+                velocity_markers: true,
+                mission_tracker: true,
+                autosave: true,
+                market_average: true,
+                no_crew: true,
+                living_galaxy: true,
+                living_persistent: true,
+                living_conflict: true,
+                living_radio: true,
+                living_planets: true,
+                glass_dashboard: true,
+                station_interiors: true,
+                holographic_video: true,
+                weapon_sounds: true,
+                docking_queue: true,
+                ambient_sounds: true,
+            },
+        );
     }
 
     #[test]
@@ -756,6 +703,21 @@ mod tests {
     fn old_backend_settings_load_and_are_retired() {
         let config = Config::from_config("version=2\nbackend=dx12\n").unwrap();
         assert!(!config.to_config().contains("backend="));
+    }
+
+    #[test]
+    fn the_performance_choices_persist_and_a_bad_one_rejects_the_file() {
+        use crate::quality::{Preset, Quality};
+        let mut config = Config::default();
+        config.display.quality = Quality::preset(Preset::Low);
+        let text = config.to_config();
+        assert!(text.contains("msaa=off\n") && text.contains("shadows=off\n"));
+        let read = Config::from_config(&text).unwrap();
+        assert_eq!(read.display.quality, config.display.quality);
+        assert!(Config::from_config(&text.replace("msaa=off", "msaa=9x")).is_none());
+        // A file from before the choices existed keeps the High default.
+        let old = Config::from_config("version=2\n").unwrap();
+        assert_eq!(old.display.quality, Quality::default());
     }
 
     #[test]
@@ -851,6 +813,7 @@ mod tests {
             scanlines: false,
             render: crate::display::RenderMode::Software,
             graphics: crate::modern::Graphics::Classic,
+            quality: crate::quality::Quality::default(),
         };
         save_display(&path, settings).unwrap();
         assert_eq!(load_display(&path), Some(settings));

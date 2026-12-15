@@ -74,16 +74,27 @@ fn view(
         -out[k] + 0.7 * right[k] - 0.2 * up[k]
     }));
     screen.discs = vec![Disc {
-        system_type: None,
+        system_type: Some(body.system_type),
+        polluted: body.polluted,
         centre,
         radius,
         light,
         colours: (12, 4),
         star: false,
-        temperature: None,
+        temperature: u16::try_from(body.temperature).ok(),
         model: Some((body.model, body.seed)),
         orientation: body.orientation,
     }];
+    if gpu.is_some() {
+        screen.discs.push(Disc {
+            star: true,
+            centre: std::array::from_fn(|k| centre[k] - light[k] * radius * 15_000.0),
+            radius: radius * 109.0,
+            model: None,
+            temperature: Some(5_772),
+            ..screen.discs[0]
+        });
+    }
     screen.draw(&state, ViewState::default(), Some(viewer), false, "");
     let logical = &screen.logical_pixels()[..320 * 200];
     if let (Some(gpu), Some(world)) = (gpu.as_mut(), screen.world()) {
@@ -190,4 +201,91 @@ fn earth_starports_stand_in_their_cities() {
         seen += 1;
     }
     assert_eq!(seen, earth::CITIES.len());
+}
+
+#[test]
+#[ignore = "Local-only: needs the content cache (FFE_WORLD_CACHE) and a GPU"]
+fn modern_london_and_the_north_sea_render() {
+    earth::set_enabled(true);
+    let (cache, earth) = load();
+    let entries = galaxy(&cache).unwrap();
+    let sol = entries.iter().find(|entry| entry.name == "Sol").unwrap();
+    let system = bodies(&cache, sol, [0x1000, 0]).unwrap();
+    let viewer = ModelViewer::new(&cache).unwrap();
+    let mut screen = Screen::new(&cache).unwrap();
+    screen.enable_streamed_terrain(cache.clone());
+    screen.set_terrain_bodies(sol.params.code, &system, ffe_core::surface::DEFAULT_DETAIL);
+    screen.capture = true;
+    let mut gpu = Some(Gpu3d::new());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let renderer = gpu.as_mut().unwrap();
+    renderer.set_art_source(ffe_rs::art_source::ArtSource::Folder(root.join("assets")));
+    assert!(renderer.set_ffed3d_dir(&root.join("ffed3d")));
+    assert!(renderer.available());
+    let library = ffe_rs::navigation::Library(&cache);
+    let tools = ffe_core::surface::SurfaceTools {
+        shapes: &library,
+        terrain_table: cache.asset("base:terrain/tables").unwrap(),
+        terrain_maps: cache.asset("base:terrain/maps").unwrap(),
+        detail: ffe_core::surface::DEFAULT_DETAIL,
+    };
+    let mut surface = ffe_rs::modern_terrain::RadialSurface::new(&earth, &tools).unwrap();
+    let mut radii = |lat, lon, above_metres| {
+        let ground = surface.radius(EarthMap::direction(lat, lon)).unwrap();
+        (ground + above_metres) * 1000.0 / earth.radius as f64
+    };
+    let london = view(
+        &mut screen,
+        &viewer,
+        &mut gpu,
+        &earth,
+        51.5074,
+        -0.1278,
+        radii(51.5074, -0.1278, 6_000.0),
+    );
+    let world = screen.world().unwrap();
+    assert!(
+        !world.terrain_meshes.is_empty(),
+        "London must use the retained terrain"
+    );
+    assert!(
+        world
+            .terrain_rivers
+            .iter()
+            .any(|(_, rivers)| rivers.iter().any(|river| river.mapped)),
+        "London must send the mapped Thames to the renderer"
+    );
+    save("london-thames", london);
+    let sea = view(
+        &mut screen,
+        &viewer,
+        &mut gpu,
+        &earth,
+        51.65,
+        2.3,
+        radii(51.65, 2.3, 6_000.0),
+    );
+    assert!(
+        screen
+            .world()
+            .unwrap()
+            .terrain_meshes
+            .iter()
+            .any(|(_, meshes)| {
+                meshes.iter().any(|mesh| {
+                    mesh.mesh
+                        .vertices
+                        .iter()
+                        .any(|vertex| vertex.colour[3] < 0.0)
+                })
+            }),
+        "the North Sea must use submerged terrain tiles"
+    );
+    let (width, height, ref pixels) = sea;
+    let centre = pixels[height / 3 * width + width / 2];
+    assert!(
+        (centre & 255) > ((centre >> 16) & 255),
+        "North Sea colour: {centre:06x}"
+    );
+    save("north-sea", sea);
 }

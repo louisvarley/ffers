@@ -3,11 +3,23 @@
 use crate::navigation::{Body, Kind};
 use crate::original_flight::UNITS_PER_FLIGHT_UNIT;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterView {
     pub tide: f32,
+    pub gravity: f32,
     pub moon: [f64; 3],
     pub moonlight: f32,
+}
+
+impl Default for WaterView {
+    fn default() -> Self {
+        Self {
+            tide: 0.0,
+            gravity: 9.81,
+            moon: [0.0; 3],
+            moonlight: 0.0,
+        }
+    }
 }
 
 pub fn at(bodies: &[Body], eye: [f64; 3], rate: f64) -> Option<WaterView> {
@@ -42,7 +54,12 @@ pub fn at(bodies: &[Body], eye: [f64; 3], rate: f64) -> Option<WaterView> {
         .iter()
         .find(|body| body.kind == Kind::Star)
         .map(|body| body.position.map(|v| v as f64));
-    let mut view = WaterView::default();
+    let gravity = crate::navigation::local_gravity(planet.mass, [planet.inner_radius, 0, 0]);
+    let gravity = gravity[0].abs() * crate::original_flight::MM_PER_SECOND / 1000.0;
+    let mut view = WaterView {
+        gravity: gravity as f32,
+        ..WaterView::default()
+    };
     let mut tide = 0.0;
     for (other_index, body) in bodies.iter().enumerate() {
         let satellite =

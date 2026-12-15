@@ -20,7 +20,7 @@ copies.)
   into `Attack`.
 - `restored.png` — a pirate within F675's 2,000 km carried through a
   `Navigator::jump`/`spawn_traffic` round trip (F680), still hostile.
-- `live-traffic-10.png` — the real game (`ffe-rs.exe --root <repo>
+- `live-traffic-10.png` — the real game (`ffers.exe --root <repo>
   --skip-intro --capture-traffic <dir>`, frame 10, 640×480 presented): the
   locked `Moray Starboat 3`, its F1099 readout, and the message log's
   `Moray Starboat 3 hits with its pulse laser. Hull 50.0%.` — an AI F931 shot

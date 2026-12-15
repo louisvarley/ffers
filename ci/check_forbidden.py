@@ -32,6 +32,7 @@ FORBIDDEN_PREFIXES = (
     "tests/golden/screenshots/",
     "traces/",
     "saves/",
+    "debug/",
 )
 
 FORBIDDEN_ROOT_GLOBS = ("frontier-first-encounters*",)
@@ -41,6 +42,7 @@ FORBIDDEN_EXACT = {
     "data.bin.tmp",
     "upscaled.bin",
     "upscaled.bin.tmp",
+    "frontier-intro.bin",
 }
 
 # Suffixes that are either original game assets, unlicensed reference

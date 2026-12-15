@@ -899,8 +899,55 @@ pub const STANDOFF: f64 = 1.2e6;
 const ARRIVE: f64 = 0.35e6;
 /// How long a F597 overshoot pass runs before the ship turns back in.
 const PASS_SECONDS: f64 = 1.4;
+/// Modern pirates open fire inside this distance (mm).
+pub const DOGFIGHT_FIRE_RANGE: f64 = 2_400_000.0;
+/// The bubble a Modern pirate dogfights in (mm): inside laser range and well
+/// outside F597's standoff, so it can keep the player in view instead of
+/// jousting through. Port addition for the Modern controller.
+pub const DOGFIGHT_ORBIT_RANGE: f64 = 450_000.0;
+/// Half-width of the orbit band (mm): outside it the ship closes or backs off,
+/// inside it it circles on station.
+const DOGFIGHT_ORBIT_BAND: f64 = 130_000.0;
+const DOGFIGHT_WARNING_SECONDS: f64 = 5.0;
+/// A hostile that has the player as its target commits inside this range (mm)
+/// and keeps closing; the old alert only woke the ship within about 12 km.
+pub const DOGFIGHT_COMMIT_RANGE: f64 = 100_000_000.0;
+/// A committed attacker gives up only beyond this range (mm): the hysteresis
+/// margin over [`DOGFIGHT_COMMIT_RANGE`] that stops alert flapping.
+pub const DOGFIGHT_LEAVE_RANGE: f64 = 150_000_000.0;
+/// The blue zone: the speed band, as a fraction of combat speed, where a
+/// dogfighting ship has its best turn authority. Holding it is the point of
+/// the lock.
+pub const BLUE_ZONE_LOW: f64 = 0.35;
+pub const BLUE_ZONE_HIGH: f64 = 0.65;
+/// Seconds of boost a dogfighting ship gets, and the wait before another.
+pub const BOOST_SECONDS: f64 = 1.6;
+pub const BOOST_COOLDOWN: f64 = 6.0;
+/// Boost multipliers on speed, acceleration and turn rate.
+pub const BOOST_SPEED: f64 = 1.35;
+pub const BOOST_ACCEL: f64 = 1.8;
+pub const BOOST_TURN: f64 = 1.35;
+
+/// Modern dogfight turn authority by speed as a fraction of combat speed: full
+/// inside the blue zone and falling off outside it, so holding the band is
+/// what makes a ship turn best.
+pub fn turn_authority(speed_fraction: f64) -> f64 {
+    if (BLUE_ZONE_LOW..=BLUE_ZONE_HIGH).contains(&speed_fraction) {
+        1.0
+    } else if speed_fraction < BLUE_ZONE_LOW {
+        (0.4 + 0.6 * speed_fraction / BLUE_ZONE_LOW).clamp(0.4, 1.0)
+    } else {
+        let over = (speed_fraction - BLUE_ZONE_HIGH) / (1.0 - BLUE_ZONE_HIGH);
+        (1.0 - 0.45 * over).clamp(0.55, 1.0)
+    }
+}
 /// How long a ship runs for before F787/F738's jump-out.
 pub const FLEE_SECONDS: f64 = 3.0;
+/// A Modern pirate that breaks off must run this far (mm) past the orbit before
+/// its jump counts as a retreat; if the player chases, the run still ends after
+/// [`RETREAT_SECONDS`] so the fight cannot lock on for ever.
+pub const DOGFIGHT_RETREAT_RANGE: f64 = 2_000_000.0;
+const RETREAT_SECONDS: f64 = 15.0;
 /// A hull at or below this fraction runs (the port's trigger; see the module
 /// docs: the original has the jump-out states but no low-hull trigger).
 const FLEE_HULL: f64 = 0.25;
@@ -927,6 +974,12 @@ pub const TIME_SHIFTS: [i32; 5] = [0, 3, 7, 10, 12];
 /// What a hunting ship reads from the player each frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Pursuit {
+    /// Use the optional close-range pirate AI.
+    pub dogfights: bool,
+    /// The player's skill tier (0..=3), from [`threat_tier`]: the Modern
+    /// dogfight controller turns faster, holds a tighter orbit and fires with
+    /// sloppier alignment at higher tiers.
+    pub threat: u8,
     /// `DATA_009013`, the time-acceleration shift ([`TIME_SHIFTS`]); 0 at 1x.
     pub time_shift: i32,
     /// The player's velocity in object units: F597's accelerated branch gives a placed ship
@@ -935,6 +988,24 @@ pub struct Pursuit {
     /// `DATA_008839`, the combat velocity F726 relaxes a fighting ship towards.
     pub combat_velocity: [i32; 3],
 }
+
+/// The Modern dogfight skill tier (0..=3) from the player's Elite rating,
+/// military rank and the current system's patrol byte. Higher tiers turn
+/// faster, hold the orbit tighter, break off for less time and fire with
+/// sloppier alignment. Port addition for the Modern controller; Classic never
+/// reads it.
+pub fn threat_tier(elite: u32, military: u32, patrol: u32) -> u8 {
+    let elite = crate::status::elite_rating_index(elite) as u32;
+    let rank = crate::status::military_rank_index(military) as u32;
+    let score = elite * 2 + rank + patrol.min(9);
+    match score {
+        0..=3 => 0,
+        4..=9 => 1,
+        10..=17 => 2,
+        _ => 3,
+    }
+}
+
 /// F610's `+0x150` reset: `(time-acceleration exponent + 1) << 4`. The port's
 /// NPC flight is 1x, so the counter runs 16 navigation frames.
 pub const AVOID_TIMEOUT: u8 = 16;
@@ -1244,6 +1315,8 @@ pub enum LifeReason {
     Response,
     /// An escort of a convoy's freighter.
     Escort,
+    /// A surface trader cycling through the local port.
+    SurfaceService,
 }
 
 /// Who last damaged a ship: [`PLAYER_ATTACKER`] for the player, else the
@@ -1353,6 +1426,12 @@ pub struct NpcShip {
     /// Frames of the current state-2 pass that have hit the player ([`MAX_HITS_PER_PASS`]).
     #[serde(default)]
     pub pass_hits: u8,
+    /// Seconds of boost left in the Modern dogfight controller.
+    #[serde(default)]
+    pub boost: f64,
+    /// Seconds until this ship may boost again.
+    #[serde(default)]
+    pub boost_wait: f64,
     /// `DATA_008839`: the velocity F726 relaxes towards (the player's, or zero when it is in a
     /// station's shelter or near the ground). The caller sets it before each tick.
     #[serde(default)]
@@ -1416,6 +1495,10 @@ pub struct NpcShip {
     /// The assassination contract this ship is the target of: destroying it
     /// completes the contract (F291's target object).
     pub contract: Option<u32>,
+    /// Port addition: the Modern outpost this ship defends (its body index),
+    /// or `None`. Its death can drop high-value cargo.
+    #[serde(default)]
+    pub outpost_guard: Option<u32>,
     /// Seconds of a [`State::Flee`] left before the jump.
     pub flee: f64,
     /// Seconds of the F1536 shield-hit flash left.
@@ -1624,6 +1707,8 @@ impl NpcShip {
             attack_phase: 0,
             in_fudge: false,
             pass_hits: 0,
+            boost: 0.0,
+            boost_wait: 0.0,
             combat_velocity: [0; 3],
             waypoint: [0; 3],
             pursuit: Pursuit::default(),
@@ -1649,6 +1734,7 @@ impl NpcShip {
             alert: false,
             npc_target: None,
             contract: None,
+            outpost_guard: None,
             flash: 0.0,
             shot: None,
             death: 0.0,
@@ -2016,7 +2102,11 @@ impl NpcShip {
         self.waypoint = [0; 3];
         self.leader = None;
         self.formation = [0; 3];
-        self.pass = 0.0;
+        self.pass = if self.pursuit.dogfights && self.role == Role::Pirate {
+            DOGFIGHT_WARNING_SECONDS + 3.0 + f64::from(self.id % 3)
+        } else {
+            0.0
+        };
         true
     }
 
@@ -2414,7 +2504,11 @@ impl NpcShip {
             self.jump.jump_time = 0;
             self.jump_clock = [0; 2];
             self.state = State::Flee;
-            self.flee = FLEE_SECONDS;
+            self.flee = if self.pursuit.dogfights && self.role == Role::Pirate {
+                RETREAT_SECONDS
+            } else {
+                FLEE_SECONDS
+            };
         }
         // F737/F740: a carried ship waits out its `+0xfa` in the exit cloud and
         // returns in the `+0xf8` mode F682 saved (F740 clears `+0xf2..+0xfa`).
@@ -2432,13 +2526,20 @@ impl NpcShip {
         }
         if self.state == State::Flee {
             self.flee -= dt;
-            if self.flee <= 0.0 {
+            // A Modern pirate retreats only once it is clear of the orbit (or
+            // the run times out with the player on its tail).
+            let retreat = self.pursuit.dogfights && self.role == Role::Pirate;
+            let clear = retreat
+                && distance_between(self.position, player) >= DOGFIGHT_RETREAT_RANGE
+                && self.flee <= RETREAT_SECONDS - 2.0;
+            if self.flee <= 0.0 || clear {
                 self.state = State::Escaped;
                 self.velocity = [0.0; 3];
                 return;
             }
         }
-        if self.state == State::Pass && !self.original_hunt() {
+        let dogfight = self.dogfighter();
+        if self.state == State::Pass && !self.original_hunt() && !dogfight {
             self.pass -= dt;
             if self.pass <= 0.0 {
                 self.state = State::Attack;
@@ -2451,6 +2552,15 @@ impl NpcShip {
             self.control_clock -= CONTROL_SECONDS;
             match self.state {
                 // The original's hunting AI rolls F754 on its own step (`hunt_step`).
+                State::Attack | State::Pass if dogfight => {
+                    if self.in_combat
+                        && self.pursuit.time_shift == 0
+                        && self.attack_phase == 2
+                        && distance_between(self.position, player) <= DOGFIGHT_FIRE_RANGE
+                    {
+                        self.attempt_launch(crate::missile::PLAYER_TARGET);
+                    }
+                }
                 State::Attack | State::Pass if self.original_hunt() => {}
                 State::Attack | State::Pass => {
                     let range = distance_between(self.position, player);
@@ -2686,7 +2796,10 @@ impl NpcShip {
         let hunting = self.hostile
             && self.npc_target.is_none()
             && matches!(self.state, State::Attack | State::Pass);
-        if !hunting {
+        if dogfight && self.fly_dogfight(player, dt) {
+            return;
+        }
+        if !hunting || dogfight {
             self.in_combat = false;
         } else if !self.in_combat && distance < COMBAT_RANGE {
             self.in_combat = true;
@@ -2705,6 +2818,12 @@ impl NpcShip {
                 target
             };
             self.fly(aim, dt, &limits);
+            if dogfight {
+                // The distant legacy guidance can finish an accelerated
+                // intercept with F597 placement in this very tick.
+                self.called_escorts = false;
+                self.fly_dogfight(player, 0.0);
+            }
             if !hunting && self.state == State::Attack && distance < STANDOFF {
                 // F753: within the close range the attacker breaks off into
                 // state 3's evasion (the port's pass) and comes round again.
@@ -2752,6 +2871,9 @@ impl NpcShip {
                     let room = (distance - STANDOFF).max(0.0);
                     self.max_speed.min(0.7 * (2.0 * self.accel * room).sqrt())
                 }
+                // A Modern pirate runs at its combat envelope so the retreat
+                // actually opens the range.
+                State::Flee if self.pursuit.dogfights => self.max_speed * 5.0,
                 State::Pass | State::Flee | State::Evade => self.max_speed,
                 State::Docked | State::Launch | State::Dead | State::Escaped | State::Jump => 0.0,
             };
@@ -2829,7 +2951,21 @@ impl NpcShip {
         }
         // F724 (state 2) is the only state that asks F931 for a shot, once a frame. A ship on
         // the original physics in any other state (formation, transit, fleeing) does not fire.
-        if self.limits.is_some() && !(self.original_hunt() && self.attack_phase == 2) {
+        if self.dogfighter() {
+            let toward = sub(player, self.position);
+            let distance = length(toward);
+            if self.pursuit.time_shift != 0
+                || !self.in_combat
+                || self.state != State::Attack
+                // A wingman's longer stagger keeps it from firing with the leader.
+                || self.pass > DOGFIGHT_WARNING_SECONDS
+                || distance > DOGFIGHT_FIRE_RANGE
+                || dot(toward, self.forward)
+                    < distance * (0.985 - 0.002 * f64::from(self.pursuit.threat.min(3)))
+            {
+                return None;
+            }
+        } else if self.limits.is_some() && !(self.original_hunt() && self.attack_phase == 2) {
             return None;
         }
         let code = self.laser?;
@@ -2842,8 +2978,13 @@ impl NpcShip {
         let hit = laser::hit(self.position, self.forward, &targets);
         self.shot = Some(ShotMark::new(code, hit.as_ref()));
         let hit = hit?;
-        if self.original_hunt() {
-            if self.pass_hits >= MAX_HITS_PER_PASS {
+        if self.dogfighter() || self.original_hunt() {
+            let limit = if self.dogfighter() {
+                self.dogfight_max_hits()
+            } else {
+                MAX_HITS_PER_PASS
+            };
+            if self.pass_hits >= limit {
                 return None;
             }
             self.pass_hits += 1;
@@ -2866,7 +3007,9 @@ impl NpcShip {
     /// leader closes. A leader outside the original hunt (no statistics, or fighting another
     /// ship) keeps the port's rule: any attack or pass.
     pub fn escorts_join(&self) -> bool {
-        if self.original_hunt() {
+        if self.dogfighter() {
+            self.in_combat
+        } else if self.original_hunt() {
             self.state == State::Attack && self.attack_phase == 1
         } else {
             matches!(self.state, State::Attack | State::Pass)
@@ -2875,6 +3018,187 @@ impl NpcShip {
 
     fn original_hunt(&self) -> bool {
         self.limits.is_some() && self.state_hunts()
+    }
+
+    /// Pirate encounters use the alternate flight controller. Police, scripted
+    /// non-pirate encounters and NPC-versus-NPC battles keep their own AI.
+    fn dogfighter(&self) -> bool {
+        self.pursuit.dogfights && self.role == Role::Pirate && self.state_hunts()
+    }
+
+    /// Hits a Modern dogfighter may land in one pass: the source's cap plus the
+    /// player's threat tier, so higher-ranked encounters stay in the fight
+    /// longer instead of breaking off after the baseline run.
+    fn dogfight_max_hits(&self) -> u8 {
+        MAX_HITS_PER_PASS.saturating_add(self.pursuit.threat.min(3))
+    }
+
+    /// Range rate in mm/s, positive when the ship is closing on the player.
+    pub fn closing_speed(&self, player: [i64; 3], player_velocity: [f64; 3]) -> f64 {
+        let line = normalise(sub(player, self.position));
+        let relative = std::array::from_fn(|axis| self.velocity[axis] - player_velocity[axis]);
+        dot(relative, line)
+    }
+
+    fn fly_dogfight(&mut self, player: [i64; 3], dt: f64) -> bool {
+        if dt > 0.0 {
+            self.boost = (self.boost - dt).max(0.0);
+            self.boost_wait = (self.boost_wait - dt).max(0.0);
+        }
+        let to = sub(player, self.position);
+        let range = length(to);
+        let target_velocity = self
+            .pursuit
+            .velocity
+            .map(|v| f64::from(v) * MM_PER_VELOCITY_UNIT);
+        // Commit on sight and keep closing; give up only past the leave range
+        // (hysteresis), so a contact seen at 100 km is fought, not forgotten.
+        if !self.in_combat && range > DOGFIGHT_COMMIT_RANGE {
+            return false;
+        }
+        if self.in_combat && range > DOGFIGHT_LEAVE_RANGE {
+            self.in_combat = false;
+            self.reposition();
+            return false;
+        }
+        if !self.in_combat {
+            self.in_combat = true;
+            self.alert = true;
+            self.called_escorts = true;
+            self.state = State::Attack;
+            // The formation handoff sets phase 1. Stagger the wingman's run.
+            let wingman = self.attack_phase == 1 && self.pass > DOGFIGHT_WARNING_SECONDS;
+            self.pass = if wingman {
+                self.pass
+            } else {
+                DOGFIGHT_WARNING_SECONDS
+            };
+            self.attack_phase = 1;
+            self.pass_hits = 0;
+            self.in_fudge = false;
+        }
+        // A contact made in an accelerated frame is handed back to the caller
+        // before we integrate or fire at the cruise step size.
+        if self.pursuit.time_shift != 0 || dt <= 0.0 {
+            return true;
+        }
+
+        let direction = if range > 0.0 {
+            scale(to, 1.0 / range)
+        } else {
+            self.forward
+        };
+        let right = normalise(cross(upright(direction), direction));
+        let side = if self.id & 1 == 0 { 1.0 } else { -1.0 };
+        // Use a faster combat envelope than ordinary traffic while keeping
+        // the thrust-to-mass ratio of each hull.
+        let combat_speed = self.max_speed * 5.0;
+        let closing = self.closing_speed(player, target_velocity);
+        let standoff = (self.collision_radius() as f64 * 8.0).max(360_000.0);
+        // Boost to close from outside the bubble, to swing the nose round on a
+        // pass, or when the player is opening the range.
+        let wants_boost = self.state == State::Pass
+            || range > DOGFIGHT_ORBIT_RANGE * 2.0
+            || dot(self.forward, direction) < 0.75
+            || closing < -0.05 * combat_speed;
+        if wants_boost && self.boost <= 0.0 && self.boost_wait <= 0.0 {
+            self.boost = BOOST_SECONDS;
+            self.boost_wait = BOOST_SECONDS + BOOST_COOLDOWN;
+        }
+        let boosting = self.boost > 0.0;
+        let speed = combat_speed * if boosting { BOOST_SPEED } else { 1.0 };
+        let accel = self.accel * 6.0 * if boosting { BOOST_ACCEL } else { 1.0 };
+        let skill = f64::from(self.pursuit.threat.min(3));
+        if self.state == State::Pass {
+            self.pass -= dt;
+            if self.pass <= 0.0 && range > standoff * 1.35 {
+                self.state = State::Attack;
+                self.attack_phase = 1;
+                self.pass = 1.0;
+                self.pass_hits = 0;
+            }
+        } else {
+            self.pass = (self.pass - dt).max(0.0);
+            if self.pass == 0.0 {
+                self.attack_phase = 2;
+                if range < standoff * 1.12 || self.pass_hits >= self.dogfight_max_hits() {
+                    self.state = State::Pass;
+                    self.attack_phase = 3;
+                    self.pass = 1.6 - 0.2 * skill;
+                }
+            }
+        }
+        let breaking = self.state == State::Pass;
+        // The orbit leg: hold a bubble at firing range instead of always
+        // driving through the player. The radial term closes or backs off by
+        // the range error; the lateral term keeps the ship circling once it is
+        // on station, so the fight stays in view.
+        let orbit = (DOGFIGHT_ORBIT_RANGE * (1.0 - 0.08 * skill))
+            .max(self.collision_radius() as f64 * 12.0);
+        let band = DOGFIGHT_ORBIT_BAND.max(orbit * 0.25);
+        let radial = if breaking {
+            -0.75
+        } else {
+            ((range - orbit) / band).clamp(-1.0, 1.0)
+        };
+        let on_station = !breaking && radial < 1.0;
+        let sideways = if breaking {
+            0.85
+        } else {
+            0.9 - 0.6 * radial.max(0.0)
+        };
+        let lateral = scale(right, side * sideways);
+        let travel = normalise(std::array::from_fn(|axis| {
+            direction[axis] * radial + lateral[axis]
+        }));
+        let near_speed = (2.0 * accel * (range - standoff).max(0.0)).sqrt();
+        // The blue zone: hold the turn-rate band on station, and bleed into it
+        // on the approach instead of carrying the whole closing speed past.
+        let blue_low = combat_speed * BLUE_ZONE_LOW;
+        let blue_high = combat_speed * BLUE_ZONE_HIGH;
+        let speed = if breaking {
+            speed
+        } else if on_station {
+            near_speed.clamp(blue_low, blue_high)
+        } else {
+            speed.min(near_speed)
+        };
+        let change = std::array::from_fn(|axis| {
+            target_velocity[axis] + travel[axis] * speed - self.velocity[axis]
+        });
+        let magnitude = length(change);
+        let fraction = if magnitude > 0.0 {
+            (accel * dt / magnitude).min(1.0)
+        } else {
+            0.0
+        };
+        for axis in 0..3 {
+            self.velocity[axis] += change[axis] * fraction;
+            self.position[axis] += (self.velocity[axis] * dt).round() as i64;
+        }
+        self.speed = length(self.velocity);
+        // Turn authority is best in the blue zone; boost tightens it further.
+        let authority = turn_authority((self.speed / combat_speed).clamp(0.0, 1.0));
+        let boost_turn = if boosting { BOOST_TURN } else { 1.0 };
+        let turn = self.turn_rate * authority * boost_turn * (1.0 + 0.1 * skill);
+        self.forward = turn_toward(
+            self.forward,
+            if breaking { travel } else { direction },
+            turn * dt,
+        );
+        self.up = upright(self.forward);
+        self.motion.position = self.position;
+        self.motion.velocity = self
+            .velocity
+            .map(|v| (v / MM_PER_VELOCITY_UNIT).round() as i32);
+        self.motion.orientation = self
+            .axes()
+            .map(|row| row.map(|v| (v * 2_147_483_647.0) as i32));
+        self.motion.thrust = [0; 3];
+        self.motion.autopilot = [0; 3];
+        self.motion.rate = [0; 3];
+        self.retro = 0;
+        true
     }
 
     fn state_hunts(&self) -> bool {
@@ -3060,7 +3384,9 @@ impl NpcShip {
             });
             self.attack_phase = if dot > 0x2000_0000 { 2 } else { 1 };
         }
-        self.attempt_launch(crate::missile::PLAYER_TARGET);
+        if !self.dogfighter() {
+            self.attempt_launch(crate::missile::PLAYER_TARGET);
+        }
     }
 
     /// One frame of the original's object physics toward `target`: F597
@@ -3893,6 +4219,8 @@ pub fn restore(records: &[Persisted], player: [i64; 3], first_id: u32) -> Vec<Np
                 attack_phase: 0,
                 in_fudge: false,
                 pass_hits: 0,
+                boost: 0.0,
+                boost_wait: 0.0,
                 combat_velocity: [0; 3],
                 waypoint: [0; 3],
                 pursuit: Pursuit::default(),
@@ -3914,6 +4242,7 @@ pub fn restore(records: &[Persisted], player: [i64; 3], first_id: u32) -> Vec<Np
                 alert: false,
                 npc_target: None,
                 contract: None,
+                outpost_guard: None,
                 flash: 0.0,
                 shot: None,
                 death: 0.0,
@@ -5052,6 +5381,10 @@ fn length(vector: [f64; 3]) -> f64 {
     vector.iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter().zip(b).map(|(left, right)| left * right).sum()
+}
+
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -5845,6 +6178,227 @@ mod tests {
         ship
     }
 
+    #[test]
+    fn dogfight_warns_once_and_reengages_at_normal_speed() {
+        let player = [0; 3];
+        let mut ship = aimed_ship(Role::Pirate, [0, 0, 3_000_000], player);
+        ship.pursuit.dogfights = true;
+        ship.laser = Some(0x0f);
+        let mut first_shot = None;
+        let mut first_pass = None;
+        let mut next_shot = None;
+        for step in 0..2_500 {
+            ship.tick(CONTROL_SECONDS, 994, player, None);
+            assert_eq!(ship.take_alert(), step == 0);
+            if ship.state == State::Pass {
+                first_pass.get_or_insert(step);
+            }
+            if ship.fire(994, player, 10_000).is_some() {
+                first_shot.get_or_insert(step);
+                if first_pass.is_some() {
+                    next_shot.get_or_insert(step);
+                    break;
+                }
+            }
+        }
+        let first_shot = first_shot.expect("the pirate should hit on its initial run");
+        assert!(
+            (120..700).contains(&first_shot),
+            "first shot at step {first_shot}"
+        );
+        let first_pass = first_pass.expect("the pirate should break away");
+        let next_shot = next_shot.expect("the pirate should come back for a second run");
+        assert!(
+            next_shot - first_pass < 550,
+            "re-engagement took {} steps",
+            next_shot - first_pass
+        );
+    }
+
+    #[test]
+    fn dogfight_holds_an_orbit_instead_of_jousting_through() {
+        let player = [0; 3];
+        let mut ship = aimed_ship(Role::Pirate, [0, 0, 3_000_000], player);
+        ship.pursuit.dogfights = true;
+        ship.laser = Some(0x0f);
+        let steps = 2_000;
+        let mut closest = f64::MAX;
+        let mut in_bubble = 0;
+        for _ in 0..steps {
+            ship.tick(CONTROL_SECONDS, 994, player, None);
+            let range = distance_between(ship.position, player);
+            closest = closest.min(range);
+            if range < DOGFIGHT_FIRE_RANGE {
+                in_bubble += 1;
+            }
+        }
+        assert!(
+            (DOGFIGHT_ORBIT_RANGE * 0.6..DOGFIGHT_ORBIT_RANGE * 1.2).contains(&closest),
+            "closest approach {closest} should settle at the orbit, not at the hull"
+        );
+        assert!(
+            in_bubble > steps * 4 / 5,
+            "spent only {in_bubble} of {steps} steps inside the firing bubble"
+        );
+    }
+
+    #[test]
+    fn threat_tier_rises_with_elite_rank_and_system_patrol() {
+        assert_eq!(threat_tier(0, 0, 0), 0);
+        // A Harmless commander in a heavily patrolled system is worth one tier.
+        assert_eq!(threat_tier(0, 0, 9), 1);
+        // The Elite rating carries double weight over a military rank word.
+        assert!(threat_tier(1_536_000, 0, 0) > threat_tier(0, 65_535, 0));
+        assert_eq!(threat_tier(1_536_000, 65_535, 9), 3);
+        // Monotonic in every input.
+        for patrol in 0..=9 {
+            assert!(threat_tier(0, 0, patrol) <= threat_tier(1_536_000, 0, patrol));
+            assert!(threat_tier(0, 0, patrol) <= threat_tier(0, 65_535, patrol));
+        }
+    }
+
+    #[test]
+    fn a_veteran_dogfighter_lands_more_hits_than_a_rookie() {
+        let player = [0; 3];
+        let run = |threat: u8| {
+            let mut ship = aimed_ship(Role::Pirate, [0, 0, 3_000_000], player);
+            ship.pursuit.dogfights = true;
+            ship.pursuit.threat = threat;
+            ship.laser = Some(0x0f);
+            let mut hits = 0;
+            for _ in 0..3_000 {
+                ship.tick(CONTROL_SECONDS, 994, player, None);
+                if ship.fire(994, player, 10_000).is_some() {
+                    hits += 1;
+                }
+            }
+            hits
+        };
+        let rookie = run(0);
+        let veteran = run(3);
+        assert!(rookie > 0, "the rookie should still land hits");
+        assert!(
+            veteran > rookie,
+            "the veteran should land more hits: {veteran} vs {rookie}"
+        );
+    }
+
+    #[test]
+    fn dogfight_cuts_cruise_before_firing_and_clears_when_player_escapes() {
+        let player = [0; 3];
+        let position = [0, 0, 2_000_000];
+        let mut ship = aimed_ship(Role::Pirate, position, player);
+        ship.pursuit.dogfights = true;
+        ship.pursuit.time_shift = TIME_SHIFTS[4];
+        ship.tick(30.0, 1_491_000, player, None);
+        assert!(ship.take_alert());
+        assert_eq!(ship.position, position);
+        assert!(ship.fire(994, player, 10_000).is_none());
+
+        ship.pursuit.time_shift = 0;
+        // Beyond the leave range the committed attacker gives up; inside it
+        // (the old 16 km cutoff) it would keep fighting.
+        ship.tick(CONTROL_SECONDS, 994, [0, 0, -200_000_000], None);
+        assert!(!ship.in_combat);
+        assert!(!ship.take_alert());
+    }
+
+    #[test]
+    fn a_contact_at_a_hundred_kilometres_commits_and_closes() {
+        let player = [0; 3];
+        let mut ship = aimed_ship(Role::Pirate, [0, 0, 100_000_000], player);
+        ship.pursuit.dogfights = true;
+        ship.laser = Some(0x0f);
+        let mut range = distance_between(ship.position, player);
+        let mut committed = false;
+        for _ in 0..40_000 {
+            ship.tick(CONTROL_SECONDS, 994, player, None);
+            committed |= ship.in_combat;
+            let now = distance_between(ship.position, player);
+            assert!(
+                now <= range + 1.0,
+                "the pirate should keep closing: {range} -> {now}"
+            );
+            range = now;
+            if range < DOGFIGHT_FIRE_RANGE {
+                break;
+            }
+        }
+        assert!(committed, "a 100 km contact should commit");
+        assert!(
+            range < DOGFIGHT_FIRE_RANGE,
+            "the pirate should reach firing range, ended at {range}"
+        );
+    }
+
+    #[test]
+    fn a_dogfight_pirate_retreats_only_after_running_clear() {
+        let player = [0; 3];
+        let mut ship = aimed_ship(Role::Pirate, [0, 0, 500_000], player);
+        ship.pursuit.dogfights = true;
+        ship.state = State::Flee;
+        ship.flee = RETREAT_SECONDS;
+        for _ in 0..10 {
+            ship.tick(CONTROL_SECONDS, 994, player, None);
+        }
+        assert_eq!(
+            ship.state,
+            State::Flee,
+            "it must not vanish next to the player"
+        );
+        ship.position = [0, 0, 3_000_000];
+        let mut escaped = false;
+        for _ in 0..1_000 {
+            ship.tick(CONTROL_SECONDS, 994, player, None);
+            if ship.state == State::Escaped {
+                escaped = true;
+                break;
+            }
+        }
+        assert!(escaped, "the retreat should end once it is clear");
+    }
+
+    #[test]
+    fn the_blue_zone_gives_the_best_turn_authority() {
+        let in_zone = turn_authority((BLUE_ZONE_LOW + BLUE_ZONE_HIGH) / 2.0);
+        assert_eq!(in_zone, 1.0);
+        assert!(turn_authority(0.0) < in_zone);
+        assert!(turn_authority(1.0) < in_zone);
+        // Monotone toward the band from either side.
+        assert!(turn_authority(0.1) < turn_authority(0.3));
+        assert!(turn_authority(0.9) < turn_authority(0.7));
+    }
+
+    #[test]
+    fn dogfight_staggers_a_formation_escorts_attack() {
+        let player = [0; 3];
+        let mut wingman = aimed_ship(Role::Pirate, [0, 0, 2_100_000], player);
+        wingman.laser = Some(laser::PULSE_1MW);
+        wingman.pursuit.dogfights = true;
+        wingman.state = State::Escort;
+        wingman.leader = Some(5);
+        assert!(wingman.join_attack());
+        let mut first_shot = None;
+        for step in 0..2_000 {
+            wingman.tick(CONTROL_SECONDS, 994, player, None);
+            if wingman.pass > DOGFIGHT_WARNING_SECONDS {
+                assert!(
+                    wingman.fire(994, player, 10_000).is_none(),
+                    "the wingman fired during its stagger at step {step}"
+                );
+            } else if wingman.fire(994, player, 10_000).is_some() {
+                first_shot = Some(step);
+                break;
+            }
+        }
+        assert!(wingman.in_combat);
+        let first_shot = first_shot.expect("the wingman should attack after its stagger");
+        assert!(
+            first_shot > 100,
+            "the stagger should delay the wingman, fired at {first_shot}"
+        );
+    }
+
     /// F703 names a ship by `DATA_006267[type]`; the port's own ships use their
     /// role's type, and kind 0x1f (not a ported F791 kind) falls back to 0x12.
     #[test]
@@ -5904,10 +6458,22 @@ mod tests {
         assert!(ship.hostile && ship.state == State::Attack);
         ship.limits = Some(limits);
         ship.pursuit = Pursuit {
+            dogfights: false,
+            threat: 0,
             time_shift: TIME_SHIFTS[4],
             velocity: [100, 0, -50],
             combat_velocity: [0; 3],
         };
+        let mut improved = ship.clone();
+        improved.pursuit.dogfights = true;
+        improved.tick(0.02, 994, player, None);
+        assert!(improved.take_placed());
+        assert!(
+            improved.take_alert(),
+            "the placement should interrupt cruise immediately"
+        );
+        assert!(improved.fire(994, player, 10_000).is_none());
+
         ship.tick(0.02, 994, player, None);
         assert!(ship.take_placed());
         let distance = length(ship.position.map(|v| v as f64));

@@ -1,16 +1,15 @@
-//! `assets.bin`: the owner's replacements of FFED3D's art for Modern graphics,
-//! packed from the `assets` folder by `ffe-tools build-assets` (run by the
-//! build). The folder mirrors an FFED3D install (`Textures/CABIN0.png`,
-//! `Textures/tex450.png`, `MODELS/<n>/skin.png`, ...): a file at the same path
-//! as FFED3D's replaces it. Every file in the folder is packed, under its path.
-//! Local and untracked like `data.bin`: built from the player's own files,
-//! never distributed.
+//! `asset.bin`: the project's art for Modern graphics. The `assets` folder is
+//! the editable source and is packed when a release is packaged. Files under
+//! `assets/ffed3d` mirror FFED3D's paths and are local reference copies; the
+//! packer includes only files that differ from the sibling `ffed3d` install,
+//! with the `ffed3d/` prefix removed. Numbered model folders use the same
+//! manifest and map paths in loose and packed art.
 //!
 //! The archive is a deterministic stored ZIP: `manifest.json` first, then the
 //! files in path order, each with its size and SHA-256 in the manifest.
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -18,21 +17,21 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-/// The file the build writes in the game's data folder.
-pub const PACK_FILE: &str = "assets.bin";
-/// The folder it is built from.
+/// The shipped pack, in the game's data folder or beside the program.
+pub const PACK_FILE: &str = "asset.bin";
+/// A retired name. Released launchers refuse an update that lists it, so no
+/// package may hold it; the launcher deletes a copy once `PACK_FILE` is there.
+pub const LEGACY_PACK_FILE: &str = "assets.bin";
+/// Editable project art and local reference copies.
 pub const FOLDER: &str = "assets";
-/// The converted city models a release ships beside the game, in the same
-/// format. Made by `ffe-tools pack-cities` from models the owner licensed; it
-/// is never committed.
-pub const CITY_PACK_FILE: &str = "cities.bin";
 pub const FORMAT: &str = "ffe-rs art pack";
 /// Version 2: every file of the folder under its FFED3D path.
 pub const FORMAT_VERSION: u32 = 2;
 /// Bounds on what a pack may hold.
 const MAX_FILES: usize = 8192;
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_PACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+// The original storage-tank Blender library is about 516 MiB.
+const MAX_FILE_BYTES: u64 = 640 * 1024 * 1024;
+const MAX_PACK_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One file of the pack.
@@ -106,7 +105,7 @@ fn files_under(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            // The owner's unprocessed model exports live in `assets/new`.
+            // The owner's unprocessed model exports live in `../ffers-art-source/new`.
             if kind.is_dir() && !child.eq_ignore_ascii_case("new") {
                 pending.push((child, entry.path()));
             } else if kind.is_file() && safe(&child) {
@@ -155,9 +154,101 @@ pub fn pack(files: BTreeMap<String, Vec<u8>>) -> Result<(Vec<u8>, PackManifest),
             })
             .collect(),
     };
-    let mut json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    let bytes = write_archive(Cursor::new(Vec::new()), &manifest, |record, writer| {
+        writer
+            .write_all(&files[&record.path])
+            .map_err(|e| e.to_string())
+    })?
+    .into_inner();
+    read_pack(&bytes)?;
+    Ok((bytes, manifest))
+}
+
+/// Write a ZIP64 pack without holding the texture bank in memory.
+pub fn pack_paths(
+    files: &BTreeMap<String, std::path::PathBuf>,
+    output: &mut std::fs::File,
+) -> Result<PackManifest, String> {
+    let mut manifest = PackManifest {
+        format: FORMAT.to_owned(),
+        format_version: FORMAT_VERSION,
+        files: Vec::with_capacity(files.len()),
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    let mut total = 0;
+    let mut buffer = vec![0; 1024 * 1024];
+    let open = |path: &str| {
+        std::fs::File::open(&files[path]).map_err(|e| format!("{}: {e}", files[path].display()))
+    };
+    for path in files.keys() {
+        if !safe(path) || !paths.insert(path.to_ascii_lowercase()) {
+            return Err(format!("{path}: invalid or duplicate pack path"));
+        }
+        let mut file = open(path)?;
+        let mut header = [0; 24];
+        let count = file.read(&mut header).map_err(|e| e.to_string())?;
+        file.rewind().map_err(|e| e.to_string())?;
+        let (size, sha256) = stream_payload(file, &mut std::io::sink(), &mut buffer)
+            .map_err(|error| format!("{path}: {error}"))?;
+        total += size;
+        if total > MAX_PACK_BYTES {
+            return Err("art pack exceeds the size limit".into());
+        }
+        manifest.files.push(PackFile {
+            path: path.clone(),
+            size,
+            sha256,
+            image: png_size(&header[..count]),
+        });
+    }
+    let output = write_archive(output, &manifest, |record, writer| {
+        let (size, sha256) = stream_payload(open(&record.path)?, writer, &mut buffer)
+            .map_err(|error| format!("{}: {error}", record.path))?;
+        if size != record.size || sha256 != record.sha256 {
+            return Err(format!("{} changed during packaging", record.path));
+        }
+        Ok(())
+    })?;
+    let size = output.stream_position().map_err(|e| e.to_string())?;
+    read_index(output, size)?;
+    Ok(manifest)
+}
+
+fn stream_payload(
+    mut input: impl Read,
+    output: &mut impl Write,
+    buffer: &mut [u8],
+) -> Result<(u64, String), String> {
+    let mut digest = Sha256::new();
+    let mut size = 0;
+    loop {
+        let count = input.read(buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        size += count as u64;
+        if size > MAX_FILE_BYTES {
+            return Err("art pack entry exceeds the size limit".into());
+        }
+        digest.update(&buffer[..count]);
+        output
+            .write_all(&buffer[..count])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok((size, format!("{:x}", digest.finalize())))
+}
+
+fn write_archive<W: Write + Seek>(
+    output: W,
+    manifest: &PackManifest,
+    mut copy: impl FnMut(&PackFile, &mut ZipWriter<W>) -> Result<(), String>,
+) -> Result<W, String> {
+    if manifest.files.len() > MAX_FILES {
+        return Err("art pack has too many entries".into());
+    }
+    let mut json = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
     json.push(b'\n');
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut writer = ZipWriter::new(output);
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .last_modified_time(zip::DateTime::default())
@@ -166,26 +257,35 @@ pub fn pack(files: BTreeMap<String, Vec<u8>>) -> Result<(Vec<u8>, PackManifest),
         .start_file("manifest.json", options)
         .map_err(|e| e.to_string())?;
     writer.write_all(&json).map_err(|e| e.to_string())?;
-    for (path, bytes) in &files {
+    for record in &manifest.files {
         writer
-            .start_file(path, options)
+            .start_file(&record.path, options)
             .map_err(|e| e.to_string())?;
-        writer.write_all(bytes).map_err(|e| e.to_string())?;
+        copy(record, &mut writer)?;
     }
-    let bytes = writer.finish().map_err(|e| e.to_string())?.into_inner();
-    // The reader's contract before the pack is written.
-    read_pack(&bytes)?;
-    Ok((bytes, manifest))
+    writer.finish().map_err(|e| e.to_string())
 }
 
 /// Read and verify a pack: a stored `manifest.json` first, then exactly the
 /// manifest's files in order, each with its size and SHA-256.
 pub fn read_pack(bytes: &[u8]) -> Result<ArtPack, String> {
-    if bytes.len() as u64 > MAX_PACK_BYTES {
+    let (mut archive, manifest) = read_index(Cursor::new(bytes), bytes.len() as u64)?;
+    let mut files = BTreeMap::new();
+    for (index, record) in manifest.files.iter().enumerate() {
+        let entry = archive.by_index(index + 1).map_err(|e| e.to_string())?;
+        files.insert(record.path.clone(), read_payload(entry, record)?);
+    }
+    Ok(ArtPack { manifest, files })
+}
+
+fn read_index<R: Read + Seek>(
+    reader: R,
+    size: u64,
+) -> Result<(ZipArchive<R>, PackManifest), String> {
+    if size > MAX_PACK_BYTES {
         return Err("art pack exceeds the size limit".to_owned());
     }
-    let mut archive =
-        ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("art pack ZIP: {e}"))?;
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("art pack ZIP: {e}"))?;
     if archive.is_empty() || archive.len() > MAX_FILES + 1 {
         return Err("art pack has an invalid number of entries".to_owned());
     }
@@ -215,12 +315,18 @@ pub fn read_pack(bytes: &[u8]) -> Result<ArtPack, String> {
     if archive.len() != manifest.files.len() + 1 {
         return Err("art pack entries do not match its manifest".to_owned());
     }
-    let mut files = BTreeMap::new();
+    let mut paths = std::collections::BTreeSet::new();
     for (index, record) in manifest.files.iter().enumerate() {
-        if !safe(&record.path) || record.size > MAX_FILE_BYTES {
-            return Err(format!("{}: invalid art pack entry", record.path));
+        if !safe(&record.path)
+            || record.size > MAX_FILE_BYTES
+            || !paths.insert(record.path.to_ascii_lowercase())
+        {
+            return Err(format!(
+                "{}: invalid or duplicate art pack entry",
+                record.path
+            ));
         }
-        let mut entry = archive.by_index(index + 1).map_err(|e| e.to_string())?;
+        let entry = archive.by_index(index + 1).map_err(|e| e.to_string())?;
         if entry.name() != record.path
             || entry.size() != record.size
             || entry.compression() != CompressionMethod::Stored
@@ -228,18 +334,65 @@ pub fn read_pack(bytes: &[u8]) -> Result<ArtPack, String> {
         {
             return Err(format!("{}: unexpected art pack entry", record.path));
         }
-        let mut payload = Vec::new();
-        entry
-            .by_ref()
-            .take(record.size + 1)
-            .read_to_end(&mut payload)
-            .map_err(|e| format!("{}: {e}", record.path))?;
-        if payload.len() as u64 != record.size || digest(&payload) != record.sha256 {
-            return Err(format!("{}: art pack checksum mismatch", record.path));
-        }
-        files.insert(record.path.clone(), payload);
     }
-    Ok(ArtPack { manifest, files })
+    Ok((archive, manifest))
+}
+
+fn read_payload(reader: impl Read, record: &PackFile) -> Result<Vec<u8>, String> {
+    let mut payload = Vec::new();
+    reader
+        .take(record.size + 1)
+        .read_to_end(&mut payload)
+        .map_err(|e| format!("{}: {e}", record.path))?;
+    if payload.len() as u64 != record.size || digest(&payload) != record.sha256 {
+        return Err(format!("{}: art pack checksum mismatch", record.path));
+    }
+    Ok(payload)
+}
+
+/// An open pack with a ZIP directory in memory. Verify payloads on first use.
+#[derive(Debug)]
+pub struct IndexedPack {
+    file: std::sync::Mutex<std::fs::File>,
+    entries: BTreeMap<String, (u64, PackFile)>,
+}
+
+impl IndexedPack {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let (mut archive, manifest) = read_index(file, size)?;
+        let mut entries = BTreeMap::new();
+        for (index, record) in manifest.files.into_iter().enumerate() {
+            let entry = archive.by_index(index + 1).map_err(|e| e.to_string())?;
+            entries.insert(
+                record.path.to_ascii_lowercase(),
+                (entry.data_start(), record),
+            );
+        }
+        Ok(Self {
+            file: std::sync::Mutex::new(archive.into_inner()),
+            entries,
+        })
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        self.entries.keys()
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    pub fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some((offset, record)) = self.entries.get(path) else {
+            return Ok(None);
+        };
+        let mut file = self.file.lock().map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(*offset))
+            .map_err(|e| e.to_string())?;
+        read_payload((&mut *file).take(record.size), record).map(Some)
+    }
 }
 
 #[cfg(test)]

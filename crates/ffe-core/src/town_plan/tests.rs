@@ -35,8 +35,13 @@ fn height(at: Point) -> Option<f64> {
     Some(roll + ridge)
 }
 
-fn planned(class: Class, seed: u32, climate: Climate, character: &Character, port: bool) -> Plan {
-    let profile = Profile::new(7, true, climate, seed).unwrap();
+fn planned_with(
+    profile: Profile,
+    class: Class,
+    seed: u32,
+    character: &Character,
+    port: bool,
+) -> Plan {
     let settlement = town(class, seed, port);
     let reserved = |at: Point| port && at[0].abs() < 900.0 && at[1].abs() < 700.0;
     let ground = Ground {
@@ -45,6 +50,16 @@ fn planned(class: Class, seed: u32, climate: Climate, character: &Character, por
         extent: settlement.extent(),
     };
     plan(&profile, character, &settlement, &ground)
+}
+
+fn planned(class: Class, seed: u32, climate: Climate, character: &Character, port: bool) -> Plan {
+    planned_with(
+        Profile::new(7, true, climate, seed).unwrap(),
+        class,
+        seed,
+        character,
+        port,
+    )
 }
 
 fn samples() -> Vec<Plan> {
@@ -177,6 +192,60 @@ fn buildings(plan: &Plan) -> Vec<Rect> {
 }
 
 #[test]
+fn a_polluted_town_is_industrial_with_habitat_domes() {
+    let character = character(0.6, 0.3, 0.5);
+    let mut profile = Profile::new(7, true, Climate::Temperate, 21).unwrap();
+    profile.polluted = true;
+    for class in [Class::Hamlet, Class::Town] {
+        let plan = planned_with(profile, class, 21, &character, false);
+        assert_eq!(plan.purpose, Purpose::Industrial);
+        assert!(plan
+            .parts
+            .iter()
+            .any(|part| part.shape == Shape::Dome && part.material == Material::Glass));
+        assert!(
+            plan.fittings
+                .iter()
+                .filter(|item| item.kind == FittingKind::Factory)
+                .count()
+                >= 2,
+            "{class:?} needs at least two factories"
+        );
+        assert!(plan
+            .fittings
+            .iter()
+            .any(|item| item.kind == FittingKind::ProcessTank));
+        assert!(plan.fittings.iter().all(|item| !matches!(
+            item.kind,
+            FittingKind::Home | FittingKind::Slum | FittingKind::Cabin | FittingKind::Habitat
+        )));
+    }
+}
+
+#[test]
+fn towns_keep_their_twisty_spires_but_smaller() {
+    let (mut spires, mut towers) = (0, 0);
+    for plan in samples() {
+        for part in &plan.parts {
+            match part.shape {
+                Shape::Spire => {
+                    spires += 1;
+                    assert!(
+                        part.size[1] <= 40.0,
+                        "a spire is {} m tall, over the limit",
+                        part.size[1]
+                    );
+                }
+                Shape::Tower => towers += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(spires > 0, "the twisty towers should be on the skyline");
+    assert!(spires < towers, "spires stay the exception");
+}
+
+#[test]
 fn buildings_keep_off_each_other_the_roads_the_water_and_the_slopes() {
     for plan in samples() {
         let all = buildings(&plan);
@@ -294,6 +363,37 @@ fn lamps_and_trees_stand_beside_roads_not_on_them() {
 }
 
 #[test]
+fn traffic_flies_lanes_above_the_roofs_and_clear_of_a_ports_ground() {
+    for plan in samples() {
+        if plan.vehicles.is_empty() {
+            continue;
+        }
+        let tallest = plan.parts.iter().map(|p| p.size[1]).fold(0.0, f64::max);
+        for vehicle in &plan.vehicles {
+            assert!(vehicle.height >= tallest + 15.0, "{}", vehicle.height);
+            assert!((vehicle.circuit as usize) < plan.circuits.len());
+        }
+    }
+    // A port's ground, whose towers stand higher than any lane, is flown round.
+    let port = planned(
+        Class::City,
+        15,
+        Climate::Temperate,
+        &character(0.9, 0.3, 0.3),
+        true,
+    );
+    assert!(port.vehicles.len() > 20, "{}", port.vehicles.len());
+    for circuit in &port.circuits {
+        let mut along = 0.0;
+        while along < circuit.length() {
+            let (at, _) = circuit.at(along);
+            assert!(at[0].abs() >= 890.0 || at[1].abs() >= 690.0, "{at:?}");
+            along += 20.0;
+        }
+    }
+}
+
+#[test]
 fn a_big_city_is_planned_quickly_enough() {
     let profile = Profile::new(9, true, Climate::Temperate, 5).unwrap();
     let settlement = town(Class::Metropolis, 5, false);
@@ -371,7 +471,12 @@ fn a_world_without_air_has_only_linked_domes_with_tanks_and_panels_outside() {
         assert!(
             outside.iter().all(|kind| matches!(
                 kind,
-                Kind::Solar | Kind::SphereTank | Kind::LongTank | Kind::UprightTank
+                Kind::Solar
+                    | Kind::SolarLong
+                    | Kind::LandingZone
+                    | Kind::SphereTank
+                    | Kind::LongTank
+                    | Kind::UprightTank
             )),
             "{outside:?}"
         );
@@ -552,11 +657,150 @@ fn a_gateway_stands_across_a_ports_approach_road() {
             assert!(nearest.0 < 0.5, "{} from its road", nearest.0);
             // Nothing planted stands in its feet.
             for side in [-1.0, 1.0] {
-                let foot = geometry::towards(gate.at, gate.yaw, side * 14.0);
+                let foot = geometry::towards(gate.at, gate.yaw, side * 9.3);
                 assert!(plan.lamps.iter().all(|lamp| distance(lamp.at, foot) > 6.0));
                 assert!(plan.trees.iter().all(|tree| distance(tree.at, foot) > 6.0));
             }
         }
     }
     assert!(found >= 3, "only {found} gateways in thirty ports");
+}
+
+#[test]
+fn the_ground_behind_a_citys_street_fronts_is_used() {
+    let plan = planned(
+        Class::City,
+        14,
+        Climate::Temperate,
+        &Character::default(),
+        false,
+    );
+    let all = segments(&plan);
+    let behind = buildings(&plan)
+        .iter()
+        .filter(|rect| {
+            all.iter().all(|&(route, a, b)| {
+                let half = plan.routes[route].class.width() * 0.5;
+                point_segment(rect.centre, a, b).0 > half + 32.0
+            })
+        })
+        .count();
+    // Frontages alone leave a handful this far back.
+    assert!(behind > 50, "{behind}");
+    // Some of the blocks are parks, crossed by paths.
+    let paths = plan
+        .parts
+        .iter()
+        .filter(|part| part.shape == Shape::Flat && (part.size[2] - 3.2).abs() < 1e-9)
+        .count();
+    assert!(paths >= 2, "{paths}");
+}
+
+#[test]
+fn towns_have_landing_zones_and_solar_farms_most_of_all_without_air() {
+    use FittingKind as Kind;
+    let count = |plan: &Plan, kind: Kind| plan.fittings.iter().filter(|f| f.kind == kind).count();
+    let panels = |plan: &Plan| count(plan, Kind::Solar) + count(plan, Kind::SolarLong);
+    let (mut zones, mut airless, mut aired) = (0, 0, 0);
+    let (mut first, mut second) = (0, 0);
+    for seed in 40..46 {
+        let who = character(0.7, 0.2, 0.4);
+        let open = planned(Class::Town, seed, Climate::Temperate, &who, false);
+        let sealed = planned(Class::Town, seed, Climate::Airless, &who, false);
+        for plan in [&open, &sealed] {
+            zones += count(plan, Kind::LandingZone);
+            first += count(plan, Kind::Solar);
+            second += count(plan, Kind::SolarLong);
+            assert!(clear(plan), "equipment overlaps");
+        }
+        aired += panels(&open);
+        airless += panels(&sealed);
+        // A port has pads of its own.
+        let port = planned(Class::Town, seed, Climate::Airless, &who, true);
+        assert_eq!(count(&port, Kind::LandingZone), 0);
+    }
+    assert!(zones >= 12, "{zones} landing zones");
+    assert!(aired >= 6 * 8, "{aired} panels with air");
+    assert!(airless > aired * 2, "{airless} without, {aired} with");
+    assert!(first > 0 && second > 0, "{first} {second}");
+}
+
+#[test]
+fn the_newer_bought_buildings_stand_where_their_kind_of_place_would_have_them() {
+    use FittingKind as Kind;
+    let count = |plan: &Plan, kind: Kind| plan.fittings.iter().filter(|f| f.kind == kind).count();
+    let (mut tech, mut hq, mut works, mut boards, mut relays) = (0, 0, 0, 0, 0);
+    for seed in 60..68 {
+        let advanced = planned(
+            Class::City,
+            seed,
+            Climate::Temperate,
+            &character(0.9, 0.2, 0.2),
+            false,
+        );
+        tech += count(&advanced, Kind::Tech);
+        hq += count(&advanced, Kind::Hq);
+        works += count(&advanced, Kind::Industrial);
+        boards += count(&advanced, Kind::Billboard);
+        assert!(clear(&advanced), "equipment overlaps");
+        let frontier = planned(
+            Class::Village,
+            seed,
+            Climate::Temperate,
+            &character(0.1, 0.5, 0.3),
+            false,
+        );
+        relays += count(&frontier, Kind::Relay);
+        // The frontier has no high-tech blocks, headquarters or billboards.
+        assert_eq!(count(&frontier, Kind::Tech) + count(&frontier, Kind::Hq), 0);
+        assert_eq!(count(&frontier, Kind::Billboard), 0);
+    }
+    assert!(tech >= 8, "{tech} power-unit clusters");
+    assert!(hq >= 4, "{hq} headquarters");
+    assert!(works >= 4, "{works} works");
+    assert!(boards >= 16, "{boards} billboards");
+    assert!(relays >= 8, "{relays} relay stations");
+}
+
+#[test]
+fn nothing_that_smokes_is_planned_under_domes() {
+    let works = character(0.5, 0.0, 0.9);
+    for climate in [Climate::Airless, Climate::Frozen] {
+        for (class, port) in [(Class::City, false), (Class::Metropolis, true)] {
+            for seed in 0..8 {
+                let plan = planned(class, seed, climate, &works, port);
+                assert!(
+                    plan.fittings
+                        .iter()
+                        .all(|fitting| fitting.kind != FittingKind::Factory),
+                    "a factory under domes: {climate:?} {class:?} seed {seed}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wind_farms_stand_outside_high_tech_towns_on_green_worlds_only() {
+    let turbines = |climate, tech: f32, class| {
+        (0..6)
+            .map(|seed| {
+                planned(class, seed, climate, &character(tech, 0.3, 0.3), false)
+                    .fittings
+                    .iter()
+                    .filter(|fitting| fitting.kind == FittingKind::WindTurbine)
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    let advanced = turbines(Climate::Temperate, 0.9, Class::City);
+    assert!(
+        advanced >= 60,
+        "only {advanced} turbines at six high-tech cities"
+    );
+    assert!(turbines(Climate::Temperate, 0.5, Class::City) < advanced);
+    assert_eq!(turbines(Climate::Frozen, 0.9, Class::City), 0);
+    assert_eq!(turbines(Climate::Airless, 0.9, Class::City), 0);
+    // A hot world has them only where it is green.
+    assert_eq!(turbines(Climate::Hot, 0.9, Class::City), 0);
 }

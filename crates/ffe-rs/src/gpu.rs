@@ -23,6 +23,7 @@
 use crate::display::{DisplaySettings, Filter, Rect};
 use crate::filters::{scale2x, xbrz_2x};
 use crate::indexed::{LOGICAL_HEIGHT, LOGICAL_WIDTH};
+use ffe_render::wgpu;
 
 const SHADER_SOURCE: &str = include_str!("gpu.wgsl");
 
@@ -187,8 +188,8 @@ impl Renderer {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ffe presenter pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ffe presenter pipeline"),
@@ -212,7 +213,7 @@ impl Renderer {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -228,7 +229,7 @@ impl Renderer {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
         Self {
@@ -337,6 +338,7 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
+                    depth_slice: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
@@ -345,6 +347,7 @@ impl Renderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             if rect.width > 0 && rect.height > 0 {
                 pass.set_pipeline(&self.pipeline);
@@ -366,17 +369,15 @@ fn open_device(
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: surface,
         force_fallback_adapter: false,
+        ..Default::default()
     }))
-    .ok_or("no graphics adapter is available")?;
-    let (device, queue) = pollster::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
-            label: Some("ffe presenter device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::default(),
-        },
-        None,
-    ))
+    .map_err(|error| format!("no graphics adapter is available: {error}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("ffe presenter device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        ..Default::default()
+    }))
     .map_err(|error| format!("cannot open the graphics device: {error}"))?;
     Ok((adapter, device, queue))
 }
@@ -392,6 +393,7 @@ pub struct GpuPresenter {
     srgb_surface: bool,
     size: (u32, u32),
     adapter_name: String,
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GpuPresenter {
@@ -400,9 +402,9 @@ impl GpuPresenter {
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle,
     {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         // SAFETY: the handles are the window's own and stay valid while it exists. The caller
         // keeps this presenter inside the `GameWindow` ahead of the window, so the surface is
@@ -436,12 +438,14 @@ impl GpuPresenter {
             width: size.0,
             height: size.1,
             present_mode: wgpu::PresentMode::AutoVsync,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
         };
         surface.configure(&device, &config);
         Ok(Self {
+            lost: ffe_render::watch_for_loss(&device),
             surface,
             srgb_surface: format.is_srgb(),
             config,
@@ -449,6 +453,11 @@ impl GpuPresenter {
             size,
             adapter_name: adapter.get_info().name,
         })
+    }
+
+    /// The device is gone: this presenter can show nothing more.
+    pub fn lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The adapter in use, for the log.
@@ -478,11 +487,9 @@ impl GpuPresenter {
         let (pixels, texture_size) = plan.frame(logical);
         self.renderer.upload(&pixels, texture_size);
         let frame = match self.surface.get_current_texture() {
-            Ok(frame) => frame,
-            Err(wgpu::SurfaceError::OutOfMemory) => {
-                return Err("the GPU is out of memory".to_owned());
-            }
-            Err(_) => {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            _ => {
                 // Outdated, lost or timed out: rebuild the swap chain and try next frame.
                 self.surface.configure(&self.renderer.device, &self.config);
                 return Ok(false);
@@ -498,7 +505,7 @@ impl GpuPresenter {
             plan,
             self.srgb_surface,
         );
-        frame.present();
+        self.renderer.queue.present(frame);
         Ok(true)
     }
 }
@@ -513,9 +520,9 @@ pub struct OffscreenGpu {
 impl OffscreenGpu {
     /// Open a GPU, or say why there is none.
     pub fn new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let (adapter, device, queue) = open_device(&instance, None)?;
         Ok(Self {
@@ -603,12 +610,18 @@ impl OffscreenGpu {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        self.renderer.device.poll(wgpu::Maintain::Wait);
+        self.renderer
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| format!("the GPU did not finish the frame: {error}"))?;
         receiver
             .recv()
             .map_err(|_| "the GPU readback was dropped".to_owned())?
             .map_err(|error| format!("cannot read the GPU frame back: {error}"))?;
-        let mapped = readback.slice(..).get_mapped_range();
+        let mapped = readback
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| format!("cannot read the GPU frame back: {error}"))?;
         let mut out = Vec::with_capacity((width * height) as usize);
         for row in mapped.chunks_exact(padded as usize).take(height as usize) {
             out.extend(

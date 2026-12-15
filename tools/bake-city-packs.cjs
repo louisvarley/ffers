@@ -1,11 +1,12 @@
 // Bakes the modular base kit's pieces for the settlements.
 // Run from the repository root: node tools/bake-city-packs.cjs
 // Requires Node 22.2 or later and rustc. Reads the bought archive in
-// assets/new, writes assets/Cities; `ffe-tools pack-cities` then packs it.
+// assets/new, writes assets/Cities; `ffe-tools pack-assets` then packs it.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { inflateSync, deflateSync, crc32 } = require('node:zlib');
+const NEW_ROOT = path.resolve(__dirname, '..', '..', 'ffers-art-source', 'new');
 
 const tar = process.platform === 'win32'
     ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
@@ -96,7 +97,7 @@ function writePng(width, height, rgb) {
  * written as its own model, textured with the colour map and its lights
  * together. These are all the bought models the game draws.
  */
-function writeBase(directory) {
+function writeBase(directory, piecesDirectory = directory) {
     const gltf = JSON.parse(fs.readFileSync(path.join(directory, 'lowpoly-modular-sci-fi-base.gltf')));
     const buffers = gltf.buffers.map(b => Buffer.from(b.uri.split(',')[1], 'base64'));
     const reader = (accessor, width, method) => {
@@ -201,8 +202,10 @@ function writeBase(directory) {
         if (chosen.length < MOST_PIECES && !chosen.some(kept => repeats(kept, piece))) chosen.push(piece);
     }
     chosen.forEach((piece, number) => {
-        writeObj(path.join(directory, 'piece' + String(number).padStart(2, '0') + '.obj'), piece);
+        writeObj(path.join(piecesDirectory, 'piece' + String(number).padStart(2, '0') + '.obj'), piece);
     });
+
+    if (piecesDirectory !== directory) return chosen.length;
 
     execFileSync(tar, ['-xf', path.join(directory, 'textures.zip'), '-C', directory]);
     const plate = readPng(fs.readFileSync(path.join(directory, 'textures', 'Scifi_Floors_Diffuse.png')));
@@ -226,7 +229,7 @@ function main() {
     const staging = fs.mkdtempSync(path.join('target', 'city-packs-'));
     const kit = path.join(staging, 'kit');
     fs.mkdirSync(kit);
-    execFileSync(tar, ['-xf', path.join('assets', 'new', ARCHIVE), '-C', kit]);
+    execFileSync(tar, ['-xf', path.join(NEW_ROOT, ARCHIVE), '-C', kit]);
     writeBase(kit);
     const executable = path.join(staging, process.platform === 'win32' ? 'bake.exe' : 'bake');
     execFileSync('rustc', ['--edition', '2021', '-O', 'tools/bake-city-models.rs', '-o', executable], { stdio: 'inherit' });
@@ -239,4 +242,34 @@ function main() {
     }
 }
 
-main();
+function exportOriginals() {
+    const kit = path.join(NEW_ROOT, 'Originals', 'Cities', 'modular-sci-fi-base');
+    const target = path.join('assets', 'Cities', 'buildings');
+    const maps = path.join(target, 'textures');
+    fs.mkdirSync(maps, { recursive: true });
+    const count = writeBase(kit, target);
+    const names = [];
+    for (let i = 0; i < count; i++) {
+        const id = 'piece-' + String(i).padStart(2, '0');
+        const folder = path.join(target, id);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.renameSync(path.join(target, id.replace('-', '') + '.obj'), path.join(folder, 'model.obj'));
+        names.push(id);
+    }
+    const texturePaths = {
+        albedo: 'Scifi_Floors_Diffuse.png',
+        emissive: 'Scifi_CS_Diffuse_lights.png',
+        normal: 'Scifi_CS_Normal.png',
+        specular: 'Scifi_CS_Specular_2.png',
+    };
+    for (const [kind, file] of Object.entries(texturePaths)) {
+        fs.copyFileSync(path.join(kit, 'textures', file), path.join(maps, kind + '.png'));
+    }
+    fs.writeFileSync(path.join(target, 'models.toml'),
+        'pieces = ' + JSON.stringify(names) + '\n' +
+        Object.keys(texturePaths).map(kind => kind + ' = "textures/' + kind + '.png"').join('\n') + '\n');
+    console.log('Exported ' + count + ' building meshes at source detail');
+}
+
+if (process.argv[2] === '--export-originals') exportOriginals();
+else main();

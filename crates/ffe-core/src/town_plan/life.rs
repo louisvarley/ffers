@@ -5,7 +5,6 @@ use super::geometry::{distance, towards, Point};
 use super::{Circuit, DroneKind, Lamp, Patrol, Planner, Road, Tree, Vehicle, VehicleKind};
 use crate::planet::{Purpose, Tier};
 use crate::settlement::{Class, Climate, Material, Shape};
-use std::collections::{BinaryHeap, HashMap};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// The spacing of street lamps; the night ground shading lays its pools of
@@ -34,92 +33,36 @@ pub(super) fn along(line: &[Point], first: f64, spacing: f64) -> Vec<(Point, f64
     out
 }
 
-/// The road graph: places and what they link to.
-struct Graph {
-    places: Vec<Point>,
-    links: Vec<Vec<(usize, f64)>>,
-}
+/// How far apart the two sides of a sky lane are flown, metres.
+const LANE_WIDTH: f64 = 14.0;
+/// The points round a ring lane.
+const RING_SIDES: usize = 96;
+/// The longest length of a spoke lane between two of its points, metres.
+const SPOKE_STEP: f64 = 60.0;
 
-impl Graph {
-    fn new(routes: &[super::Route]) -> Self {
-        let mut graph = Self {
-            places: Vec::new(),
-            links: Vec::new(),
-        };
-        let mut known: HashMap<(i64, i64), usize> = HashMap::new();
-        for route in routes {
-            let mut last: Option<usize> = None;
-            for &at in &route.points {
-                let key = ((at[0] * 4.0).round() as i64, (at[1] * 4.0).round() as i64);
-                let id = *known.entry(key).or_insert_with(|| {
-                    graph.places.push(at);
-                    graph.links.push(Vec::new());
-                    graph.places.len() - 1
-                });
-                if let Some(last) = last.filter(|&last| last != id) {
-                    let length = distance(graph.places[last], at);
-                    graph.links[last].push((id, length));
-                    graph.links[id].push((last, length));
-                }
-                last = Some(id);
-            }
-        }
-        graph
+/// A lane out along one side of `line` and back along the other, turning round
+/// at each end.
+fn there_and_back(line: &[Point]) -> Option<Circuit> {
+    if line.len() < 2 {
+        return None;
     }
-
-    /// The shortest way between two places.
-    fn way(&self, from: usize, to: usize) -> Option<Vec<usize>> {
-        let mut best = vec![f64::INFINITY; self.places.len()];
-        let mut came = vec![usize::MAX; self.places.len()];
-        let mut open = BinaryHeap::new();
-        best[from] = 0.0;
-        open.push((std::cmp::Reverse(0u64), from));
-        while let Some((std::cmp::Reverse(cost), here)) = open.pop() {
-            if here == to {
-                break;
-            }
-            if cost > (best[here] * 100.0) as u64 {
-                continue;
-            }
-            for &(next, length) in &self.links[here] {
-                let total = best[here] + length;
-                if total < best[next] {
-                    best[next] = total;
-                    came[next] = here;
-                    open.push((std::cmp::Reverse((total * 100.0) as u64), next));
-                }
-            }
+    let half = LANE_WIDTH * 0.5;
+    let mut points = Vec::new();
+    let back: Vec<Point> = line.iter().rev().copied().collect();
+    for line in [line, &back[..]] {
+        let mut heading = 0.0;
+        for i in 0..line.len() {
+            let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(line.len() - 1)]);
+            heading = (b[1] - a[1]).atan2(b[0] - a[0]);
+            points.push(towards(line[i], heading - FRAC_PI_2, half));
         }
-        if !best[to].is_finite() {
-            return None;
+        let end = line[line.len() - 1];
+        for k in 1..6 {
+            let turn = std::f64::consts::PI * f64::from(k) / 6.0;
+            points.push(towards(end, heading - FRAC_PI_2 + turn, half));
         }
-        let mut out = vec![to];
-        let mut at = to;
-        while at != from {
-            at = came[at];
-            out.push(at);
-        }
-        out.reverse();
-        Some(out)
     }
-
-    /// Out along the right-hand side and back along the other.
-    fn circuit(&self, way: &[usize], lane: f64) -> Option<Circuit> {
-        let line: Vec<Point> = way.iter().map(|&i| self.places[i]).collect();
-        let offset = |line: &[Point]| -> Vec<Point> {
-            (0..line.len())
-                .map(|i| {
-                    let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(line.len() - 1)]);
-                    let heading = (b[1] - a[1]).atan2(b[0] - a[0]);
-                    towards(line[i], heading - FRAC_PI_2, lane)
-                })
-                .collect()
-        };
-        let mut points = offset(&line);
-        let back: Vec<Point> = line.iter().rev().copied().collect();
-        points.extend(offset(&back));
-        Circuit::new(points)
-    }
+    Circuit::new(points)
 }
 
 impl Planner<'_> {
@@ -170,7 +113,7 @@ impl Planner<'_> {
 
     /// Avenue trees and garden trees, on worlds where trees grow outside.
     pub(super) fn trees(&mut self) {
-        if self.profile.climate != Climate::Temperate {
+        if self.profile.polluted || self.profile.climate != Climate::Temperate {
             self.plan.trees.clear();
             return;
         }
@@ -209,14 +152,125 @@ impl Planner<'_> {
         }
     }
 
+    /// Whether a lane may pass over `at`: clear of what a port holds, whose
+    /// towers stand far higher than the lanes.
+    fn airway(&self, at: Point) -> bool {
+        [
+            [0.0, 0.0],
+            [24.0, 0.0],
+            [-24.0, 0.0],
+            [0.0, 24.0],
+            [0.0, -24.0],
+        ]
+        .iter()
+        .all(|d| !(self.ground.reserved)([at[0] + d[0], at[1] + d[1]]))
+    }
+
+    /// The distances from the middle of a ring lane at about `share` of the way
+    /// to the edge, bent outwards or inwards round what stands in its way.
+    fn ring(&self, share: f64) -> Vec<f64> {
+        let mut ranges: Vec<f64> = (0..RING_SIDES)
+            .map(|i| {
+                let bearing = TAU * i as f64 / RING_SIDES as f64;
+                let wanted = self.edge(bearing) * share;
+                (0..40)
+                    .flat_map(|k| {
+                        let off = f64::from(k) * 30.0;
+                        [wanted + off, wanted - off]
+                    })
+                    .find(|&range| range > 60.0 && self.airway(self.out(bearing, range)))
+                    .unwrap_or(wanted)
+            })
+            .collect();
+        // Eased, so no lane has a kink in it.
+        for _ in 0..2 {
+            ranges = (0..RING_SIDES)
+                .map(|i| {
+                    let at = |k: usize| ranges[(i + k) % RING_SIDES];
+                    (at(RING_SIDES - 1) + 2.0 * at(0) + at(1)) * 0.25
+                })
+                .collect();
+        }
+        ranges
+    }
+
+    /// A spoke lane's line towards `bearing`: the first clear run outwards.
+    fn spoke(&self, bearing: f64) -> Vec<Point> {
+        let reach = self.edge(bearing) * 0.92;
+        let mut line = Vec::new();
+        let mut range = reach * 0.12;
+        while range <= reach {
+            let at = self.out(bearing, range);
+            if self.airway(at) {
+                line.push(at);
+            } else if line.len() > 4 {
+                break;
+            } else {
+                line.clear();
+            }
+            range += SPOKE_STEP;
+        }
+        line
+    }
+
+    /// The air traffic: vehicles fly rings round the settlement and spokes out
+    /// from its middle, above the roofs. The streets below carry none.
     pub(super) fn traffic(&mut self) {
-        let graph = Graph::new(&self.plan.routes);
-        if graph.places.len() < 8 {
+        if self.plan.routes.is_empty() {
+            return;
+        }
+        let class = self.settlement.class;
+        let tallest = self
+            .plan
+            .parts
+            .iter()
+            .map(|part| part.size[1])
+            .fold(0.0, f64::max);
+        let low = (tallest + 18.0).max(45.0);
+        // Each lane with its height: opposite ways and crossing lanes are
+        // flown at different ones.
+        let mut lanes: Vec<(Circuit, f64)> = Vec::new();
+        let rings: &[f64] = match class {
+            Class::Outpost | Class::Hamlet => &[],
+            Class::Village | Class::Town => &[0.45],
+            Class::City | Class::Metropolis => &[0.42, 0.74],
+        };
+        for &share in rings {
+            let ranges = self.ring(share);
+            for (side, height) in [(-1.0, low), (1.0, low + 12.0)] {
+                let mut points: Vec<Point> = ranges
+                    .iter()
+                    .enumerate()
+                    .map(|(i, range)| {
+                        let bearing = TAU * i as f64 / RING_SIDES as f64;
+                        self.out(bearing, range + side * LANE_WIDTH * 0.5)
+                    })
+                    .collect();
+                if side > 0.0 {
+                    points.reverse();
+                }
+                lanes.extend(Circuit::new(points).map(|circuit| (circuit, height)));
+            }
+        }
+        let spokes = match class {
+            Class::Outpost | Class::Hamlet => 1,
+            Class::Village => 2,
+            Class::Town => 3,
+            Class::City => 4,
+            Class::Metropolis => 6,
+        };
+        let phase = self.stream.unit() * TAU;
+        for k in 0..spokes {
+            let line = self.spoke(phase + TAU * k as f64 / spokes as f64);
+            lanes.extend(there_and_back(&line).map(|circuit| (circuit, low + 26.0)));
+        }
+        let total: f64 = lanes.iter().map(|(circuit, _)| circuit.length()).sum();
+        if total <= 0.0 {
             return;
         }
         let tech = f64::from(self.character.tech);
         let band = f64::from(self.profile.band);
-        let size = match self.settlement.class {
+        let size = match class {
             Class::Outpost => 1.0,
             Class::Hamlet => 3.0,
             Class::Village => 10.0,
@@ -224,46 +278,24 @@ impl Planner<'_> {
             Class::City => 140.0,
             Class::Metropolis => 260.0,
         };
-        let wanted = (size * (0.25 + 0.5 * band / 9.0 + 0.35 * tech)).round() as usize;
+        let wanted = size * (0.25 + 0.5 * band / 9.0 + 0.35 * tech);
         let freight =
             (0.08 + 0.45 * f64::from(self.character.industry.max(self.character.mining))).min(0.5);
         let security = 0.02 + 0.08 * f64::from(self.character.security);
-        let count = graph.places.len();
-        let mut tries = 0;
-        let mut vehicles = 0;
-        while vehicles < wanted && tries < 200 && self.plan.circuits.len() < 90 {
-            tries += 1;
-            let from = self.stream.below(count);
-            let to = self.stream.below(count);
-            let apart = self.settlement.radius().min(super::PORT_TOWN) * 0.35;
-            if distance(graph.places[from], graph.places[to]) < apart {
-                continue;
-            }
-            let Some(way) = graph.way(from, to) else {
-                continue;
-            };
-            let Some(circuit) = graph.circuit(&way, 2.6) else {
-                continue;
-            };
+        for (circuit, height) in lanes {
             let length = circuit.length();
             let id = self.plan.circuits.len() as u32;
             self.plan.circuits.push(circuit);
-            // One vehicle every few hundred metres of the round, all at its
-            // pace, so they keep their distance.
-            let here = ((length / 220.0) as usize)
-                .clamp(1, 8)
-                .min(wanted - vehicles);
-            let pick = self.stream.unit();
+            // Its share of the traffic, no closer than a craft every 90 m, all
+            // at one pace so they keep their distance.
+            let here = ((wanted * length / total).round() as usize).min((length / 90.0) as usize);
             let speed = match self.tier {
-                Tier::Frontier => self.stream.between(7.0, 11.0),
-                Tier::Settled => self.stream.between(10.0, 15.0),
-                Tier::Advanced => self.stream.between(13.0, 21.0),
+                Tier::Frontier => self.stream.between(18.0, 24.0),
+                Tier::Settled => self.stream.between(24.0, 34.0),
+                Tier::Advanced => self.stream.between(32.0, 46.0),
             };
-            // Advanced places have lanes in the air as well.
-            let sky = self.tier == Tier::Advanced
-                && self.settlement.class >= Class::Town
-                && self.stream.unit() < 0.28;
-            for k in 0..here {
+            for k in 0..here.max(1) {
+                let pick = self.stream.unit();
                 let kind = if pick < security {
                     VehicleKind::Security
                 } else if pick < security + freight {
@@ -277,17 +309,13 @@ impl Planner<'_> {
                 };
                 self.plan.vehicles.push(Vehicle {
                     circuit: id,
-                    offset: length * (k as f64 + self.stream.between(0.0, 0.4)) / here as f64,
+                    offset: length * (k as f64 + self.stream.between(0.0, 0.4))
+                        / here.max(1) as f64,
                     speed,
-                    height: if sky {
-                        17.0 + 3.0 * f64::from(id % 3)
-                    } else {
-                        1.1
-                    },
+                    height,
                     kind,
                     paint: self.stream.below(4) as u8,
                 });
-                vehicles += 1;
             }
         }
     }

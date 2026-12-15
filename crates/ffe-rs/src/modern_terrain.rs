@@ -13,15 +13,18 @@ mod grading;
 mod orbit;
 mod renderer;
 mod settling;
+mod staged;
 mod stream;
+mod thames;
 pub use coast::reclaimed;
 pub use drainage::ViewRiver;
 pub use orbit::OrbitalBody;
 pub(crate) use orbit::OrbitalMeshes;
 pub(crate) use renderer::ray_triangle;
 pub use renderer::TerrainPose;
-pub(crate) use renderer::TerrainStreamer;
+pub(crate) use renderer::{world_of, TerrainStreamer};
 pub use settling::{Anchor, Field, Survey, Taken, SINK};
+pub use staged::{Hill, StagedGround};
 pub use stream::{SelectedTile, TileStream, TileView};
 
 type Point = [f64; 3];
@@ -38,6 +41,7 @@ pub struct RadialSurface<'a> {
     body: Hull,
     probe: Hull,
     probe_radius: f64,
+    accurate_earth: bool,
 }
 
 impl<'a> RadialSurface<'a> {
@@ -45,6 +49,7 @@ impl<'a> RadialSurface<'a> {
         if !matches!(body.kind, Kind::Planet | Kind::Moon) || body.radius <= 0 {
             return None;
         }
+        let accurate_earth = ffe_core::earth::applies(body.seed);
         let shape = tools.shapes.shape(body.model)?;
         let model = tools.shapes.model(body.model)?;
         let mut body = Hull::from_body(&navigation::landing_body(body, &model));
@@ -75,6 +80,7 @@ impl<'a> RadialSurface<'a> {
             body,
             probe,
             probe_radius,
+            accurate_earth,
         })
     }
 
@@ -91,8 +97,13 @@ impl<'a> RadialSurface<'a> {
         let first = self.query(direction, outer)?;
         let close = outer + (first - outer) * 0.875;
         self.terrain.capture_surface_height();
-        self.query(direction, close)
-            .map(|ground| (ground / MM_PER_METRE, self.terrain.surface_height()))
+        let ground = self.query(direction, close)? / MM_PER_METRE;
+        let shoreline = if self.accurate_earth {
+            Some((ffe_core::earth::map().elevation(direction) / 2.0) as f32)
+        } else {
+            self.terrain.surface_height()
+        };
+        Some((ground, shoreline))
     }
 
     fn query(&mut self, direction: Point, radius: f64) -> Option<f64> {
@@ -309,6 +320,13 @@ pub struct TileMesh {
 impl TileMesh {
     pub fn sample(id: TileId, mut radius: impl FnMut(Point) -> Option<f64>) -> Option<Self> {
         Self::sample_surface(id, |ray| radius(ray).map(|radius| (radius, None)))
+    }
+
+    /// The span of one grid cell, metres: how far apart neighbouring samples
+    /// of the surface are.
+    pub fn cell(&self) -> f64 {
+        let [a, b] = [self.vertices[0], self.vertices[1]].map(|v| v.map(f64::from));
+        length(std::array::from_fn(|k| b[k] - a[k]))
     }
 
     fn sample_surface(

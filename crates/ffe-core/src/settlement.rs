@@ -59,6 +59,11 @@ pub struct Profile {
     pub climate: Climate,
     /// The body's own seed: the same planet is always settled the same way.
     pub seed: u32,
+    /// A green and wet world, however warm; temperate ones are by default.
+    pub green: bool,
+    /// A polluted world: its towns grow as industrial works, round habitat
+    /// domes as well as streets.
+    pub polluted: bool,
 }
 
 impl Profile {
@@ -72,6 +77,8 @@ impl Profile {
             band,
             climate,
             seed,
+            green: climate == Climate::Temperate,
+            polluted: false,
         })
     }
 
@@ -918,40 +925,86 @@ pub fn faces(part: &Part) -> Vec<Face> {
             }
         }
         Shape::Tube => {
-            let (eave, ridge) = (height * 0.6, hz * 0.55);
-            for wall in walls(hx, hz, bottom, eave) {
-                push(wall, part.material, false);
+            // A rounded corridor, narrower than the ground it keeps, with a
+            // rib at each joint and a lit porthole either side between them.
+            const ARC: usize = 6;
+            let radius = hz * 0.66;
+            let (eave, top) = (height * 0.4, height * 0.88);
+            let length = hx * 2.0;
+            let sections = (length / 4.0).ceil().max(1.0) as usize;
+            let profile = |k: usize, out: f64| -> [f64; 2] {
+                let angle = std::f64::consts::PI * k as f64 / ARC as f64;
+                [
+                    (radius + out) * angle.cos(),
+                    eave + (top - eave + out) * angle.sin(),
+                ]
+            };
+            let mut shell = |x0: f64, x1: f64, out: f64, material: Material| {
+                let z = radius + out;
+                push(
+                    vec![
+                        [x0, bottom, z],
+                        [x1, bottom, z],
+                        [x1, eave, z],
+                        [x0, eave, z],
+                    ],
+                    material,
+                    false,
+                );
+                push(
+                    vec![
+                        [x1, bottom, -z],
+                        [x0, bottom, -z],
+                        [x0, eave, -z],
+                        [x1, eave, -z],
+                    ],
+                    material,
+                    false,
+                );
+                for k in 0..ARC {
+                    let ([za, ya], [zb, yb]) = (profile(k, out), profile(k + 1, out));
+                    push(
+                        vec![[x0, ya, za], [x1, ya, za], [x1, yb, zb], [x0, yb, zb]],
+                        material,
+                        false,
+                    );
+                }
+            };
+            shell(-hx, hx, 0.0, Material::Roof(3));
+            for joint in 0..=sections {
+                let x = -hx + length * joint as f64 / sections as f64;
+                shell(
+                    (x - 0.3).max(-hx),
+                    (x + 0.3).min(hx),
+                    0.2,
+                    Material::Roof(2),
+                );
             }
-            push(
-                vec![
-                    [-hx, eave, hz],
-                    [hx, eave, hz],
-                    [hx, height, ridge],
-                    [-hx, height, ridge],
-                ],
-                Material::Roof(2),
-                false,
-            );
-            push(
-                vec![
-                    [hx, eave, -hz],
-                    [-hx, eave, -hz],
-                    [-hx, height, -ridge],
-                    [hx, height, -ridge],
-                ],
-                Material::Roof(2),
-                false,
-            );
-            push(
-                vec![
-                    [-hx, height, ridge],
-                    [hx, height, ridge],
-                    [hx, height, -ridge],
-                    [-hx, height, -ridge],
-                ],
-                Material::Roof(3),
-                false,
-            );
+            for section in 0..sections {
+                let x = -hx + length * (section as f64 + 0.5) / sections as f64;
+                let (y0, y1) = (eave * 0.45, eave * 0.92);
+                let z = radius + 0.05;
+                push(
+                    vec![
+                        [x - 0.5, y0, z],
+                        [x + 0.5, y0, z],
+                        [x + 0.5, y1, z],
+                        [x - 0.5, y1, z],
+                    ],
+                    Material::Light,
+                    true,
+                );
+                push(
+                    vec![
+                        [x + 0.5, y0, -z],
+                        [x - 0.5, y0, -z],
+                        [x - 0.5, y1, -z],
+                        [x + 0.5, y1, -z],
+                    ],
+                    Material::Light,
+                    true,
+                );
+            }
         }
         Shape::Dome => {
             // An eight-sided drum, a shoulder ring and a flat crown.
@@ -1173,16 +1226,20 @@ mod tests {
     #[test]
     fn an_airless_world_has_domes_and_no_farms() {
         let profile = Profile::new(6, true, Climate::Airless, 5).unwrap();
-        let parts = layout(
-            &profile,
-            &Settlement {
-                index: 0,
-                direction: [0.0, 1.0, 0.0],
-                class: Class::Town,
-                seed: 9,
-                port: false,
-            },
-        );
+        let town = Settlement {
+            index: 0,
+            direction: [0.0, 1.0, 0.0],
+            class: Class::Town,
+            seed: 9,
+            port: false,
+        };
+        let ground = crate::town_plan::Ground {
+            height: &|_| Some(0.0),
+            reserved: &|_| false,
+            extent: town.extent(),
+        };
+        let plan = crate::town_plan::plan(&profile, &Default::default(), &town, &ground);
+        let parts = &plan.parts;
         let domes: Vec<&Part> = parts
             .iter()
             .filter(|part| part.shape == Shape::Dome && part.material == Material::Glass)
@@ -1207,7 +1264,10 @@ mod tests {
             inside += 1;
         }
         assert!(inside > 20, "{inside}");
-        assert!(parts.iter().any(|part| part.material == Material::Pad));
+        assert!(plan
+            .fittings
+            .iter()
+            .any(|fitting| fitting.kind == crate::town_plan::FittingKind::LandingZone));
         assert!(!parts
             .iter()
             .any(|part| matches!(part.material, Material::Field(_))));

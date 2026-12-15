@@ -83,6 +83,23 @@ impl Screen {
         }
     }
 
+    /// A tinted instrument panel over the map geometry.
+    pub(super) fn map_instrument(&mut self, [left, top, right, bottom]: [usize; 4]) {
+        if let Some(shapes) = self.map_shapes() {
+            let [left, top, right, bottom] = [left, top, right, bottom].map(|v| v as f32);
+            let corners = vec![[left, top], [right, top], [right, bottom], [left, bottom]];
+            shapes.push(HudShape::filled([5, 16, 24], 0.94, corners.clone()));
+            let mut outline = corners;
+            outline.push(outline[0]);
+            shapes.push(HudShape {
+                width: 0.4,
+                ..HudShape::lines([49, 86, 102], vec![outline])
+            });
+        } else {
+            self.dim_rect(left, top, right, bottom, 30);
+        }
+    }
+
     pub(super) fn map_line(&mut self, from: (i32, i32), to: (i32, i32), colour: u8) {
         let rgb = self.rgb(colour);
         if let Some(shapes) = self.map_shapes() {
@@ -105,13 +122,17 @@ impl Screen {
         }
     }
 
-    /// A star: a solid dot, with a glow round it in the modern engine.
-    pub(super) fn map_star(&mut self, x: i32, y: i32, radius: i32, colour: u8) {
+    /// A star: a solid dot, with a glow round it in the modern engine when
+    /// `glow` is set (the map is not crowded) and the dot is big enough for the
+    /// glow to read.
+    pub(super) fn map_star(&mut self, x: i32, y: i32, radius: i32, colour: u8, glow: bool) {
         let rgb = self.rgb(colour);
         if let Some(shapes) = self.map_shapes() {
             let radius = radius as f32 + 0.25;
-            for (spread, alpha) in [(2.8, 0.07), (1.8, 0.16)] {
-                shapes.push(HudShape::disc(centre(x, y), radius * spread, rgb, alpha));
+            if glow && radius >= 1.75 {
+                for (spread, alpha) in [(2.8, 0.07), (1.8, 0.16)] {
+                    shapes.push(HudShape::disc(centre(x, y), radius * spread, rgb, alpha));
+                }
             }
             shapes.push(HudShape::disc(centre(x, y), radius, rgb, 1.0));
         } else {

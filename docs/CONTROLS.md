@@ -10,6 +10,11 @@ The port has two flight presets, chosen on the Escape pages' `Advanced Options` 
 - **Modern**: the port's own WASD/arrow scheme.
 - **Custom**: your own bindings (see below), set in the launcher.
 
+In any preset, press **middle mouse** in flight to toggle **Advanced Options >
+Mouse always steers**. While enabled in flight, moving the mouse steers the
+ship, the left button fires the laser, and Windows keeps the hidden pointer
+inside the game window. Press middle mouse again to use the console pointer.
+
 The routing lives in `ffe_rs::input` (`flight_controls`, `original_keys`,
 `turret_keys`, `MouseAccumulator`) and is applied in `main.rs`. It is pure and
 unit-tested, so a preset cannot silently pick up the other preset's keys.
@@ -85,7 +90,7 @@ right button is the steering hold. The left button remains the console pointer
 | Yaw left / right | **,** / **.** |
 | Roll left / right (original flight model) | **[** / **]** |
 | Brake (port addition) | **B** |
-| Fire the current view's laser | **Space** (hold; F931's refire/heat gates apply) |
+| Fire the current view's laser | **Space**, or **left mouse button** while steering with the mouse (click or hold; F931's refire/heat gates apply) |
 | Launch a missile at the missile target | **M** |
 | Fire the E.C.M. (standard or Naval) | **E**, **;** or **Insert** (needs the fitted system) |
 | Deploy chaff | **C** (needs the Chaff Dispenser and Chaff in the hold) |
@@ -97,6 +102,7 @@ right button is the steering hold. The left button remains the console pointer
 | Stop the autopilot | **Backspace** |
 | Request / cancel docking clearance | **D** |
 | Launch from a station or landed state / toggle labels in flight | **L**, or the original action 9: **Tab** while landed |
+| Boost (Modern only): hold for extra thrust and tighter turning; the speed drops back when released. The exhaust burns yellow | **Tab** while flying (on a pad Tab still launches) |
 | Navigation computer (stations and starports) | **N** |
 | Galaxy map: choose the star at the centre as the jump destination | **F3** (the source map screen; **G** is the port shortcut) |
 | Hyperspace to the chosen destination (also after the map closes) | **H**, or the jump icon on the ship diagram (F1116's record 0x45, shown when the destination is in range with the fuel and the ship is at least 12,000 km out). With the Elite Dangerous Hyperspace enhancement on, H first charges the drive for 5 seconds (a red countdown) and the jump starts when it reaches zero; H again during the charge cancels it |
@@ -154,8 +160,10 @@ frame's movement adds to the ship's rates. Releasing the button stops the input
 and clears the accumulator, so a later press starts from zero instead of
 snapping the ship. In the **prototype** flight model (no O) the same movement is
 mapped to a short-lived stick deflection because that model has no rate state;
-one full deflection is 200 pixels of real mouse movement. Both paths use the same gate (Classic
-only, right button held, ship or external view).
+one full deflection is 200 pixels of real mouse movement. Classic uses the right
+button as its gate; Modern feeds the same accumulator whenever **Mouse always
+steers** is on (or after **middle mouse** turns it on), in every flight view
+including the external one.
 
 ## Modern, full table
 
@@ -167,13 +175,14 @@ only, right button held, ship or external view).
 | Roll left / right (original flight model) | **Q** / **E** |
 | Brake (port addition) | **B** |
 | Turret aim | **arrows** |
-| Mouse steering | none (the right button does not steer) |
+| Mouse steering | with **Mouse always steers** on (or **middle mouse** toggles it): move the mouse; the left button fires |
 
 Every other action in the Classic table above is shared: Space, M, T/Shift+T,
 K, Backspace, D, L, Tab, N, G, H, C, 6-0, P, F1/F6-F10, F2, F12, Escape, F5,
 Shift+F5, Page Up/Down, the docked keys and the left-button console pointer.
-In the external view the arrows belong to the camera in both presets; Modern has
-no ship steering there, while Classic's keys and right-button mouse still steer.
+In the external view the arrows belong to the camera in both presets; the ship
+still flies from the mouse (and, in Modern, rolls with Q/E), so the third-person
+view can be flown and fought in.
 
 Both presets honour the original's `Reverse left-right controls` and
 `Reverse up-down controls` (`Others`, indices 3 and 4); for Classic this swaps
@@ -285,8 +294,10 @@ prototype flight. The CLI `--capture*`, `--smoke-frames`, `--skip-intro` and
 `--start 0..5|sol` inputs are unchanged for the oracles and evidence runs.
 
 The intro is chosen with `--intro first-encounters|elite-ii|none` (the launcher's
-Play page, Intro). The Elite II intro needs your own DOS copy of Frontier: Elite
-II in `elite2/`, or `--elite-ii DIR`. Any key or click ends either intro.
+Settings, General, Intro). The Elite II intro comes from your own DOS copy of
+Frontier: Elite II in `elite2/` or `--elite-ii DIR`, or from `frontier-intro.bin`
+beside the game, made once with `ffe-tools pack-frontier-intro --elite-ii DIR`.
+With neither, "Frontier" is a built-in flight. Any key or click ends an intro.
 
 ## Remaining differences and owner decisions
 

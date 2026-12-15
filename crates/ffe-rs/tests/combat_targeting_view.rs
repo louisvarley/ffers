@@ -53,6 +53,8 @@ fn label(ship: u32, name: &str, range: i32, colour: LabelColour) -> CombatLabel 
 fn the_list_button_square_and_arrow_draw() {
     let cache = cache();
     let mut screen = Screen::new(&cache).unwrap();
+    let release = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    screen.load_npc_icons(Some(&ffe_rs::art_source::ArtSource::Folder(release)));
     let state = flight();
     screen.draw(&state, ViewState::default(), None, true, "");
     let plain = screen.logical_pixels().to_vec();

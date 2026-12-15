@@ -217,7 +217,7 @@ unchanged and the reference oracles keep the original limit. At the autopilot's
 standoff (1.5 radii + 50 km) the queue fits in 50,000 anyway. The dark parts of
 a planet that remain are its night side, not holes.
 
-**Capturing an approach.** `ffe-rs.exe --root . --capture-planet DIR` puts the
+**Capturing an approach.** `ffers.exe --root . --capture-planet DIR` puts the
 ship three radii out from the nearest planet on the station's side, locks and
 autopilots to it with the real controller and original flight model, presents a
 fixed 0.1 s per frame and saves `planet-XXXX.ppm` every 100 frames (about 60

@@ -1,0 +1,17 @@
+mesh = "Sci-fi-Billbord-Game.obj"
+materials = "Sci-fi-Billbord-Game.mtl"
+
+[material_maps."Scin2"]
+ao = "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_AO.png"
+albedo = "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_BaseColor.png"
+emissive = "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Emissive.png"
+metallic = "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Metallic.png"
+normal_directx = "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Normal_DirectX.png"
+roughness = "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Roughness.png"
+
+[material_maps."Skin1"]
+ao = "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_AO.png"
+albedo = "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_BaseColor.png"
+metallic = "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Metallic.png"
+normal_directx = "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Normal_DirectX.png"
+roughness = "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Roughness.png"

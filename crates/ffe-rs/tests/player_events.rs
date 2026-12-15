@@ -33,7 +33,7 @@ fn every_player_mode_cools_and_counts_the_hull_line_down() {
             let mut state = flight();
             state.mode = page_mode;
             let rng = state.rng;
-            state.player_events(2, mode, &stats(), 0);
+            state.player_events(2, mode, &stats(), 0, false);
             assert_eq!(state.hull_display, 28);
             assert_eq!(state.hull_heat, 3072);
             assert_eq!(state.shields[0], if mode == 2 { 0 } else { 2 });
@@ -47,7 +47,7 @@ fn a_stopped_clock_delivers_no_player_events_or_rng_draws() {
     let mut state = flight();
     let before = state.clone();
     assert_eq!(
-        state.player_events(0, 0, &stats(), 32767),
+        state.player_events(0, 0, &stats(), 32767, false),
         (Vec::new(), false)
     );
     assert_eq!(state, before);

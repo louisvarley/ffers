@@ -13,6 +13,7 @@
 //! frames a second), its sound beside the effects, until it ends or any key or
 //! click ends it early (F120 hands that input on to the screen).
 
+use crate::enhancements::holographic_video::Hologram;
 use ffe_convert::avi::{decode_avi, Video, MAX_AVI_BYTES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -332,6 +333,18 @@ impl Player {
     pub fn frame_index(&self) -> usize {
         let per_frame = f64::from(self.video.frame_micros) / 1_000_000.0;
         ((self.seconds / per_frame) as usize).min(self.video.frames.len() - 1)
+    }
+
+    /// The current frame for `enhancement-28`'s projection, in place of
+    /// [`Player::draw`].
+    pub fn hologram(&self) -> Hologram {
+        Hologram::new(
+            &self.video.frames[self.frame_index()],
+            &self.colours,
+            (self.video.width, self.video.height),
+            self.seconds,
+            self.video.seconds() - self.seconds,
+        )
     }
 
     /// Draw the current frame into a `width`-wide screen of `0x00RRGGBB`

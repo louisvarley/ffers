@@ -300,6 +300,111 @@ pub(super) fn animated_credit(model: u32, solids: &[Solid]) -> Option<Vec<Triang
     Some(title)
 }
 
+/// The parts of `triangles` at or above the ground under a building standing at `origin` with
+/// `up` its upward axis. The bought and FFED3D buildings reach below their footing, which a
+/// depth-tested ground hides; the Elite II intro paints its buildings over the ground, where the
+/// buried walls would show and the building seem to hover over its own shadow.
+pub(super) fn above_ground(
+    triangles: Vec<Triangle>,
+    origin: [f32; 3],
+    up: [f32; 3],
+) -> Vec<Triangle> {
+    // The staged ground lies this far under the footing, in the intro's millimetres.
+    const SUNK: f32 = 400.0;
+    let length = up.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if length <= 0.0 {
+        return triangles;
+    }
+    let up = up.map(|v| v / length);
+    let height = |p: [f32; 3]| (0..3).map(|k| (p[k] - origin[k]) * up[k]).sum::<f32>() + SUNK;
+    let mut out = Vec::with_capacity(triangles.len());
+    for triangle in triangles {
+        let heights = triangle.positions.map(height);
+        if heights.iter().all(|&h| h >= 0.0) {
+            out.push(triangle);
+            continue;
+        }
+        // The corners kept, as weights of the three there were.
+        let mut kept: Vec<[f32; 3]> = Vec::with_capacity(4);
+        for a in 0..3 {
+            let b = (a + 1) % 3;
+            let corner: [f32; 3] = std::array::from_fn(|k| f32::from(u8::from(k == a)));
+            if heights[a] >= 0.0 {
+                kept.push(corner);
+            }
+            if (heights[a] >= 0.0) != (heights[b] >= 0.0) {
+                let t = heights[a] / (heights[a] - heights[b]);
+                kept.push(std::array::from_fn(|k| {
+                    corner[k] * (1.0 - t) + f32::from(u8::from(k == b)) * t
+                }));
+            }
+        }
+        for i in 1..kept.len().saturating_sub(1) {
+            out.push(part(&triangle, [kept[0], kept[i], kept[i + 1]]));
+        }
+    }
+    out
+}
+
+/// The triangle with its corners at these weights of `whole`'s.
+fn part(whole: &Triangle, weights: [[f32; 3]; 3]) -> Triangle {
+    fn mix<const N: usize>(values: [[f32; N]; 3], w: [f32; 3]) -> [f32; N] {
+        std::array::from_fn(|k| (0..3).map(|i| values[i][k] * w[i]).sum())
+    }
+    let one = |values: [f32; 3], w: [f32; 3]| (0..3).map(|i| values[i] * w[i]).sum::<f32>();
+    let mut out = *whole;
+    out.positions = weights.map(|w| mix(whole.positions, w));
+    out.colours = weights.map(|w| mix(whole.colours, w));
+    out.fire = whole.fire.map(|fire| weights.map(|w| mix(fire, w)));
+    out.normals = whole
+        .normals
+        .map(|normals| weights.map(|w| mix(normals, w)));
+    if let (Some(texture), Some(old)) = (out.texture.as_mut(), whole.texture.as_ref()) {
+        texture.uvs = weights.map(|w| mix(old.uvs, w));
+        texture.field = weights.map(|w| one(old.field, w));
+        texture.terrain_z = weights.map(|w| one(old.terrain_z, w));
+    }
+    out
+}
+
+#[cfg(test)]
+mod ground_tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_is_cut_off_at_the_ground() {
+        // A wall from 4 m below its footing to 4 m above it, as two triangles.
+        let at = |x: f32, y: f32| [x, y, 20_000.0];
+        let wall: Vec<Triangle> = [
+            [
+                at(0.0, -4_000.0),
+                at(9_000.0, -4_000.0),
+                at(9_000.0, 4_000.0),
+            ],
+            [at(0.0, -4_000.0), at(9_000.0, 4_000.0), at(0.0, 4_000.0)],
+        ]
+        .into_iter()
+        .map(|positions| Triangle {
+            positions,
+            colours: [[1.0; 4]; 3],
+            texture: None,
+            fire: None,
+            normals: None,
+        })
+        .collect();
+        let cut = above_ground(wall, [0.0, 0.0, 20_000.0], [0.0, 2.0, 0.0]);
+        let area: f32 = cut
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.positions;
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            })
+            .sum();
+        assert!(cut.iter().flat_map(|t| t.positions).all(|p| p[1] >= -400.1));
+        assert!((area - 9_000.0 * 4_400.0).abs() < 100.0, "{area}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

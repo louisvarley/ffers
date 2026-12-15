@@ -18,6 +18,9 @@ pub trait MidiSink: Send {
 pub trait SampleSink: Send {
     fn play_sample(&mut self, code: u8, volume: u8, pitch: i32);
     fn stop_all(&mut self);
+    /// Stop every voice playing sample `code`. Sinks with a mixer implement it;
+    /// the recording and null sinks can ignore it.
+    fn stop_sample(&mut self, _code: u8) {}
     /// Swap the decoded effect set. The device/mixer sinks implement this; the
     /// recording and null sinks can ignore it.
     fn set_effects(&mut self, _effects: Arc<EffectLibrary>) {}
@@ -32,6 +35,8 @@ pub trait SampleSink: Send {
     /// Layer streams the game fades itself (see `Mixer::play_layer`); `gain` is linear.
     fn play_layer(&mut self, _slot: usize, _pcm: Arc<Vec<i16>>, _gain: f64, _looping: bool) {}
     fn set_layer_gain(&mut self, _slot: usize, _gain: f64) {}
+    /// Set how fast layer `slot` advances (1 is the recorded rate).
+    fn set_layer_speed(&mut self, _slot: usize, _speed: f64) {}
     fn stop_layer(&mut self, _slot: usize) {}
 }
 
@@ -219,6 +224,10 @@ impl SampleSink for MixerSampleSink {
         lock(&self.mixer).stop_all();
     }
 
+    fn stop_sample(&mut self, code: u8) {
+        lock(&self.mixer).stop_sample(code);
+    }
+
     fn set_effects(&mut self, effects: Arc<EffectLibrary>) {
         lock(&self.mixer).set_effects(effects);
     }
@@ -249,6 +258,10 @@ impl SampleSink for MixerSampleSink {
 
     fn set_layer_gain(&mut self, slot: usize, gain: f64) {
         lock(&self.mixer).set_layer_gain(slot, gain);
+    }
+
+    fn set_layer_speed(&mut self, slot: usize, speed: f64) {
+        lock(&self.mixer).set_layer_speed(slot, speed);
     }
 
     fn stop_layer(&mut self, slot: usize) {

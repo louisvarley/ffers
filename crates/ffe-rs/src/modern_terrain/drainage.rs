@@ -15,14 +15,19 @@ const MAX_REGIONS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewRiver {
+    pub mapped: bool,
     pub points: [[f32; 3]; 2],
     pub width: f32,
+    pub along: [f32; 2],
+    pub speed: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct River {
     pub points: [Point; 2],
     pub width: f32,
+    pub along: [f32; 2],
+    pub speed: f32,
 }
 
 pub(super) struct DrainageStream {
@@ -219,6 +224,25 @@ fn region(
             .total_cmp(&drainage.flow[a])
             .then(a.cmp(&b))
     });
+    let mut distance_to_outlet = vec![0.0; nodes.len()];
+    // The downstream graph is acyclic, including the links across filled pits.
+    // Memoize its distances so adjoining ribbons agree on their flow coordinate.
+    let mut measured = vec![false; nodes.len()];
+    let mut upstream = Vec::new();
+    for start in 0..nodes.len() {
+        let mut next = Some(start);
+        while let Some(index) = next.filter(|&index| !measured[index]) {
+            upstream.push(index);
+            next = drainage.downstream[index];
+        }
+        while let Some(index) = upstream.pop() {
+            if let Some(target) = drainage.downstream[index] {
+                distance_to_outlet[index] = distance_to_outlet[target]
+                    + length(difference(points[index], points[target])) as f32;
+            }
+            measured[index] = true;
+        }
+    }
     let mut rivers = Vec::new();
     for (a, b) in paths.into_iter().take(128) {
         let from = points[a];
@@ -226,6 +250,7 @@ fn region(
         let span = length(delta);
         let steps = (span / 40.0).ceil().clamp(1.0, 24.0) as u32;
         let width = (drainage.flow[a].sqrt() * 0.004).clamp(2.0, 12.0);
+        let depth = (0.12 * width).clamp(0.25, 1.4);
         let side: Point = std::array::from_fn(|k| {
             from[(k + 1) % 3] * delta[(k + 2) % 3] - from[(k + 2) % 3] * delta[(k + 1) % 3]
         });
@@ -254,10 +279,19 @@ fn region(
                         .then(|| ray.map(|v| v * ground))
                 })
             };
-            if let (Some(a), Some(b)) = (previous, next) {
+            if let (Some(from), Some(to)) = (previous, next) {
+                let slope = ((length(from) - length(to)) / length(difference(from, to)).max(0.1))
+                    .clamp(0.0, 1.0) as f32;
+                let speed = (depth.powf(2.0 / 3.0) * slope.sqrt() / 0.06).clamp(0.35, 12.0);
+                let along = [step - 1, step].map(|step| {
+                    let t = step as f32 / steps as f32;
+                    -distance_to_outlet[a] * (1.0 - t) - distance_to_outlet[b] * t
+                });
                 rivers.push(River {
-                    points: [a, b],
+                    points: [from, to],
                     width,
+                    along,
+                    speed,
                 });
             }
             previous = next;
@@ -294,6 +328,9 @@ mod tests {
         };
         let first = region(id, radius, seed, sample).unwrap();
         assert!(!first.is_empty());
+        assert!(first.iter().all(|river| {
+            river.along[0] < river.along[1] && (0.35..=12.0).contains(&river.speed)
+        }));
         assert!(first
             .iter()
             .all(|river| length(river.points[0]) >= length(river.points[1])));

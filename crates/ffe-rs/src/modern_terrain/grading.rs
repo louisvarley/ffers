@@ -11,7 +11,7 @@ const PADDING: f64 = 420.0;
 /// A part farther from the port's origin than this does not widen the footprint.
 const WIDEST: f64 = 6_000.0;
 /// The levelled ground against the port's origin: just under the deck.
-const LEVEL: f64 = -0.5;
+const LEVEL: f64 = crate::modern_station::PORT_GROUND_LEVEL_MM as f64 / 1000.0;
 /// Ground farther than this above or below the deck is not the port's.
 const REACH: f64 = 2_000.0;
 /// A footprint is only taken again when it grows by more than this.
@@ -34,6 +34,7 @@ pub(super) struct Grade {
     pub high: [f64; 2],
     /// Where the port's parts stand along those axes: its own ground.
     stands: Vec<[f64; 2]>,
+    pads: Vec<[f64; 2]>,
 }
 
 impl Grade {
@@ -59,7 +60,15 @@ impl Grade {
             low: low.map(|v| v - PADDING),
             high: high.map(|v| v + PADDING),
             stands,
+            pads: Vec::new(),
         }
+    }
+
+    pub fn with_pads(mut self, offsets: impl Iterator<Item = Point>) -> Self {
+        self.pads = offsets
+            .map(|off| [dot(self.axes[0], off), dot(self.axes[2], off)])
+            .collect();
+        self
     }
 
     /// Whether `point` is on the port's own ground, where nothing else is built.
@@ -71,6 +80,25 @@ impl Grade {
                 .stands
                 .iter()
                 .any(|at| (x - at[0]).abs() < PADDING && (z - at[1]).abs() < PADDING)
+    }
+
+    /// Room for impacts between the parts of an airless port, clear of its pads and foundations.
+    pub fn impact_exposure(&self, point: Point) -> f32 {
+        let relative = difference(point, self.origin);
+        let [x, height, z] = self.axes.map(|axis| dot(axis, relative));
+        if height.abs() > REACH {
+            return 1.0;
+        }
+        let away = |at: &[f64; 2]| (x - at[0]).hypot(z - at[1]) as f32;
+        let around_pads = self
+            .pads
+            .iter()
+            .map(|at| crate::modern_weather::smooth(105.0, 165.0, away(at)));
+        let around_parts = self
+            .stands
+            .iter()
+            .map(|at| crate::modern_weather::smooth(45.0, 120.0, away(at)));
+        around_pads.chain(around_parts).fold(1.0, f32::min)
     }
 
     /// How the ground at `point` moves to meet the deck, and how fully (1 under
@@ -88,7 +116,15 @@ impl Grade {
         }
         let t = away / MARGIN;
         let weight = 1.0 - t * t * (3.0 - 2.0 * t);
-        Some((self.axes[1].map(|v| v * (LEVEL - height) * weight), weight))
+        let cut = self
+            .pads
+            .iter()
+            .map(|at| crate::modern_station::pad_cut((x - at[0]).hypot(z - at[1])))
+            .fold(0., f64::max);
+        Some((
+            self.axes[1].map(|v| v * (LEVEL - cut - height) * weight),
+            weight,
+        ))
     }
 
     /// Upper bound on the lift of a vertex in a tile's original bounding sphere.
@@ -99,7 +135,12 @@ impl Grade {
         if height.abs() > REACH + radius || outside(x, 0).hypot(outside(z, 1)) > MARGIN + radius {
             return 0.0;
         }
-        ((height - LEVEL).abs() + radius).min(REACH + LEVEL.abs())
+        let cut = if self.pads.is_empty() {
+            0.
+        } else {
+            crate::modern_station::pad_cut(0.)
+        };
+        ((height - LEVEL).abs() + radius).min(REACH + LEVEL.abs()) + cut
     }
 
     /// Points over the footprint to keep vegetation clear of the deck.
@@ -150,7 +191,13 @@ pub(super) fn merge(grades: &mut Vec<Grade>, found: Grade) -> bool {
         held.low = low;
         held.high = high;
     }
-    grown
+    // Camera-space conversion varies slightly between frames. Keep the first
+    // complete set so camera motion does not rebuild indexed ground tiles.
+    let new_pads = held.pads.is_empty() && !found.pads.is_empty();
+    if new_pads {
+        held.pads = found.pads;
+    }
+    grown || new_pads
 }
 
 #[cfg(test)]
@@ -158,6 +205,15 @@ mod tests {
     use super::*;
 
     const AXES: [Point; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    #[test]
+    fn pad_grading_lowers_only_the_visible_ground_around_the_deck() {
+        let grade = port().with_pads([[440., 0., 0.]].into_iter());
+        let (at_pad, _) = grade.lift([440., 0., 0.]).unwrap();
+        let (outside, _) = grade.lift([660., 0., 0.]).unwrap();
+        assert!((at_pad[1] - (LEVEL - 3.4)).abs() < 1.0e-9);
+        assert_eq!(outside[1], LEVEL);
+    }
 
     fn port() -> Grade {
         let parts = [[1_000.0, 0.0, 0.0], [-500.0, 0.0, -2_000.0]];

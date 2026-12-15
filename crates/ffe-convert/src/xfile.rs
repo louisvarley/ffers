@@ -637,6 +637,10 @@ fn sample_transform(mut local: Matrix, keys: &[AnimationKey], time: f32) -> Matr
             |q| {
                 let len = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0e-8);
                 let [w, x, y, z] = q.map(|v| v / len);
+                // A `.X` rotation key is the conjugate of the quaternion that gives
+                // the matching `FrameTransformMatrix`: read as it stands, every
+                // turned part swings the wrong way and leaves the model.
+                let w = -w;
                 [
                     1.0 - 2.0 * (y * y + z * z),
                     2.0 * (x * y + z * w),
@@ -1041,6 +1045,25 @@ AnimationSet {
             model.door_pose(1.0).corners(triangle).0[0],
             [14.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn a_rotation_key_matching_the_frame_leaves_the_mesh_where_it_is() {
+        // A quarter turn about Z, as the frame matrix and as the file's key.
+        let text = "xof 0303txt 0032
+Frame Leg {
+  FrameTransformMatrix { 0.0,1.0,0.0,0.0, -1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0;; }
+  Mesh { 3; 1.0;0.0;0.0;, 2.0;0.0;0.0;, 1.0;1.0;0.0;; 1; 3;0,1,2;; }
+}
+AnimationSet Gear { Animation { { Leg } AnimationKey { 0;1;0;4;0.70710678,0.0,0.0,-0.70710678;; } } }";
+        let model = read(text.as_bytes()).unwrap();
+        let triangle = &model.triangles[0];
+        let (posed, _) = model.door_pose(0.0).corners(triangle);
+        for (posed, rest) in posed.iter().zip(triangle.positions) {
+            for k in 0..3 {
+                assert!((posed[k] - rest[k]).abs() < 1.0e-4, "{posed:?} {rest:?}");
+            }
+        }
     }
 
     /// The same quad in binary tokens.

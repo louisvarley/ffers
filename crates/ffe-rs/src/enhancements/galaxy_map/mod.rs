@@ -83,9 +83,24 @@ pub struct EnhancedMap {
     /// The last course plotted, so pointing at a far star plots it once rather than every
     /// frame, and the click after it reuses it.
     course: std::cell::RefCell<Option<CourseMemo>>,
+    /// The projected dot list for one centre and zoom. At heavy zoom-out the
+    /// list walks dozens of sectors, so a still view reuses it.
+    plot_cache: std::cell::RefCell<Option<CachedPlots>>,
     /// The star the pointer has rested on and since when: the hover panel's text scrolls
     /// on this clock, which restarts whenever the pointer moves to another star.
     hover_since: Option<(u32, std::time::Instant)>,
+    /// The last inspected system's docking facilities, generated once per hover target.
+    hover_ports: Option<(u32, Option<PortCounts>)>,
+}
+
+/// A projected dot list and the view it belongs to.
+#[derive(Debug, Clone)]
+struct CachedPlots {
+    centre: [i32; 2],
+    zoom: u64,
+    /// The sorted codes always kept, so a new route stop or selection rebuilds.
+    keep: Vec<u32>,
+    plots: Vec<Plot>,
 }
 
 /// A plotted course and what it was plotted for.
@@ -95,6 +110,69 @@ struct CourseMemo {
     to: u32,
     reach: i32,
     result: Result<Vec<course::Stop>, course::CourseError>,
+}
+
+/// The most star dots the map keeps after merging. Beyond this the extra dots
+/// only add overdraw: at the farthest zoom-out the view spans dozens of sectors
+/// and thousands of stars land on the same few pixels.
+const MAX_DOTS: usize = 700;
+
+/// The dot cell for a zoom: every star at ordinary zoom, coarser squares as
+/// more of the galaxy comes into view.
+fn dot_cell(zoom: f64) -> i32 {
+    if zoom <= MIN_ZOOM * 2.0 {
+        8
+    } else if zoom <= DEFAULT_ZOOM / 2.0 {
+        4
+    } else if zoom < DEFAULT_ZOOM {
+        2
+    } else {
+        1
+    }
+}
+
+/// Keep the largest dot of each `cell` x `cell` square (the depth cue is the
+/// only thing that distinguishes stars that land on the same pixel).
+fn merge_plots(plots: &[Plot], cell: i32) -> Vec<Plot> {
+    if cell <= 1 {
+        return plots.to_vec();
+    }
+    let mut cells: std::collections::HashMap<(i32, i32), usize> = std::collections::HashMap::new();
+    let mut out: Vec<Plot> = Vec::with_capacity(plots.len());
+    for &plot in plots {
+        let key = (plot.x.div_euclid(cell), plot.y.div_euclid(cell));
+        match cells.get(&key) {
+            Some(&at) => {
+                if plot.size > out[at].size {
+                    out[at] = plot;
+                }
+            }
+            None => {
+                cells.insert(key, out.len());
+                out.push(plot);
+            }
+        }
+    }
+    out
+}
+
+/// Merge to the base cell, then widen it until the budget holds: a dense
+/// galaxy is drawn as a density map rather than one dot per star. The codes in
+/// `keep` (route stops and the selection) always keep a dot of their own, so
+/// they stay pickable even when a brighter neighbour shares their cell.
+fn merged_plots(plots: &[Plot], zoom: f64, keep: &std::collections::HashSet<u32>) -> Vec<Plot> {
+    let mut cell = dot_cell(zoom);
+    let mut out = merge_plots(plots, cell);
+    while out.len() > MAX_DOTS && cell < 24 {
+        cell += 2;
+        out = merge_plots(plots, cell);
+    }
+    for &plot in plots {
+        if keep.contains(&plot.code) && !out.iter().any(|kept| kept.code == plot.code) {
+            out.push(plot);
+        }
+    }
+    out
 }
 
 impl EnhancedMap {
@@ -109,7 +187,9 @@ impl EnhancedMap {
             selected: None,
             route: Vec::new(),
             course: std::cell::RefCell::default(),
+            plot_cache: std::cell::RefCell::default(),
             hover_since: None,
+            hover_ports: None,
         }
     }
 
@@ -212,6 +292,22 @@ impl EnhancedMap {
     /// Every star on the view, projected: those of every sector the view covers (the stars
     /// of a sector are generated once and kept).
     pub fn plots(&self, tables: &SectorTables) -> Vec<Plot> {
+        let keep: std::collections::HashSet<u32> = self
+            .route
+            .iter()
+            .map(|waypoint| waypoint.code)
+            .chain(self.selected.iter().map(|selected| selected.code))
+            .collect();
+        let mut keep_key: Vec<u32> = keep.iter().copied().collect();
+        keep_key.sort_unstable();
+        if let Some(cached) = self.plot_cache.borrow().as_ref() {
+            if cached.centre == self.centre
+                && cached.zoom == self.zoom.to_bits()
+                && cached.keep == keep_key
+            {
+                return cached.plots.clone();
+            }
+        }
         let half_width = (VIEW_CX / self.zoom) as i32 + 0x1_0000;
         let half_height = (VIEW_CY / self.zoom) as i32 + 0x1_0000;
         let sectors = |centre: i32, half: i32| {
@@ -255,6 +351,13 @@ impl EnhancedMap {
                 }
             }
         }
+        let out = merged_plots(&out, self.zoom, &keep);
+        *self.plot_cache.borrow_mut() = Some(CachedPlots {
+            centre: self.centre,
+            zoom: self.zoom.to_bits(),
+            keep: keep_key,
+            plots: out.clone(),
+        });
         out
     }
 
@@ -796,6 +899,8 @@ pub type RouteChecker<'a> = dyn Fn(&[(u32, [i32; 3])]) -> Result<RouteCheck, Rou
 pub struct SceneContext<'a> {
     pub sectors: &'a SectorTables<'a>,
     pub systems: Option<&'a ffe_core::galaxy::Tables<'a>>,
+    /// Local system data for the Modern planner's docking readout.
+    pub port_cache: Option<&'a ffe_content::VerifiedCache>,
     /// A system's name by its code.
     pub name_of: &'a dyn Fn(u32) -> Option<String>,
     /// A raw system string by its F830 selector (the description's source).
@@ -828,6 +933,38 @@ pub const HINT: [&str; 4] = [
 /// The hover line's colours for a populated and an unpopulated system.
 pub const POPULATED: u8 = 0x11;
 pub const UNPOPULATED: u8 = 0x10;
+
+#[derive(Debug, Clone, Copy)]
+struct PortCounts {
+    orbital: u8,
+    surface: u8,
+}
+
+impl PortCounts {
+    fn generate(cache: &ffe_content::VerifiedCache, plot: Plot) -> Option<Self> {
+        let entry =
+            crate::navigation::map_entry(cache, plot.code, plot.position, plot.kind).ok()?;
+        let tables =
+            ffe_core::galaxy::Tables::new(cache.asset("base:world/system-tables")?).ok()?;
+        let mut generator = ffe_core::sysgen::Generator::new(tables);
+        generator.generate(&entry.params).ok()?;
+        Some(Self {
+            orbital: generator.stations,
+            surface: generator.starports - generator.stations,
+        })
+    }
+
+    fn readout(self) -> String {
+        if self.orbital == 0 && self.surface == 0 {
+            "No docking ports".to_owned()
+        } else {
+            format!(
+                "Docking  {} orbital / {} surface",
+                self.orbital, self.surface
+            )
+        }
+    }
+}
 
 /// Build everything the screen draws of the enhanced map for this frame.
 pub fn scene(map: &mut EnhancedMap, ctx: &SceneContext<'_>) -> crate::screen::EnhancedGalaxy {
@@ -951,13 +1088,25 @@ pub fn scene(map: &mut EnhancedMap, ctx: &SceneContext<'_>) -> crate::screen::En
         || (Vec::new(), Vec::new()),
         |plot| hover_lines(&plot, map, &pairs, ctx),
     );
+    let hover_ports = hovered_plot.zip(ctx.port_cache).map(|(plot, cache)| {
+        if map.hover_ports.is_none_or(|(code, _)| code != plot.code) {
+            map.hover_ports = Some((plot.code, PortCounts::generate(cache, plot)));
+        }
+        let ports = map.hover_ports.and_then(|(_, ports)| ports);
+        ports.map_or_else(
+            || "Docking data unavailable".to_owned(),
+            PortCounts::readout,
+        )
+    });
     let legend: Vec<(u8, &'static str)> = vec![
         (FEDERATION, "Federation"),
         (EMPIRE, "Empire"),
         (ALLIANCE, "Alliance"),
         (INDEPENDENT, "Independent"),
     ];
+    let star_glow = dots.len() <= 400;
     crate::screen::EnhancedGalaxy {
+        star_glow,
         dots,
         labels,
         hovered: hovered_plot.map(|plot| (plot.x, plot.y, plot.size)),
@@ -973,6 +1122,7 @@ pub fn scene(map: &mut EnhancedMap, ctx: &SceneContext<'_>) -> crate::screen::En
         date: ctx.date.clone(),
         route_summary,
         hover,
+        hover_ports,
         hover_footer,
         hover_seconds,
         legend,
@@ -1159,14 +1309,24 @@ pub const HOVER_PAUSE_SECONDS: f64 = 2.0;
 pub const HOVER_PIXEL_SECONDS: f64 = 0.2;
 
 pub fn hover_panel(body: usize, footer: usize, available: usize, seconds: f64) -> PanelLayout {
+    hover_panel_at_row_height(body, footer, available, seconds, HOVER_ROW)
+}
+
+pub(crate) fn hover_panel_at_row_height(
+    body: usize,
+    footer: usize,
+    available: usize,
+    seconds: f64,
+    row_height: usize,
+) -> PanelLayout {
     let footer_px = if footer == 0 {
         0
     } else {
-        HOVER_GAP + footer * HOVER_ROW
+        HOVER_GAP + footer * row_height
     };
-    let room = available.saturating_sub(2 * HOVER_PAD + footer_px) / HOVER_ROW;
+    let room = available.saturating_sub(2 * HOVER_PAD + footer_px) / row_height;
     let shown = body.min(room.max(1));
-    let hidden = (body - shown) * HOVER_ROW;
+    let hidden = (body - shown) * row_height;
     let scroll = if hidden == 0 {
         0
     } else {
@@ -1181,7 +1341,7 @@ pub fn hover_panel(body: usize, footer: usize, available: usize, seconds: f64) -
     PanelLayout {
         shown,
         scroll,
-        height: 2 * HOVER_PAD + shown * HOVER_ROW + footer_px,
+        height: 2 * HOVER_PAD + shown * row_height + footer_px,
     }
 }
 
@@ -1397,6 +1557,64 @@ mod tests {
         map.pan_pixels(0.0, 10.0);
         assert_eq!(map.centre[0], before[0]);
         assert!(map.centre[1] > before[1], "up raises the galaxy's y");
+    }
+
+    #[test]
+    fn zooming_out_merges_stars_into_coarser_cells() {
+        assert_eq!(dot_cell(MAX_ZOOM), 1);
+        assert_eq!(dot_cell(DEFAULT_ZOOM), 1);
+        assert_eq!(dot_cell(DEFAULT_ZOOM / 2.0), 4);
+        assert_eq!(dot_cell(MIN_ZOOM * 2.0), 8);
+        assert_eq!(dot_cell(MIN_ZOOM), 8);
+    }
+
+    #[test]
+    fn merging_keeps_the_largest_dot_of_each_cell() {
+        let plot = |x, y, size| Plot {
+            code: (x as u32) << 8 | y as u32,
+            position: [0; 3],
+            x,
+            y,
+            size,
+            kind: 0,
+        };
+        let dots = [plot(0, 0, 1), plot(1, 1, 3), plot(2, 0, 2), plot(7, 7, 1)];
+        let merged = merge_plots(&dots, 3);
+        assert_eq!(merged.len(), 2);
+        // The three dots of the first cell become the size-3 one.
+        assert_eq!(merged[0].size, 3);
+        assert_eq!((merged[1].x, merged[1].y), (7, 7));
+        // A cell of one keeps every dot.
+        assert_eq!(merge_plots(&dots, 1).len(), 4);
+    }
+
+    #[test]
+    fn a_crowded_map_is_kept_within_the_dot_budget() {
+        // A dense field of dots, one logical pixel apart, as the farthest
+        // zoom-out draws the galaxy: the merge widens until the budget holds.
+        let dots: Vec<Plot> = (0..320 * 158)
+            .map(|i| Plot {
+                code: i,
+                position: [0; 3],
+                x: i as i32 % 320,
+                y: i as i32 / 320,
+                size: 1 + (i % 3) as i32,
+                kind: 0,
+            })
+            .collect();
+        let merged = merged_plots(&dots, MIN_ZOOM, &std::collections::HashSet::new());
+        assert!(merged.len() <= MAX_DOTS, "{}", merged.len());
+        assert!(merged.len() > 100, "{}", merged.len());
+        // At ordinary zoom every dot is kept.
+        assert_eq!(
+            merged_plots(&dots[..20], DEFAULT_ZOOM, &std::collections::HashSet::new()).len(),
+            20
+        );
+        // A route stop or the selection keeps its dot even when a larger
+        // neighbour shares its cell.
+        let keep: std::collections::HashSet<u32> = [dots[0].code].into();
+        let merged = merged_plots(&dots, MIN_ZOOM, &keep);
+        assert!(merged.iter().any(|plot| plot.code == dots[0].code));
     }
 
     #[test]

@@ -179,6 +179,25 @@ pub(crate) fn rockiness(p: [f32; 3]) -> f32 {
     smooth(0.29, 0.72, field)
 }
 
+/// How likely a scattered stone is: it follows the local stone field, the
+/// slope, and a rocky body, and wet ground keeps mostly to its rocky patches
+/// instead of spreading stones over lawns and fields.
+pub(crate) fn rock_chance(stone: f32, wet: f32, slope: f32, rocky: bool) -> f32 {
+    if !rocky && wet >= 0.35 {
+        return (0.015 + 0.24 * smooth(0.42, 0.87, stone).powi(2) + 0.10 * (1.0 - slope))
+            * (1.0 - 0.55 * wet);
+    }
+    let bare = (1.0 - 0.65 * wet).clamp(0.35, 1.0);
+    (0.015 + 0.55 * stone * stone + 0.10 * (1.0 - slope) + if rocky { 0.25 } else { 0.0 }) * bare
+}
+
+/// How likely a bush is: strongest round woodland edges, and only on ground
+/// wet enough to hold them.
+pub(crate) fn bush_chance(cover: f32, wet: f32) -> f32 {
+    let edge = 1.0 - (cover * 2.0 - 1.0).abs();
+    (0.14 + 0.60 * edge + 0.18 * cover) * wet
+}
+
 /// A unit icosphere, each level splitting every triangle in four.
 fn icosphere(level: u32) -> (Vec<[f32; 3]>, Vec<[usize; 3]>) {
     let t = (1.0 + 5.0f32.sqrt()) / 2.0;
@@ -438,6 +457,112 @@ pub fn bush(key: u32, height: f32, leaf: [f32; 3]) -> Vec<Face> {
         );
     }
     mesh.finish(true, random(key, 6, 2) * std::f32::consts::TAU)
+}
+
+/// A tuft of bent grass blades or a small rosette of broader leaves.
+pub(crate) fn ground_plant(key: u32, height: f32, colour: [f32; 3]) -> Vec<Face> {
+    let broadleaf = random(key, 0, 8) < 0.21;
+    let blades = if broadleaf { 6 } else { 9 };
+    tuft(key, height, colour, blades, broadleaf)
+}
+
+/// How much detail a grass tuft gets at a distance: real 3-D blades near, a
+/// clump of a few blades further, crossed cards at the edge of sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrassLod {
+    Blade,
+    Clump,
+    Card,
+}
+
+impl GrassLod {
+    /// The band `metres` from the eye falls in: 0 to 30 blades, 30 to 100
+    /// clumps, 100 to 250 cards, past that none (the ground shows alone).
+    pub fn at(metres: f32) -> Option<Self> {
+        match metres {
+            m if m < 30.0 => Some(Self::Blade),
+            m if m < 100.0 => Some(Self::Clump),
+            m if m < 250.0 => Some(Self::Card),
+            _ => None,
+        }
+    }
+}
+
+/// A grass tuft at one level of detail: the same key and height give the same
+/// silhouette, only simpler with distance.
+pub(crate) fn grass_tuft(key: u32, height: f32, colour: [f32; 3], lod: GrassLod) -> Vec<Face> {
+    match lod {
+        GrassLod::Blade => ground_plant(key, height, colour),
+        GrassLod::Clump => tuft(key, height, colour, 5, false),
+        GrassLod::Card => {
+            // Two crossed tapered cards: no thickness, but no hole either.
+            let mut faces = Vec::with_capacity(4);
+            for side in 0..2 {
+                let angle = side as f32 * std::f32::consts::FRAC_PI_2 + random(key, side, 1) * 0.6;
+                let (sin, cos) = angle.sin_cos();
+                let half = height * (0.26 + 0.16 * random(key, side, 2));
+                let top = height * (0.62 + 0.38 * random(key, side, 3));
+                let point = |out: f32, z: f32| [cos * out, sin * out, z];
+                let corners = [
+                    point(-half, -0.01),
+                    point(half, -0.01),
+                    point(half * 0.55, top),
+                    point(-half * 0.55, top),
+                ];
+                let albedo = colour.map(|v| v * (0.84 + 0.36 * random(key, side, 4)));
+                let normal = unit([-sin, cos, 0.35]);
+                for indices in [[0, 1, 2], [0, 2, 3]] {
+                    faces.push(Face {
+                        points: indices.map(|i| corners[i]),
+                        normals: [normal; 3],
+                        ao: indices.map(|k| if k < 2 { 0.72 } else { 1.0 }),
+                        albedo,
+                    });
+                }
+            }
+            faces
+        }
+    }
+}
+
+/// `blades` bent blades, each a base quad and a tip, in a ring round the root.
+fn tuft(key: u32, height: f32, colour: [f32; 3], blades: i32, broadleaf: bool) -> Vec<Face> {
+    let mut faces = Vec::with_capacity(blades as usize * 3);
+    for blade in 0..blades {
+        let angle = (blade as f32 + random(key, blade, 1)) * std::f32::consts::TAU / blades as f32;
+        let (sin, cos) = angle.sin_cos();
+        let tall = height * (0.44 + 0.56 * random(key, blade, 2));
+        let width = tall * if broadleaf { 0.19 } else { 0.070 };
+        let lean = tall * if broadleaf { 1.0 } else { 0.52 };
+        let root = tall * 0.08 * random(key, blade, 3);
+        let point = |out: f32, side: f32, z: f32| {
+            [
+                cos * (root + out) - sin * side,
+                sin * (root + out) + cos * side,
+                z,
+            ]
+        };
+        let base = width * if broadleaf { 0.36 } else { 0.65 };
+        let points = [
+            point(0.0, -base, -0.014),
+            point(0.0, base, -0.014),
+            point(lean * 0.36, -width, tall * 0.64),
+            point(lean * 0.36, width, tall * 0.64),
+            point(lean, 0.0, tall * if broadleaf { 0.78 } else { 1.0 }),
+        ];
+        let tint = 0.83 + 0.39 * random(key, blade, 4);
+        let albedo = colour.map(|v| v * tint);
+        let normal = unit([-cos * 0.42, -sin * 0.42, 0.91]);
+        for indices in [[0, 1, 3], [0, 3, 2], [2, 3, 4]] {
+            faces.push(Face {
+                points: indices.map(|k| points[k]),
+                normals: [normal; 3],
+                ao: indices.map(|k| if k < 2 { 0.68 } else { 1.0 }),
+                albedo,
+            });
+        }
+    }
+    faces
 }
 
 /// Dryland succulents range from low barrels to branched columns.
@@ -787,6 +912,49 @@ mod tests {
     }
 
     #[test]
+    fn stones_follow_rocky_ground_and_bushes_follow_wet_ground() {
+        let lawn = rock_chance(0.2, 0.8, 1.0, false);
+        let crag = rock_chance(0.8, 0.8, 1.0, false);
+        assert!(crag > lawn * 2.0, "lawn {lawn}, crag {crag}");
+        assert!(rock_chance(0.8, 0.0, 1.0, true) > crag);
+        assert!(bush_chance(0.5, 0.9) > bush_chance(0.5, 0.2));
+    }
+
+    #[test]
+    fn ground_plants_have_bent_blades_and_seeded_silhouettes() {
+        let colour = [0.14, 0.26, 0.08];
+        let grass = ground_plant(12, 0.5, colour);
+        assert_eq!(grass, ground_plant(12, 0.5, colour));
+        assert_ne!(grass, ground_plant(17, 0.5, colour));
+        let (low, high) = bounds(&grass);
+        assert!(low[2] < 0.0 && high[2] > 0.25 && high[2] <= 0.5);
+        assert!(high[0] - low[0] > 0.10 && high[1] - low[1] > 0.10);
+        assert!(grass.len() <= 27);
+    }
+
+    #[test]
+    fn grass_thins_out_with_distance() {
+        let colour = [0.2, 0.3, 0.1];
+        let blade = grass_tuft(12, 0.5, colour, GrassLod::Blade);
+        let clump = grass_tuft(12, 0.5, colour, GrassLod::Clump);
+        let card = grass_tuft(12, 0.5, colour, GrassLod::Card);
+        assert!(blade.len() > clump.len() && clump.len() > card.len());
+        assert!(card.len() <= 4, "{} faces", card.len());
+        assert_eq!(card, grass_tuft(12, 0.5, colour, GrassLod::Card));
+        for faces in [&blade, &clump, &card] {
+            let (low, high) = bounds(faces);
+            assert!(
+                low[2] >= -0.8 && high[2] > 0.2 && high[2] <= 0.5,
+                "{low:?} {high:?}"
+            );
+        }
+        assert_eq!(GrassLod::at(10.0), Some(GrassLod::Blade));
+        assert_eq!(GrassLod::at(50.0), Some(GrassLod::Clump));
+        assert_eq!(GrassLod::at(150.0), Some(GrassLod::Card));
+        assert_eq!(GrassLod::at(300.0), None);
+    }
+
+    #[test]
     fn rocks_sit_in_the_ground_and_trees_stand_on_it() {
         for key in 0..20 {
             let (low, high) = bounds(&rock(key, 2.0, STONE, 1));
@@ -905,7 +1073,7 @@ pub(crate) enum SceneryKind {
 impl Scenery {
     pub(crate) fn load(source: &crate::art_source::ArtSource) -> Self {
         let texture = |name: &str, id| {
-            let bytes = source.read(&format!("Scenery/{name}.png"))?;
+            let bytes = source.read(&format!("Scenery/textures/{name}/albedo.png"))?;
             let (width, height, rgba) = crate::ffed3d::decode_png(&bytes).ok()?;
             Some(ffe_render::ColourMap {
                 id,
@@ -917,8 +1085,8 @@ impl Scenery {
         let load = |name: &str, count| {
             (1..=count)
                 .filter_map(|index| {
-                    let path = format!("Scenery/{name}-{index}.x");
-                    let bytes = source.read(&path)?;
+                    let path = format!("Scenery/{name}-{index}");
+                    let bytes = source.scenery_mesh(&path)?;
                     match ffe_convert::xfile::read(&bytes) {
                         Ok(model) => scenery_mesh(&model).map(std::sync::Arc::new),
                         Err(error) => {
@@ -936,6 +1104,18 @@ impl Scenery {
             bushes: load("bush", 3),
             stones: load("rock", 8),
         }
+    }
+
+    /// The tree meshes (each one unit tall, standing on its own origin) and the plants picture
+    /// they wear, when the art has both.
+    pub(crate) fn trees(
+        &self,
+    ) -> Option<(
+        &[std::sync::Arc<ffe_render::StaticMesh>],
+        &ffe_render::ColourMap,
+    )> {
+        let plants = self.plants.as_ref()?;
+        (!self.trees.is_empty()).then_some((self.trees.as_slice(), plants))
     }
 
     pub(crate) fn maps(&self, maps: &mut Vec<ffe_render::ColourMap>) -> [Option<u32>; 2] {

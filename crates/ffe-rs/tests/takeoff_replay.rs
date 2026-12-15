@@ -237,7 +237,7 @@ fn replay_with(
     let mut reserve: Vec<(u64, u32)> = Vec::new();
     let ship = ship_stats.expect("ship statistics");
     NOW.with(|n| n.set(162));
-    reserve_state.player_events(events.advance(frame_tics()), 0x30, &ship, 0);
+    reserve_state.player_events(events.advance(frame_tics()), 0x30, &ship, 0, false);
     for frame in 163..=LAUNCH_FRAME + 1 {
         NOW.with(|n| n.set(frame));
         assert_eq!(events.advance(frame_tics()), 0);
@@ -399,7 +399,7 @@ fn replay_with(
         let due = events.advance(frame_tics());
         if due != 0 {
             let thrust = reserve_state.thrust_sum(model.thrust_words());
-            reserve_state.player_events(due, model.mode(), &ship, thrust);
+            reserve_state.player_events(due, model.mode(), &ship, thrust, false);
             // F1007 runs the AI states from the event, after the frame's flight step.
             if nav.autopilot_engaged() && nav.sequence.is_none() {
                 match nav.source_command(&cache, &mut model) {

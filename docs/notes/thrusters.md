@@ -218,6 +218,44 @@ advances it with its clock. In the viewer, **E** sets the engines (off, 2048,
 4095); the test inputs 5/9 put bit 15 in global 15, which ships read as
 reverse thrust (no glow).
 
+## Modern exhaust (engine states)
+
+The Modern renderer uses the model's thruster attachment points
+(A at the nozzle, B at the plume's end) to shade a tapered volume on a
+screen-space proxy. `engine_exhaust` in `crates/ffe-render/src/lib.rs`
+integrates the plume's light along the projected chord. `Plume.engine`
+(`ffe-rs/src/model_viewer.rs`, `Engine` in `ffe-render`) carries the state into
+`Flame.engine`. `Off` emits no light. `Generic` is the default for other glows.
+
+- **States** (`EngineState`): `Idle` (the round nozzle core: a faint internal
+  glow), `Low` (short, concentrated), `Full` (long, bright), `Boost` (rapid
+  expansion and more light), `Damaged` (irregular stutter, flicker and sparks),
+  `Manoeuvring` (a short burst, read from a shaft shorter than its width).
+  `plume()` derives the base state from the shape and global word 15;
+  `ship_flames::boost_flames` raises it to `Boost`, and `damage_flames` adds
+  damage and, past half the thrusters gone, the `Damaged` state.
+- **Shading**: a few 3-D noise samples down the ray through the cone give the
+  moving plasma. The Fresnel rim fades at the edge of the volume, and the
+  tail fades over the full state-dependent length. Normal thrust is blue.
+  Tab boost uses the orange and gold part of the blackbody gradient. The
+  boosters are the widest and brightest state, so their edge fades over more
+  of the radius with a held-back rim, and their quad reaches further out:
+  a soft halo rather than a hard outline. Shock diamonds appear only with
+  air, and small sparks ride the flow.
+- **Atmosphere**: `modern3d` takes the density from the local atmosphere shell
+  (`(1 - height)^2`) into `Engine.pressure`. Thick air shortens and broadens
+  the plume and adds shock diamonds and heat shimmer; vacuum keeps it long and
+  tight and draws only plasma and sparks. Heat shimmer changes the plume
+  itself. Background refraction is outside this pass.
+- **Light**: the additive plume lights the hull it covers, and a `LocalLight`
+  at the nozzle lights nearby lit faces in the same blue or orange palette.
+  HDR values feed the existing bloom.
+
+Tests: `crates/ffe-render/src/lib.rs` (`engine_levels_are_quantized_and_clamped`,
+`engine_plumes_brighten_with_their_state_and_reshape_in_air`, on a GPU) and
+`crates/ffe-rs/src/model_viewer.rs` (`plume_tests`, the state from shape and
+thrust).
+
 ## Not done
 
 - F1616 line rasterisation (F1803) and pixel-level comparison of the glows

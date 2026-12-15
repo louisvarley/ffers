@@ -5,16 +5,21 @@ use crate::modern_flora::{rockiness, terrain_noise};
 use crate::modern_weather::smooth;
 use ffe_render::GeologyKind;
 
-pub(super) const MAX_OFFSET: f32 = 1.2;
+pub(super) const MAX_OFFSET: f32 = 16.0;
 
 pub(super) fn enabled(model: u32, system_type: u16) -> bool {
     matches!(model, 118..=122 | 130 | 132 | 133) && !matches!(system_type, 9..=11)
 }
 
-pub(super) fn weight(clearance: f64, error: f64) -> f32 {
+pub(super) fn weight(clearance: f64, error: f64, airless: bool) -> f32 {
     // Use the conservative clearance so imperfect tile coverage cannot
     // introduce a raised surface at takeoff, landing, or during a cold view.
-    smooth(12.0, 36.0, (clearance - error) as f32) * (1.0 - smooth(280.0, 1600.0, clearance as f32))
+    let (near, far) = if airless {
+        (900.0, 6000.0)
+    } else {
+        (280.0, 1600.0)
+    };
+    smooth(12.0, 36.0, (clearance - error) as f32) * (1.0 - smooth(near, far, clearance as f32))
 }
 
 pub(super) fn offset(
@@ -23,24 +28,36 @@ pub(super) fn offset(
     slope: f32,
     kind: GeologyKind,
     seed: u16,
-    sites: &[Point],
+    exposure: f32,
 ) -> f32 {
-    let protection = sites.iter().fold(1.0_f32, |open, &site| {
-        open.min(smooth(
-            2500.0,
-            3200.0,
-            length(difference(point, site)) as f32,
-        ))
-    });
-    if protection == 0.0 {
+    if exposure == 0.0 {
         return 0.0;
     }
     let dusty = kind == GeologyKind::Dust;
-    let impact = crater(
+    let mut impact = crater(
         point.map(|v| v as f32 / 85.0),
         u32::from(seed) ^ 0x510e527f,
         if dusty { 0.07 } else { 0.30 },
     );
+    if kind == GeologyKind::Airless {
+        // Small pits and medium bowls pock the ground over the larger basins,
+        // so it reads as a moon's from close up and from orbit alike. The
+        // fine lattice shared with the material is deepened too.
+        impact *= 1.8;
+        for (spacing, depth, salt, density) in [
+            (26.0, 1.0, 0x1319_8a2e, 0.34),
+            (64.0, 2.4, 0x0370_7344, 0.27),
+            (260.0, 5.0, 0x9b05_688c, 0.30),
+            (740.0, 11.0, 0x1f83_d9ab, 0.21),
+        ] {
+            impact += depth
+                * crater(
+                    point.map(|v| (v / spacing) as f32),
+                    u32::from(seed) ^ salt,
+                    density,
+                );
+        }
+    }
     let stone = rockiness(wrapped);
     let outcrop = smooth(0.08, 0.36, terrain_noise(wrapped, 32)) * stone * 0.80;
     let dune = if dusty {
@@ -58,11 +75,22 @@ pub(super) fn offset(
     } else {
         0.0
     };
-    (impact + dune + outcrop).clamp(-MAX_OFFSET, MAX_OFFSET) * protection
+    (impact + dune + outcrop).clamp(-MAX_OFFSET, MAX_OFFSET) * exposure
+}
+
+pub(super) fn exposed(point: Point, sites: &[Point], kind: GeologyKind) -> f32 {
+    let (near, far) = if kind == GeologyKind::Airless {
+        (470.0, 820.0)
+    } else {
+        (2500.0, 3200.0)
+    };
+    sites.iter().fold(1.0_f32, |open, &site| {
+        open.min(smooth(near, far, length(difference(point, site)) as f32))
+    })
 }
 
 // The 85 m lattice uses the same centres, seed, and rim distortion as
-// impact_layer in the GPU material. Use only this local band for geometry.
+// impact_layer in the GPU material. Larger impacts use independent seeds.
 fn crater(p: [f32; 3], seed: u32, density: f32) -> f32 {
     let cell = p.map(|v| v.floor() as i32);
     let mut height = 0.0;
@@ -114,9 +142,11 @@ mod tests {
 
     #[test]
     fn relief_is_bounded_and_fades_at_contacts_and_ports() {
-        assert_eq!(weight(15.0, 4.0), 0.0);
-        assert_eq!(weight(70.0, 1.0), 1.0);
-        assert_eq!(weight(1600.0, 1.0), 0.0);
+        assert_eq!(weight(15.0, 4.0, true), 0.0);
+        assert_eq!(weight(70.0, 1.0, true), 1.0);
+        assert!(weight(1600.0, 1.0, true) > 0.9);
+        assert_eq!(weight(6000.0, 1.0, true), 0.0);
+        assert_eq!(weight(1600.0, 1.0, false), 0.0);
         let mut range = [0.0_f32; 2];
         for (x, z) in (0..1000)
             .step_by(8)
@@ -124,14 +154,36 @@ mod tests {
         {
             let point = [f64::from(x), 1_740_000.0, f64::from(z)];
             let phase = point.map(|v| v.rem_euclid(32768.0) as f32);
-            let sample = offset(point, phase, 0.0, GeologyKind::Airless, 230, &[]);
+            let sample = offset(point, phase, 0.0, GeologyKind::Airless, 230, 1.0);
             assert!(sample.abs() <= MAX_OFFSET);
+            let exposure = exposed(point, &[point], GeologyKind::Airless);
             assert_eq!(
-                offset(point, phase, 0.0, GeologyKind::Airless, 230, &[point]),
+                offset(point, phase, 0.0, GeologyKind::Airless, 230, exposure),
                 0.0
             );
             range = [range[0].min(sample), range[1].max(sample)];
         }
         assert!(range[0] < -0.2 && range[1] > 0.2, "{range:?}");
+    }
+
+    #[test]
+    fn airless_ground_is_pocked_with_small_craters() {
+        let sample = |x: f32, z: f32| {
+            let point = [f64::from(x), 1_740_000.0, f64::from(z)];
+            let phase = point.map(|v| v.rem_euclid(32768.0) as f32);
+            offset(point, phase, 0.0, GeologyKind::Airless, 230, 1.0)
+        };
+        // Half a metre apart: the wide layers are nearly flat at this scale,
+        // so each short dip between higher samples is a small impact's bowl.
+        let dips = (0..300)
+            .map(|row| {
+                let z = row as f32 * 2.0;
+                let line: Vec<f32> = (0..400).map(|k| sample(k as f32 * 0.5, z)).collect();
+                line.windows(9)
+                    .filter(|w| w[4] < w[0] && w[4] < w[8] && w[4] < -0.25)
+                    .count()
+            })
+            .sum::<usize>();
+        assert!(dips >= 20, "{dips} small dips");
     }
 }

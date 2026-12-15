@@ -37,10 +37,10 @@ app="$stage/ffers.app"
 rm -rf "$stage" "$dist/$name.zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/docs"
 
-cp target/release/ffe-launcher target/release/ffe-rs "$app/Contents/MacOS/"
-chmod +x "$app/Contents/MacOS/ffe-launcher" "$app/Contents/MacOS/ffe-rs"
-# The converted city models (ffe-tools pack-cities); not in the repository.
-if [ -f cities.bin ]; then cp cities.bin "$app/Contents/MacOS/"; else echo "warning: no cities.bin in this package" >&2; fi
+cp target/release/ffelauncher target/release/ffers "$app/Contents/MacOS/"
+chmod +x "$app/Contents/MacOS/ffelauncher" "$app/Contents/MacOS/ffers"
+# The art this project adds (assets), packed as asset.bin beside the game.
+cargo run --release --locked -q -p ffe-tools -- pack-assets --assets assets --out "$app/Contents/MacOS/asset.bin"
 
 # The icon: an .icns made from the launcher's PNG.
 iconset="$dist/ffers.iconset"
@@ -65,7 +65,7 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>CFBundleName</key><string>ffers</string>
     <key>CFBundleDisplayName</key><string>Frontier: First Encounters (ffe-rs)</string>
     <key>CFBundleIdentifier</key><string>io.github.louisvarley.ffers</string>
-    <key>CFBundleExecutable</key><string>ffe-launcher</string>
+    <key>CFBundleExecutable</key><string>ffelauncher</string>
     <key>CFBundleIconFile</key><string>ffers</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
@@ -91,7 +91,7 @@ ffe-rs $version (macOS)
        xattr -dr com.apple.quarantine /path/to/ffers.app
 2. In the launcher, choose the folder with your installed First Encounters (the floppy English 1.02
    or CD English 1.01 release). The launcher keeps its saves, recordings and music pack in
-   ~/Library/Application Support/ffe-rs, or beside ffers.app if that folder already holds a
+   ~/Library/Application Support/ffers, or beside ffers.app if that folder already holds a
    "game" or "saves" folder.
 3. Controls: docs/CONTROLS.md. The README explains the launcher and the enhancements.
 

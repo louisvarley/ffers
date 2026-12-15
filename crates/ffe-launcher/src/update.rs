@@ -6,13 +6,13 @@
 //! the request itself: no identifiers, no game information.
 //!
 //! * **Windows**: the `ffers-<tag>-Windows-x64.zip` is unpacked, every file in it is checked
-//!   against the `SHA256SUMS.txt` it carries and the program files are swapped in place. Only
-//!   program files are ever replaced (the executables, the licence texts and the documents).
-//!   `game`, `saves`, `recordings`, `FMVs`, the music pack and the player's settings are never
-//!   touched; a zip that lists one is refused. A running program cannot be deleted on Windows
-//!   but can be renamed, so each existing executable is renamed to `<name>.old` (removed the
-//!   next time the launcher starts) before the new one is written, and put back if anything
-//!   fails half way.
+//!   against the `SHA256SUMS.txt` it carries, and every file it ships is replaced, whatever its
+//!   type (programs, packs, documents). A file an earlier release shipped and this one does not
+//!   is deleted if unchanged. `game`, `saves`, `recordings`, `FMVs`, the music pack, the content
+//!   cache and the player's settings are the player's and are never written. A running program
+//!   cannot be deleted on Windows but can be renamed, so each file replaced is first renamed to
+//!   `<name>.old`, and put back if anything fails half way; the executables' copies are removed
+//!   the next time the launcher starts, the others at once.
 //! * **Linux**: the `ffers-<tag>-x86_64.AppImage` replaces the running AppImage file
 //!   (`$APPIMAGE`). It is downloaded beside it, checked against the release's `SHA256SUMS.txt`
 //!   and renamed over it; the running copy keeps working until the launcher restarts.
@@ -29,6 +29,10 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The error of a download the player stopped.
+pub const CANCELLED: &str = "Cancelled.";
 
 /// The GitHub repository releases are read from.
 pub const REPO: &str = "louisvarley/ffers";
@@ -75,13 +79,8 @@ impl Platform {
 /// Top-level names an update never writes, even if a zip lists them.
 const PROTECTED: [&str; 4] = ["game", "saves", "recordings", "fmvs"];
 /// File names an update never writes (the player's generated or chosen files).
-const PROTECTED_FILES: [&str; 5] = [
-    "music.bin",
-    "data.bin",
-    "assets.bin",
-    "launcher.cfg",
-    "config.cfg",
-];
+const PROTECTED_FILES: [&str; 4] = ["music.bin", "data.bin", "launcher.cfg", "config.cfg"];
+const SUMS: &str = "SHA256SUMS.txt";
 
 /// A release found on GitHub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +92,8 @@ pub struct Release {
     pub page: String,
     /// This platform's package download address, when the release has one.
     pub asset_url: Option<String>,
+    /// That package's size in bytes, when GitHub says.
+    pub asset_size: Option<u64>,
     /// The release's `SHA256SUMS.txt` (the checksum of every download), when it has one.
     pub sums_url: Option<String>,
     pub notes: String,
@@ -165,6 +166,13 @@ pub fn parse_release_for(json: &str, platform: Option<Platform>) -> Result<Relea
         .find(|(name, _)| name.starts_with(ASSET_PREFIX))
         .or_else(|| packages.first())
         .map(|(_, url)| url.clone());
+    let asset_size = value["assets"].as_array().and_then(|assets| {
+        assets
+            .iter()
+            .find(|asset| asset["browser_download_url"].as_str() == asset_url.as_deref())
+            .and_then(|asset| asset["size"].as_u64())
+            .filter(|size| *size > 0)
+    });
     Ok(Release {
         page: value["html_url"]
             .as_str()
@@ -177,6 +185,7 @@ pub fn parse_release_for(json: &str, platform: Option<Platform>) -> Result<Relea
         tag,
         version,
         asset_url,
+        asset_size,
         sums_url,
     })
 }
@@ -231,6 +240,8 @@ pub fn fetch_latest() -> Result<Release, String> {
 /// One line of `SHA256SUMS.txt`: the hash and the relative path.
 fn parse_sums(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut entries = Vec::new();
+    // Windows PowerShell 5.1 writes the list with a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let (hash, path) = line
             .split_once(char::is_whitespace)
@@ -247,30 +258,23 @@ fn parse_sums(text: &str) -> Result<Vec<(String, String)>, String> {
     Ok(entries)
 }
 
-/// Whether `path` (as `SHA256SUMS.txt` writes it, with `/`) may be installed: a plain
-/// relative path that stays inside the install folder and is not the player's data.
+/// Whether `path` (as `SHA256SUMS.txt` writes it, with `/`) is a plain relative path that
+/// stays inside the install folder.
+fn inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\\')
+        && !path.contains(':')
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// Whether an update may write or delete `path`: inside the folder and not the player's own.
 fn installable(path: &str) -> bool {
-    if path.is_empty() || path.contains('\\') || path.contains(':') {
-        return false;
-    }
-    let relative = Path::new(path);
-    if relative
-        .components()
-        .any(|part| !matches!(part, Component::Normal(_)))
-    {
-        return false;
-    }
-    let first = path
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let name = path
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    !PROTECTED.contains(&first.as_str()) && !PROTECTED_FILES.contains(&name.as_str())
+    let lower = path.to_ascii_lowercase();
+    let first = lower.split('/').next().unwrap_or_default();
+    let name = lower.rsplit('/').next().unwrap_or_default();
+    inside(path) && !PROTECTED.contains(&first) && !PROTECTED_FILES.contains(&name)
 }
 
 fn sha256_of(path: &Path) -> Result<String, String> {
@@ -281,21 +285,23 @@ fn sha256_of(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// Check the unpacked package in `staged` and copy its files into `install`.
+/// Check the unpacked package in `staged` and bring `install` up to it.
 ///
-/// Every file the checksum list names must exist and match, every path must be installable, and
-/// no other file may be in the package. Existing executables are renamed to `.old` first;
-/// on any error the renamed files are put back and the files already written are removed.
-/// Returns the paths installed.
+/// Every file the checksum list names must exist and match, every path must stay inside the
+/// folder, and no other file may be in the package. Every shipped file is replaced; a listed
+/// file that is the player's own is left alone. A file replaced is first renamed to `.old`;
+/// on any error those are put back and the files written are removed. The checksum list is
+/// installed too, so that the next update can delete what this release shipped and it does
+/// not. Returns the paths installed.
 pub fn install_staged(staged: &Path, install: &Path) -> Result<Vec<String>, String> {
-    let sums_text = std::fs::read_to_string(staged.join("SHA256SUMS.txt"))
+    let sums_text = std::fs::read_to_string(staged.join(SUMS))
         .map_err(|_| "The package has no SHA256SUMS.txt.".to_owned())?;
     let entries = parse_sums(&sums_text)?;
     // Refuse anything unexpected before touching the install folder.
     for (hash, path) in &entries {
-        if !installable(path) {
+        if !inside(path) {
             return Err(format!(
-                "The package lists a file that is not installed: {path}"
+                "The package lists a file outside its folder: {path}"
             ));
         }
         let source = staged.join(path);
@@ -313,30 +319,41 @@ pub fn install_staged(staged: &Path, install: &Path) -> Result<Vec<String>, Stri
     collect_files(staged, staged, &mut stray);
     if let Some(extra) = stray
         .iter()
-        .find(|path| path.as_str() != "SHA256SUMS.txt" && !listed.contains(&path.as_str()))
+        .find(|path| path.as_str() != SUMS && !listed.contains(&path.as_str()))
     {
         return Err(format!(
             "The package holds a file its checksum list omits: {extra}"
         ));
     }
 
+    // What the installed version says it shipped, read before it is replaced.
+    let previous = std::fs::read_to_string(install.join(SUMS))
+        .ok()
+        .and_then(|text| parse_sums(&text).ok())
+        .unwrap_or_default();
+    let shipped: Vec<&str> = listed
+        .iter()
+        .copied()
+        .filter(|path| installable(path))
+        .collect();
+
     let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut written: Vec<PathBuf> = Vec::new();
     let mut result = Ok(());
-    for (_, path) in &entries {
+    for path in shipped.iter().copied().chain([SUMS]) {
         let destination = install.join(path);
         let step = (|| -> Result<(), String> {
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
             }
-            if destination.is_file() && is_program(&destination) {
+            if destination.is_file() {
                 let old = old_name(&destination);
                 let _ = std::fs::remove_file(&old);
                 std::fs::rename(&destination, &old).map_err(|e| format!("{path}: {e}"))?;
                 renamed.push((old, destination.clone()));
             }
-            std::fs::copy(staged.join(path), &destination).map_err(|e| format!("{path}: {e}"))?;
             written.push(destination.clone());
+            std::fs::copy(staged.join(path), &destination).map_err(|e| format!("{path}: {e}"))?;
             Ok(())
         })();
         if let Err(error) = step {
@@ -355,7 +372,23 @@ pub fn install_staged(staged: &Path, install: &Path) -> Result<Vec<String>, Stri
             "The update could not be installed and was undone: {error}"
         ));
     }
-    Ok(entries.into_iter().map(|(_, path)| path).collect())
+    // A running program stays locked until the launcher next starts.
+    for (old, destination) in &renamed {
+        if !is_program(destination) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    for (hash, path) in &previous {
+        let still_shipped = listed.iter().any(|new| new.eq_ignore_ascii_case(path));
+        if still_shipped || !installable(path) {
+            continue;
+        }
+        let file = install.join(path);
+        if sha256_of(&file).is_ok_and(|now| now == *hash) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    Ok(shipped.into_iter().map(str::to_owned).collect())
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -405,6 +438,17 @@ pub fn remove_leftovers(install: &Path) {
             if name.ends_with(".exe.old") || name.ends_with(".dll.old") {
                 let _ = std::fs::remove_file(path);
             }
+        }
+    }
+}
+
+/// Delete the retired `assets.bin` from the program's folder and the player's (`root`),
+/// but only once the pack that replaced it is beside the program.
+pub fn remove_legacy_pack(install: &Path, root: &Path) {
+    use ffe_content::art_pack::{LEGACY_PACK_FILE, PACK_FILE};
+    if install.join(PACK_FILE).is_file() {
+        for folder in [install, root] {
+            let _ = std::fs::remove_file(folder.join(LEGACY_PACK_FILE));
         }
     }
 }
@@ -459,22 +503,36 @@ pub fn relaunch_path(install: &Path) -> Option<PathBuf> {
     Some(install.join(exe.file_name()?))
 }
 
-/// Download `release`'s package for this platform, check it and install it.
+/// A package's size when GitHub gave none, for the progress bar.
+const USUAL_PACKAGE_BYTES: u64 = 75_000_000;
+
+/// Download `release`'s package for this platform, check it and install it,
+/// reporting the download from 0 to 1. Setting `cancel` stops the download.
 /// Returns the number of files written.
-pub fn download_and_install(release: &Release, install: &Path) -> Result<usize, String> {
+pub fn download_and_install<F>(
+    release: &Release,
+    install: &Path,
+    progress: F,
+    cancel: &AtomicBool,
+) -> Result<usize, String>
+where
+    F: Fn(f32) + Send + Clone + 'static,
+{
     let url = release
         .asset_url
         .as_deref()
         .ok_or("This release has no package for this system.")?;
+    let size = release.asset_size.unwrap_or(USUAL_PACKAGE_BYTES);
+    let fetch = |url: &str, to: &Path| download_with_progress(url, to, size, progress, cancel);
     match Platform::current() {
-        Some(Platform::Windows) => install_windows(url, install),
+        Some(Platform::Windows) => install_windows(url, install, fetch),
         Some(Platform::Linux) => {
             let target = appimage_path().ok_or("This launcher is not running from an AppImage.")?;
-            install_appimage(release, url, &target).map(|()| 1)
+            install_appimage(release, url, &target, fetch).map(|()| 1)
         }
         Some(Platform::MacOs) => {
             let bundle = running_bundle().ok_or("This launcher is not running from ffers.app.")?;
-            install_bundle(release, url, &bundle).map(|()| 1)
+            install_bundle(release, url, &bundle, fetch).map(|()| 1)
         }
         None => Err("Updates are not available on this system.".to_owned()),
     }
@@ -516,6 +574,7 @@ pub(super) fn download_with_progress<F>(
     to: &Path,
     expected_bytes: u64,
     progress: F,
+    cancel: &AtomicBool,
 ) -> Result<(), String>
 where
     F: Fn(f32) + Send + Clone + 'static,
@@ -570,6 +629,12 @@ where
     });
     let mut last_percent = -1_i32;
     let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(CANCELLED.to_owned());
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
@@ -624,13 +689,17 @@ fn hash_for(sums_text: &str, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("SHA256SUMS.txt does not list {name}."))
 }
 
-fn install_windows(url: &str, install: &Path) -> Result<usize, String> {
+fn install_windows(
+    url: &str,
+    install: &Path,
+    fetch: impl FnOnce(&str, &Path) -> Result<(), String>,
+) -> Result<usize, String> {
     let work = std::env::temp_dir().join(format!("ffe-rs-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let outcome = (|| -> Result<usize, String> {
         let zip = work.join("update.zip");
-        download(url, &zip)?;
+        fetch(url, &zip)?;
         let unpacked = work.join("unpacked");
         unpack(&zip, &unpacked)?;
         let package = package_folder(&unpacked)?;
@@ -641,7 +710,12 @@ fn install_windows(url: &str, install: &Path) -> Result<usize, String> {
 }
 
 /// Replace the running AppImage `target` with the release's.
-fn install_appimage(release: &Release, url: &str, target: &Path) -> Result<(), String> {
+fn install_appimage(
+    release: &Release,
+    url: &str,
+    target: &Path,
+    fetch: impl FnOnce(&str, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     // Beside the target, so the final rename never crosses a file system.
     let staged = old_name_with(target, ".update");
     let work = std::env::temp_dir().join(format!("ffe-rs-update-{}", std::process::id()));
@@ -650,7 +724,7 @@ fn install_appimage(release: &Release, url: &str, target: &Path) -> Result<(), S
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let outcome = (|| -> Result<(), String> {
         let hash = listed_hash(release, url, &work)?;
-        download(url, &staged)?;
+        fetch(url, &staged)?;
         replace_program(&staged, target, &hash)
     })();
     let _ = std::fs::remove_file(&staged);
@@ -680,7 +754,12 @@ fn replace_program(new: &Path, target: &Path, hash: &str) -> Result<(), String> 
 }
 
 /// Replace the app bundle `bundle` with the one in the release's zip.
-fn install_bundle(release: &Release, url: &str, bundle: &Path) -> Result<(), String> {
+fn install_bundle(
+    release: &Release,
+    url: &str,
+    bundle: &Path,
+    fetch: impl FnOnce(&str, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = bundle.parent().ok_or("The app has no folder.")?;
     // Beside the bundle, so the swap is a rename on one file system.
     let work = parent.join(format!(".ffers-update-{}", std::process::id()));
@@ -694,7 +773,7 @@ fn install_bundle(release: &Release, url: &str, bundle: &Path) -> Result<(), Str
     let outcome = (|| -> Result<(), String> {
         let hash = listed_hash(release, url, &work)?;
         let zip = work.join("update.zip");
-        download(url, &zip)?;
+        fetch(url, &zip)?;
         if sha256_of(&zip)? != hash.to_ascii_lowercase() {
             return Err("The download does not match its checksum; it is damaged.".to_owned());
         }
@@ -806,10 +885,7 @@ mod tests {
     fn a_compress_archive_zip_unpacks() {
         let work = tempfile::tempdir().unwrap();
         let source = work.path().join("some package");
-        package(
-            &source,
-            &[("ffe-rs.exe", b"program"), ("docs/a.md", b"doc")],
-        );
+        package(&source, &[("ffers.exe", b"program"), ("docs/a.md", b"doc")]);
         let zip = work.path().join("made by powershell.zip");
         let made = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command"])
@@ -833,12 +909,12 @@ mod tests {
         let staged = package_folder(&into).unwrap();
         let install = work.path().join("install");
         std::fs::create_dir_all(install.join("saves")).unwrap();
-        std::fs::write(install.join("ffe-rs.exe"), b"old").unwrap();
+        std::fs::write(install.join("ffers.exe"), b"old").unwrap();
         std::fs::write(install.join("saves").join("config.cfg"), b"mine").unwrap();
         let files = install_staged(&staged, &install).unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(
-            std::fs::read(install.join("ffe-rs.exe")).unwrap(),
+            std::fs::read(install.join("ffers.exe")).unwrap(),
             b"program"
         );
         assert_eq!(
@@ -864,7 +940,7 @@ mod tests {
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
             for (name, bytes) in [
-                ("some package/ffe-rs.exe", &b"program"[..]),
+                ("some package/ffers.exe", &b"program"[..]),
                 ("some package/docs/a.md", b"doc"),
             ] {
                 writer.start_file(name, options).unwrap();
@@ -875,7 +951,7 @@ mod tests {
         let into = work.path().join("unpacked here");
         unpack(&zip, &into).unwrap();
         assert_eq!(
-            std::fs::read(into.join("some package").join("ffe-rs.exe")).unwrap(),
+            std::fs::read(into.join("some package").join("ffers.exe")).unwrap(),
             b"program"
         );
         // A missing zip is an error, not a silent success.
@@ -928,7 +1004,9 @@ mod tests {
 
     #[test]
     fn only_plain_program_paths_are_installable() {
-        assert!(installable("ffe-rs.exe"));
+        assert!(installable("ffers.exe"));
+        assert!(installable("asset.bin"));
+        assert!(installable("any-new-pack.bin"));
         assert!(installable("docs/CONTROLS.md"));
         assert!(!installable("../evil.exe"));
         assert!(!installable("/etc/passwd"));
@@ -947,15 +1025,15 @@ mod tests {
         package(
             &staged,
             &[
-                ("ffe-rs.exe", b"new game"),
-                ("ffe-launcher.exe", b"new launcher"),
+                ("ffers.exe", b"new game"),
+                ("ffelauncher.exe", b"new launcher"),
                 ("docs/CONTROLS.md", b"new controls"),
             ],
         );
         std::fs::create_dir_all(install.join("saves")).unwrap();
         std::fs::create_dir_all(install.join("game")).unwrap();
-        std::fs::write(install.join("ffe-rs.exe"), b"old game").unwrap();
-        std::fs::write(install.join("ffe-launcher.exe"), b"old launcher").unwrap();
+        std::fs::write(install.join("ffers.exe"), b"old game").unwrap();
+        std::fs::write(install.join("ffelauncher.exe"), b"old launcher").unwrap();
         std::fs::write(install.join("saves/config.cfg"), b"mine").unwrap();
         std::fs::write(install.join("game/FIRSTENC.EXE"), b"original").unwrap();
         std::fs::write(install.join("music.bin"), b"music").unwrap();
@@ -963,11 +1041,11 @@ mod tests {
         let files = install_staged(&staged, &install).unwrap();
         assert_eq!(files.len(), 3);
         assert_eq!(
-            std::fs::read(install.join("ffe-rs.exe")).unwrap(),
+            std::fs::read(install.join("ffers.exe")).unwrap(),
             b"new game"
         );
         assert_eq!(
-            std::fs::read(install.join("ffe-rs.exe.old")).unwrap(),
+            std::fs::read(install.join("ffers.exe.old")).unwrap(),
             b"old game"
         );
         assert_eq!(
@@ -984,8 +1062,69 @@ mod tests {
         );
         assert_eq!(std::fs::read(install.join("music.bin")).unwrap(), b"music");
         remove_leftovers(&install);
-        assert!(!install.join("ffe-rs.exe.old").exists());
-        assert!(!install.join("ffe-launcher.exe.old").exists());
+        assert!(!install.join("ffers.exe.old").exists());
+        assert!(!install.join("ffelauncher.exe.old").exists());
+    }
+
+    #[test]
+    fn the_retired_pack_goes_only_once_the_new_one_is_there() {
+        let work = tempfile::tempdir().unwrap();
+        let (install, root) = (work.path().join("program"), work.path().join("player"));
+        for folder in [&install, &root] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("assets.bin"), b"old").unwrap();
+        }
+        remove_legacy_pack(&install, &root);
+        assert!(install.join("assets.bin").is_file());
+        assert!(root.join("assets.bin").is_file());
+        std::fs::write(install.join("asset.bin"), b"new").unwrap();
+        remove_legacy_pack(&install, &root);
+        assert!(!install.join("assets.bin").exists());
+        assert!(!root.join("assets.bin").exists());
+        assert!(install.join("asset.bin").is_file());
+    }
+
+    #[test]
+    fn every_shipped_file_is_replaced_and_dropped_ones_are_removed() {
+        let work = tempfile::tempdir().unwrap();
+        let install = work.path().join("install");
+        let first = work.path().join("first");
+        package(
+            &first,
+            &[
+                ("asset.bin", b"art 1"),
+                ("old-pack.bin", b"dropped"),
+                ("docs/kept-by-player.md", b"as shipped"),
+            ],
+        );
+        install_staged(&first, &install).unwrap();
+        std::fs::write(install.join("docs/kept-by-player.md"), b"my notes").unwrap();
+
+        let second = work.path().join("second");
+        package(
+            &second,
+            &[
+                ("asset.bin", b"art 2"),
+                ("new-folder/new.bin", b"new"),
+                ("game/readme.txt", b"x"),
+            ],
+        );
+        let files = install_staged(&second, &install).unwrap();
+        assert_eq!(files, ["asset.bin", "new-folder/new.bin"]);
+        assert_eq!(std::fs::read(install.join("asset.bin")).unwrap(), b"art 2");
+        assert_eq!(
+            std::fs::read(install.join("new-folder/new.bin")).unwrap(),
+            b"new"
+        );
+        assert!(!install.join("asset.bin.old").exists());
+        assert!(!install.join("old-pack.bin").exists());
+        // Changed since it was shipped, so it is left; the player's folder is never written.
+        assert!(install.join("docs/kept-by-player.md").is_file());
+        assert!(!install.join("game").exists());
+        assert_eq!(
+            std::fs::read(install.join("SHA256SUMS.txt")).unwrap(),
+            std::fs::read(second.join("SHA256SUMS.txt")).unwrap()
+        );
     }
 
     #[test]
@@ -993,37 +1132,43 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let install = work.path().join("install");
         std::fs::create_dir_all(&install).unwrap();
-        std::fs::write(install.join("ffe-rs.exe"), b"old game").unwrap();
+        std::fs::write(install.join("ffers.exe"), b"old game").unwrap();
 
         // A file whose bytes do not match its checksum.
         let damaged = work.path().join("damaged");
-        package(&damaged, &[("ffe-rs.exe", b"new game")]);
-        std::fs::write(damaged.join("ffe-rs.exe"), b"tampered").unwrap();
+        package(&damaged, &[("ffers.exe", b"new game")]);
+        std::fs::write(damaged.join("ffers.exe"), b"tampered").unwrap();
         let error = install_staged(&damaged, &install).unwrap_err();
         assert!(error.contains("checksum"), "{error}");
 
-        // A package that lists a player's folder.
+        // A package that lists a path out of its folder.
         let unsafe_package = work.path().join("unsafe");
-        package(&unsafe_package, &[("game/FIRSTENC.EXE", b"x")]);
-        assert!(install_staged(&unsafe_package, &install).is_err());
+        std::fs::create_dir_all(&unsafe_package).unwrap();
+        std::fs::write(
+            unsafe_package.join("SHA256SUMS.txt"),
+            format!("{}  ../evil.exe\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let error = install_staged(&unsafe_package, &install).unwrap_err();
+        assert!(error.contains("outside"), "{error}");
 
         // A package with a file its checksum list leaves out.
         let stray = work.path().join("stray");
-        package(&stray, &[("ffe-rs.exe", b"new game")]);
+        package(&stray, &[("ffers.exe", b"new game")]);
         std::fs::write(stray.join("extra.exe"), b"x").unwrap();
         assert!(install_staged(&stray, &install).is_err());
 
         // No checksum list at all.
         let bare = work.path().join("bare");
         std::fs::create_dir_all(&bare).unwrap();
-        std::fs::write(bare.join("ffe-rs.exe"), b"x").unwrap();
+        std::fs::write(bare.join("ffers.exe"), b"x").unwrap();
         assert!(install_staged(&bare, &install).is_err());
 
         assert_eq!(
-            std::fs::read(install.join("ffe-rs.exe")).unwrap(),
+            std::fs::read(install.join("ffers.exe")).unwrap(),
             b"old game"
         );
-        assert!(!install.join("ffe-rs.exe.old").exists());
+        assert!(!install.join("ffers.exe.old").exists());
     }
 
     #[test]
@@ -1031,15 +1176,15 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let (staged, install) = (work.path().join("staged"), work.path().join("install"));
         // `docs` is a file in the install folder, so writing docs/x.md fails after
-        // ffe-rs.exe has been replaced.
-        package(&staged, &[("ffe-rs.exe", b"new"), ("docs/x.md", b"doc")]);
+        // ffers.exe has been replaced.
+        package(&staged, &[("ffers.exe", b"new"), ("docs/x.md", b"doc")]);
         std::fs::create_dir_all(&install).unwrap();
-        std::fs::write(install.join("ffe-rs.exe"), b"old").unwrap();
+        std::fs::write(install.join("ffers.exe"), b"old").unwrap();
         std::fs::write(install.join("docs"), b"not a folder").unwrap();
         let error = install_staged(&staged, &install).unwrap_err();
         assert!(error.contains("undone"), "{error}");
-        assert_eq!(std::fs::read(install.join("ffe-rs.exe")).unwrap(), b"old");
-        assert!(!install.join("ffe-rs.exe.old").exists());
+        assert_eq!(std::fs::read(install.join("ffers.exe")).unwrap(), b"old");
+        assert!(!install.join("ffers.exe.old").exists());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! On Windows, give `ffe-launcher.exe` its icon and version details. A
+//! On Windows, give `ffelauncher.exe` its icon and version details. A
 //! missing resource compiler only loses the icon; it never fails the build.
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
