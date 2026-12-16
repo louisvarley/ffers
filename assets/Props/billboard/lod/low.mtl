@@ -1,0 +1,43 @@
+newmtl Bilbord_Skin1
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.080001 0.070038 0.029687
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Bump F:\\Magazin\\Magazin\\Props Scethfab\\Bilbord\\Fbx\\Textures\\Skin1\\PBR-MetalRoungh\\Bildbord_Scin1_Normal_OpenGL.png
+
+newmtl Dekal_image_A
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.081568 0.109888 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd Hud\\dbmQgn.jpg
+
+newmtl Dekal_image_B
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.220919 0.508591
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd Hud\\thumb-1920-116437.jpg
+
+newmtl Dekal_image_C
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.128352 0.800000 0.155972
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd Hud\\vid-kartinka-stil-molniya.jpg

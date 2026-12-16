@@ -1,0 +1,17 @@
+low_mesh = "lod/low.obj"
+placement = [2.170845, 6.100000, 0.000000]
+mesh = "mesh.obj"
+source_textures = [
+  "Textures-1/Others_BaseColor.png",
+  "Textures-1/Others_BaseColor_Blue.png",
+  "Textures-1/Others_BaseColor_Green.png",
+  "Textures-1/Others_Metallic.png",
+  "Textures-1/Others_Normal.png",
+  "Textures-1/Others_Roughness.png",
+  "Textures-1/Structure_BaseColor.png",
+  "Textures-1/Structure_BaseColor_Blue.png",
+  "Textures-1/Structure_BaseColor_Green.png",
+  "Textures-1/Structure_Metallic.png",
+  "Textures-1/Structure_Normal.png",
+  "Textures-1/Structure_Roughness.png",
+]

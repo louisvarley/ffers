@@ -1,0 +1,4 @@
+low_mesh = "lod/low.obj"
+placement = [6.759161, 6.742465, 0.000000]
+mesh = "mesh.obj"
+library = "storage-tanks"

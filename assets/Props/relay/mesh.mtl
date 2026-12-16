@@ -1,0 +1,12 @@
+# Blender 5.3.1 MTL File: 'None'
+# www.blender.org
+
+newmtl Cliffs_BuildingA_Mat
+Ns 92.747940
+Ka 0.981818 0.981818 0.981818
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.500000
+d 1.000000
+illum 3
+map_Kd T_Cliffs_BuildingA_D.png

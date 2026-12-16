@@ -1,0 +1,59 @@
+newmtl Ladder_White
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/bf063a96ccb7f7a2a7a4861164f2cbb5d4e2924e4c5d0cada965ac38c2b08d8d.png
+map_Ns ../_sources/packed/5d99a1f2e7acf2939a47c6af25459a963acf9ae9dfe46a2aea5cc73ee367df22.png
+map_refl ../_sources/packed/bddfc50e1beb90cdf2da30537b389f0deb57b81b7bf1c8d5cfaa08aab05a4aa2.png
+map_Bump ../_sources/packed/6261ea2e55ac5703d786a4a1b4d76663ea5bd25cadfcb991e83fc830ab5b3642.png
+
+newmtl Metal_Support_White
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/6b59f62c69bb5d7091ce92a644a102859ad0f347b819e32ef76a111cb67edbfe.png
+map_Ns ../_sources/packed/ce18ab5739cd308b468a47f5910fc8b468e57121ab0fbb5c9dbb393b874ea3e5.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/e8fd088a157e4d15cea70f5809533e103b27d561b06fe14593ec1f67fa51b21b.png
+
+newmtl Open_Valve_White
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/fd8af20396b708195e899df9dd02af43232276f9e1ba1117973ebe43b5689213.png
+map_Ns ../_sources/packed/a40cf7679eee7df06c8c10f522f6d54a4bbf5970fdff08ac63dd1b155f8d03eb.png
+map_refl ../_sources/packed/0bf8a9d2db54e7dc4ca85bb9eb8a47c1dbb95c4f5e09df4ce9d5531e4b949af9.png
+map_Bump ../_sources/packed/1e11e1670a4faa2a5d2628d0941f27d492c638bd3d7e9b22867b508e64837fbe.png
+
+newmtl Outlet_Pipe_White
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/fb0b9cef0fc017f1fd054924379df0d209cf6de01cf89542d571c43027b19393.png
+map_Ns ../_sources/packed/a4b81fb011e98d5971b2ea0db57d9b840afca56f83125bdcc010bf387423fe58.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/622ce5d532b7b085d742293184e854c0421bdc12ec871615472fa36b128eb604.png
+
+newmtl Vertical_Tank_White
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/4bb7b77b6e525473262d2ba989c08ba5da5ce42118d5b37a83e4ed09b4781f24.png
+map_Ns ../_sources/packed/3702774d074c440c7dfc6b506926d3bad6067610c164194059a8bb166834be45.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/b0ceb88968c98807834424b24e941b4a60a5a04c06258c22ff1119cd4693f735.png

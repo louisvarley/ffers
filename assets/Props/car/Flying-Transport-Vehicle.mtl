@@ -1,0 +1,17 @@
+# Blender MTL File: '6Pack - of CyberCars.blend'
+# Material Count: 1
+
+newmtl Flying_Transport_Vehicle
+Ns 417.639996
+Ka 1.000000 1.000000 1.000000
+Kd 0.420025 0.420025 0.420025
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 3
+# unresolved in the repo (texture not present): map_Bump C:\\Users\\RTEK\\Desktop\\Side Projects\\6-Pack project\\Aerodyne Classic\\Classic Aerodyne_AerodyneBase_Normal.png
+# unresolved in the repo (texture not present): map_Kd C:\\Users\\RTEK\\Desktop\\Side Projects\\6-Pack project\\Aerodyne Classic\\Classic Aerodyne_AerodyneBase_BaseColor.png
+# unresolved in the repo (texture not present): map_Ke C:\\Users\\RTEK\\Desktop\\Side Projects\\6-Pack project\\Aerodyne Classic\\Classic Aerodyne_AerodyneBase_Emissive.png
+# unresolved in the repo (texture not present): map_Ns C:\\Users\\RTEK\\Desktop\\Side Projects\\6-Pack project\\Aerodyne Classic\\Classic Aerodyne_AerodyneBase_Roughness.png
+refl C:\\Users\\RTEK\\Desktop\\Side Projects\\6-Pack project\\Aerodyne Classic\\Classic Aerodyne_AerodyneBase_Metallic.png

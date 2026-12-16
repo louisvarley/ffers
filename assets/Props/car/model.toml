@@ -1,0 +1,28 @@
+placement = [1.957683, 4.900000, -0.544015]
+mesh = "Flying-Transport-Vehicle.obj"
+materials = "Flying-Transport-Vehicle.mtl"
+source_textures = [
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/Additional-Paint-Colors/Color/FTV_BlackPaint_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/Additional-Paint-Colors/Color/FTV_RedPaint_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/Additional-Paint-Colors/Color/FTV_WhitePaint_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/FTV_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/FTV_Emissive.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/FTV_Height.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/FTV_Metallic.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/FTV_Normal.png",
+  "Flying-Transport-Vehicle-Textures/PBR-Textures/FTV_Roughness.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/Additional-Paint-Colors/Color/FTV_BlackPaint_AlbedoTransparency.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/Additional-Paint-Colors/Color/FTV_RedPaint_AlbedoTransparency.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/Additional-Paint-Colors/Color/FTV_WhitePaint_AlbedoTransparency.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/FTV_AlbedoTransparency.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/FTV_Emission.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/FTV_MetallicSmoothness.png",
+  "Flying-Transport-Vehicle-Textures/Unity-Textures/FTV_Normal.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/Additional-Paint-Colors/Color/FTV_BlackPaint_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/Additional-Paint-Colors/Color/FTV_RedPaint_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/Additional-Paint-Colors/Color/FTV_WhitePaint_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/FTV_BaseColor.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/FTV_Emissive.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/FTV_Normal.png",
+  "Flying-Transport-Vehicle-Textures/Unreal-Textures/FTV_OcclusionRoughnessMetallic.png",
+]

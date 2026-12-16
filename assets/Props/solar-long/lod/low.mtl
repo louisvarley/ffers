@@ -1,0 +1,84 @@
+newmtl Solar_Panel_02_Base
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panels\\Solar_Panel_02_Main_Structure\\Solar_Panel_02_Base_Metallic.png
+
+newmtl Solar_Panel_02_Inner
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Panel_02\\Solar_Panel_02_Inner_Metallic.png
+
+newmtl Solar_Panel_02_Motor
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panels\\Solar_Panel_02_Main_Structure\\Solar_Panel_Structure_02_Motor_Metallic.png
+
+newmtl Solar_Panel_02_Outer
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panels\\Solar_Panel_02\\Solar_Panel_02_Outer_Metallic.png
+
+newmtl Solar_Panel_02_Rear_Pipe
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panels\\Solar_Panel_02_Main_Structure\\Solar_Panel_Structure_02_Rear_Pipe_Metallic.png
+
+newmtl Solar_Panel_02_Support
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panels\\Solar_Panel_02_Main_Structure\\Solar_Panel_Structure_02_Support_Metallic.png
+

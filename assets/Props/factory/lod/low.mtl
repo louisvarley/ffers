@@ -1,0 +1,295 @@
+newmtl Black_Ladders
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Ladders_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Ladders_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Ladders_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Black_Textures\\Vertical_Tank_Black_Ladders_Metallic.png
+
+newmtl Black_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Black_Textures\\Vertical_Tank_Black_Main_Metallic.png
+
+newmtl Black_Valves
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Valves_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Valves_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Black/Vertical_Tank_Black_Valves_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Black_Textures\\Vertical_Tank_Black_Valves_Metallic.png
+
+newmtl Hanger
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Hangers\\Hanger_Metallic.png
+
+newmtl Hanger_Lighting
+Ns 323.999994
+Ka 1.000000 1.000000 1.000000
+Kd 0.704073 0.800000 0.776918
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.000000
+d 1.000000
+illum 2
+
+newmtl Hanger_Shutter
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Shutter_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Shutter_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Shutter_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Hangers\\Hanger_Shutter_Metallic.png
+
+newmtl Hanger_Skylights
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Skylights_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Skylights_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Skylights_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Hangers\\Hanger_Skylights_Metallic.png
+
+newmtl Horizontal_White_Tank_Lights
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.000000
+d 1.000000
+illum 2
+
+newmtl Horizontal_White_Tank_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Horizontal_Tanks/Horizontal_Tank_White/Horiz_Gas_Tank_White_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Horizontal_Tanks/Horizontal_Tank_White/Horiz_Gas_Tank_White_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Horizontal_Tanks/Horizontal_Tank_White/Horiz_Gas_Tank_White_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Horizontal_Storage_Tanks\\Horizontal_White_Gas_Tank_Textures\\Horiz_Gas_Tank_White_Main_Metallic.png
+
+newmtl Horizontal_White_Tank_Support_Leg
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Horizontal_Tanks/Horizontal_Tank_White/Horiz_Gas_Tank_White_Support_Leg_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Horizontal_Tanks/Horizontal_Tank_White/Horiz_Gas_Tank_White_Support_Leg_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Horizontal_Tanks/Horizontal_Tank_White/Horiz_Gas_Tank_White_Support_Leg_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Horizontal_Storage_Tanks\\Horizontal_White_Gas_Tank_Textures\\Horiz_Gas_Tank_White_Support_Leg_Metallic.png
+
+newmtl Metallic_Ladders
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Ladders_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Ladders_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Ladders_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Metallic_Textures\\Vertical_Tank_Metallic_Ladders_Metallic.png
+
+newmtl Metallic_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Metallic_Textures\\Vertical_Tank_Metallic_Main_Metallic.png
+
+newmtl Metallic_Valves
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Valves_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Valves_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Metallic/Vertical_Tank_Metallic_Valves_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Metallic_Textures\\Vertical_Tank_Metallic_Valves_Metallic.png
+
+newmtl Power_Generator_Lights
+Ns 323.999994
+Ka 1.000000 1.000000 1.000000
+Kd 0.766291 0.774639 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.000000
+d 1.000000
+illum 2
+
+newmtl Power_Generator_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Power_Generator\\Power_Generator_Texture_Maps\\Power_Generator_Unit_Main_Metallic.png
+
+newmtl Power_Generator_Pipes
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Pipes_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Pipes_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Pipes_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Power_Generator\\Power_Generator_Texture_Maps\\Power_Generator_Unit_Pipes_Metallic.png
+
+newmtl Red_Ladders
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Ladders_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Ladders_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Ladders_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Red_Textures\\Vertical_Tank_Red_Ladders_Metallic.png
+
+newmtl Red_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Red_Textures\\Vertical_Tank_Red_Main_Metallic.png
+
+newmtl Red_Valves
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Valves_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Valves_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_Red/Vertical_Tank_Red_Valves_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_Red_Textures\\Vertical_Tank_Red_Valves_Metallic.png
+
+newmtl White_Ladders
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Ladders_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Ladders_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Ladders_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_White_Textures\\Vertical_Tank_White_Ladders_Metallic.png
+
+newmtl White_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_White_Textures\\Vertical_Tank_White_Main_Metallic.png
+
+newmtl White_Valves
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Valves_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Valves_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Vertical_Tanks/Vertical_Tank_White/Vertical_Tank_White_Valves_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Vertical_Storage_Tanks\\Vertical_Tank_White_Textures\\Vertical_Tank_White_Valves_Metallic.png

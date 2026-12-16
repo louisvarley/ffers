@@ -1,0 +1,28 @@
+low_mesh = "lod/low.obj"
+placement = [26.255543, 56.033531, 0.000000]
+mesh = "Sci_Fi_Colony_Asset_Pack_Obj/Sci_Fi_Colony_Asset_Pack.obj"
+library = "colony"
+materials = "Sci_Fi_Colony_Asset_Pack_Obj/Sci_Fi_Colony_Asset_Pack.mtl"
+objects = ["Landing_Zone_01", "Landing_Zone_02", "Landing_Zone_03", "Landing_Zone_04"]
+source_textures = [
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_01_Main_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_01_Main_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_01_Main_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_01_Main_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_01_Main_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_02_Main_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_02_Main_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_02_Main_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_02_Main_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_02_Main_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_03_Main_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_03_Main_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_03_Main_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_03_Main_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_03_Main_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_04_Main_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_04_Main_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_04_Main_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_04_Main_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Landing_Zones/Landing_Zone_04_Main_Roughness.png",
+]

@@ -1,0 +1,38 @@
+newmtl Power_Generator_Lights
+Ns 323.999994
+Ka 1.000000 1.000000 1.000000
+Kd 0.766291 0.774639 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.000000
+d 1.000000
+illum 2
+
+newmtl Power_Generator_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Power_Generator\\Power_Generator_Texture_Maps\\Power_Generator_Unit_Main_Metallic.png
+
+newmtl Power_Generator_Pipes
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Pipes_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Pipes_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Power_Generator/Power_Generator_Unit_Pipes_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Power_Generator\\Power_Generator_Texture_Maps\\Power_Generator_Unit_Pipes_Metallic.png
+

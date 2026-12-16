@@ -1,0 +1,94 @@
+newmtl Large_Tank_Oil
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Ns ../_sources/packed/142022e037a358cb272251fa3418023dfd06441b46293dca1bec4f2cc354ee62.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+
+newmtl Large_Tank_Oil_Ladder
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/ec3c3b0ceb25cbb3aa971c0b13e02d2692ac389314c778c15e610786d22db729.png
+map_Ns ../_sources/packed/001dbfd8799aec8f34757694d1f5d2ffdc96275157a44a6978a7be443879f179.png
+map_refl ../_sources/packed/d68e991b02e99f997a65cedb2d2f942a9dec0d3cca26a1d489fc4d9be9e5d54e.png
+map_Bump ../_sources/packed/7775ab6781e0637d2aea2f558c075bf82b493a46ccd76b6112d9283b3aad9bf1.png
+
+newmtl Large_Tank_Oil_SidePipe
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/fbe4044462c87fe7122a1f5b93b84414abc859ed15a95b288def394e0db36856.png
+map_Ns ../_sources/packed/89295a27f1149f4e990d39f5a5adc94e09d5d0129bd35526c0f34f5bd8f7a8af.png
+map_refl ../_sources/packed/b6db53c48d9fde389f71f1522bd5d8cc8ec1e0d806ca0f9d82eed8fc4801b4ca.png
+map_Bump ../_sources/packed/559304ba423f1e4a14f74b7c0081f534d3ca279dcadeae90b2f4bb03ff63b3bd.png
+
+newmtl Large_Tank_Oil_SidePort
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/c4730b4a1b6fb67024829ccc6909b250d5ceedec8aee192441914cf3ae3c1faa.png
+map_Ns ../_sources/packed/889910b2d1c419b94dd6984d7cd43ac6b367447fc33f94c032003bd34b0503db.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/ba7fc4db683332f126c152aa46e3ebb02633b41c87b2a135b33b3cdd7c0a9e93.png
+
+newmtl Large_Tank_Oil_Support
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/b45a3186debc60082d258f6d6ab7fdfb775879afadf3310538f8457dfd407388.png
+map_Ns ../_sources/packed/e5c64d9a5f549da8857457069814e805deb3821baf966b9f86feef4bca70eb05.png
+map_refl ../_sources/packed/bbafab8d981d22440dfafdd7ac5085df56ca0fb418eb4b9be22892dc5c212076.png
+map_Bump ../_sources/packed/55aa292b6faefe50adec2082ec87492bb10cbc335146487159fbe272e6aa31ff.png
+
+newmtl Large_Tank_Oil_TopPipe
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/58f58eaccfc1d9814b6610c34bdeb8253a38901f4e6638e30ca25d98e18f219e.png
+map_Ns ../_sources/packed/01aec2910377fc8feebdc2e985134bf5225f96c060544531979960529a562206.png
+map_refl ../_sources/packed/58fda0e7fbd280ad0d269ebb7df215fee1ad781017151cb08aaee4cb33aa2429.png
+map_Bump ../_sources/packed/da0c8ff69a553bd9d49bf6ce1859c79c95ce25939adcdb8a4056e60e1180c2ad.png
+
+newmtl Large_Tank_Oil_Upright
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/7dfee65df6e3d446cfce2cbeab03b0d6d47ac60a7e5b84a50c52a5c534c3418d.png
+map_Ns ../_sources/packed/ad7903bfe37ec223111668c6309ebff3fdbc646b08c29e3148d334e674509078.png
+map_refl ../_sources/packed/700e3889e01dd53bb0c014f07de76b0b38e0ce81212191d25e6031f33d2ae476.png
+map_Bump ../_sources/packed/8d99dfc250e966c12e8ea46c9e6b365013369ddce95c845866b904110ce9a39f.png
+
+newmtl Large_Tank_Oil_Valve
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/c273e759753a985d342dccffcc2e04b1e722149f63656eb78cad35dfe92da0ac.png
+map_Ns ../_sources/packed/286be73b6f9e1fbe3aee5af7b6f9b13e4b19d66ac41d096f691cb1d656d26d90.png
+map_refl ../_sources/packed/962338d1c8a666b5b1b3927be768ce2c516978b80ee4b3cc43860c9b4072043d.png
+map_Bump ../_sources/packed/8b08182211e1f15d691d9bb67b4abe8a77aee9b44c9511148c756d5500533df0.png

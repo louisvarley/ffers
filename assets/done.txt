@@ -1,0 +1,23 @@
+Folder asset migration complete.
+
+The game loads the city kit, settlement props, station cargo and fittings
+from their manifests and source-detail model folders. Debug uses the loose
+folders. The release archive contains the same runtime paths. Legacy city,
+prop, cargo and street-light model packs were removed.
+
+Verified 10 city meshes, 53 prop folders and 23 cargo folders (26 renderable
+parts). The release-format archive contains 2,417 files. Loader checks passed
+against loose files and the archive. The archive excludes the legacy model packs.
+
+Props may supply a low_mesh OBJ for supported distance-based views. Lower-detail
+variants are artist-supplied. Existing meshes were kept at source detail.
+See README.md for texture tiers and renderer layer limits.
+
+Remaining asset layout migration complete.
+
+Verified 40 numbered FFED3D manifests, including 74, 77 and 1000271;
+14 source scenery meshes with manifests; and grouped cabin, interface,
+interior and shared material maps. Replaced assets are preserved under
+new/legacy-layout. The release-format archive contains 2,377 files.
+The packer omits byte-identical FFED3D reference meshes. The local
+1000271 mesh is included. Cargo and scenery retain source-detail meshes.

@@ -1,0 +1,38 @@
+low_mesh = "lod/low.obj"
+placement = [2.675004, 6.606376, 0.000000]
+mesh = "Sci_Fi_Colony_Asset_Pack_Obj/Sci_Fi_Colony_Asset_Pack.obj"
+library = "colony"
+materials = "Sci_Fi_Colony_Asset_Pack_Obj/Sci_Fi_Colony_Asset_Pack.mtl"
+objects = ["Solar_Panel_Structure_02"]
+source_textures = [
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Base_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Inner_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_02_Outer_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Motor_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Rear_Pipe_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_02/Solar_Panel_Structure_02_Support_Roughness.png",
+]

@@ -1,0 +1,12 @@
+# Blender 5.3.1 MTL File: 'None'
+# www.blender.org
+
+newmtl Material
+Ns 360.000000
+Ka 0.395455 0.395455 0.395455
+Ks 0.500000 0.500000 0.500000
+Ni 1.500000
+d 1.000000
+illum 3
+# unresolved in the repo (texture not present): map_Kd ../../../../../../../Sam/Desktop/3D/BUILDINGS/BUILDING - SMALL - 5/TEXTURES/SMALL - 5 - DIFFUSE.png
+# unresolved in the repo (texture not present): map_Ke ../../../../../../../Sam/Desktop/3D/BUILDINGS/BUILDING - SMALL - 5/TEXTURES/SMALL - 5 - EMMISION.png

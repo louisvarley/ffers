@@ -1,0 +1,52 @@
+newmtl Hanger
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Hangers\\Hanger_Metallic.png
+
+newmtl Hanger_Lighting
+Ns 323.999994
+Ka 1.000000 1.000000 1.000000
+Kd 0.704073 0.800000 0.776918
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.000000
+d 1.000000
+illum 2
+
+newmtl Hanger_Shutter
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Shutter_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Shutter_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Shutter_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Hangers\\Hanger_Shutter_Metallic.png
+
+newmtl Hanger_Skylights
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Skylights_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Skylights_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Hanger/Hanger_Skylights_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Hangers\\Hanger_Skylights_Metallic.png
+

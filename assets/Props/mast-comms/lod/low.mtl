@@ -1,0 +1,154 @@
+newmtl Antenna_01
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_01_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_01_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_01_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Antenna_01_Metallic.png
+
+newmtl Antenna_02
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_02_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_02_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_02_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Antenna_02_Metallic.png
+
+newmtl Antenna_03
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_03_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_03_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_03_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Antenna_03_Metallic.png
+
+newmtl Antenna_04
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_04_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_04_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_04_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Antenna_04_Metallic.png
+
+newmtl Antenna_Rectangle
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_Rectangle_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_Rectangle_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Antenna_Rectangle_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Antenna_Rectangle_Metallic.png
+
+newmtl Comms_Mast_Inner
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Inner_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Inner_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Inner_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Inner_Metallic.png
+
+newmtl Comms_Mast_Outer
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Outer_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Outer_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Outer_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Outer_Metallic.png
+
+newmtl Comms_Mast_Pipe
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Pipe_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Pipe_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Pipe_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Pipe_Metallic.png
+
+newmtl Radar_Disc
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Disc_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Disc_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Disc_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Radar_Disc_Metallic.png
+
+newmtl Radar_Hex
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Hex_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Hex_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Hex_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Radar_Hex_Metallic.png
+
+newmtl Radar_Side_Rectangle
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Side_Rectangle_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Side_Rectangle_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Communication_Mast/Communication_Mast_Radar_Side_Rectangle_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Communication_Mast\\Communication_Mast_Radar_Side_Rectangle_Metallic.png
+

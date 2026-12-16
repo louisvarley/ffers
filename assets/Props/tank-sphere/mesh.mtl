@@ -1,0 +1,74 @@
+# Blender 5.3.1 MTL File: 'Industrial_Storage_Tanks.blend'
+# www.blender.org
+
+newmtl LPG_Spere_Ladder
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/69ea1fec0013dc797bd2c90fd7b057d774c4b25d9af52cdee1229d763da6361a.png
+map_Ns ../_sources/packed/1f951fddf36884d441219e314f5cf18d545656f5a02bf0d3353555b126297ccd.png
+map_refl ../_sources/packed/dab77da6f62ccb2f395e3199c9cc1975304fefff503b448efc75518fb643aab0.png
+map_Bump ../_sources/packed/414de51154947558ac98c4555b8dc28e0803cdada109f68cbc21a78d223824dd.png
+
+newmtl LPG_Sphere_Brace
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/416162c08dbc5ca15de53f9574a77e0b621ea92c805625b6a1ac3a6d8af406be.png
+map_Ns ../_sources/packed/4ab62e529c0ba04f0541a7599eeb169f5aa7a2601f136a83cc9fded378f2a14a.png
+map_refl ../_sources/packed/5f58bb79791bb96e3e49c72dc4461a380c4e53c4a778c69914ae44c6fe0f65b8.png
+map_Bump ../_sources/packed/b8432625dc4e7f1249f5577e9a4cc8fc0eefeb3a357a7218837f6c06268c222c.png
+
+newmtl LPG_Sphere_Nut
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/9c0ecd00d2049095eb66fc94798aa161f2ddf709b8df594244496ba2c213b30a.png
+map_Ns ../_sources/packed/a0984a0c786b94bc3b201a1af80c5baee5d1938b0a3659f53e72f4ff0967122a.png
+map_refl ../_sources/packed/1f717dd1b73533d5f3148ea16915eda3471af8f2c91d2d5e230b624ff6c34377.png
+map_Bump ../_sources/packed/60d802777af26ce46879d18b2a7cccadb01349bad59d576f3649d97a85ce1af0.png
+
+newmtl LPG_Sphere_Support
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/4418680bf788d727cfc127193a83c4d47ed3616467d32e27298774fc1199a725.png
+map_Ns ../_sources/packed/e3ae83ecb8435ebc2473f26e9ea9038917cb0460cb50744b5daebb3bd9c924b2.png
+map_refl ../_sources/packed/8f27b4aeda279f42fa05bf1d5d7e462defe4a08530c88ecbc50493345047b5aa.png
+map_Bump ../_sources/packed/66048dc85f672857ef01c4d60d179b923c8ca4ff72695abd4aa5e9fc31a8d393.png
+
+newmtl LPG_Sphere_Tank
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/e47f2cbbac237a677f43a0baa9cb5217ee63e46790b9186e596339e8bf5d7b50.png
+map_Ns ../_sources/packed/0c042600bc356413ab495b28e9b79af3a3a8da6f94ee4de39bc0000155f3d19f.png
+map_refl ../_sources/packed/1b0e7f1912b9c554778d3644f1511d2c26f89656ba037c92cf59e4786d995b0d.png
+map_Bump ../_sources/packed/de16d2bb673c719cee935960b12b4302baa462fc8719a096eee3f74748ad541e.png
+
+newmtl LPG_Sphere_TopPipe
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/34a8c775c72f3abd859d0ffda3db3bab31222f99ff29dc21c591390b6085753a.png
+map_Ns ../_sources/packed/2e4d99e503b3ced3d2b2bf6cd4d2a133d95174ad92a2ddbf138044109731d721.png
+map_refl ../_sources/packed/0bc8411a7f3a6a5074cc34e86a06f5208e8f47f84dd80b0ec8dcc3db60041147.png
+map_Bump ../_sources/packed/b3dff1110b1f9a79795a1be8fda901b80341f449df636e951f9114061e33ab19.png

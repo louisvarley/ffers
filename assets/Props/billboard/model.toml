@@ -1,0 +1,38 @@
+low_mesh = "lod/low.obj"
+placement = [9.000000, 1.493611, 0.000000]
+mesh = "Sci-fi-Billbord-Game.obj"
+materials = "Sci-fi-Billbord-Game.mtl"
+source_textures = [
+  "Textures/Hud/1.jpg",
+  "Textures/Hud/2.jpg",
+  "Textures/Hud/3.jpg",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_AO.png",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_BaseColor.png",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Emissive.png",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Metallic.png",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Normal_DirectX.png",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Normal_OpenGL.png",
+  "Textures/Scin2/PBR-MetalRoungh/Bildbord_Scin2_Roughness.png",
+  "Textures/Scin2/UE4/Bildbord_DefaultMaterial_BaseColor.png",
+  "Textures/Scin2/UE4/Bildbord_DefaultMaterial_Emissive.png",
+  "Textures/Scin2/UE4/Bildbord_DefaultMaterial_Normal.png",
+  "Textures/Scin2/UE4/Bildbord_DefaultMaterial_OcclusionRoughnessMetallic.png",
+  "Textures/Scin2/Unity/Bildbord_DefaultMaterial_AO.png",
+  "Textures/Scin2/Unity/Bildbord_DefaultMaterial_AlbedoTransparency.png",
+  "Textures/Scin2/Unity/Bildbord_DefaultMaterial_Emission.png",
+  "Textures/Scin2/Unity/Bildbord_DefaultMaterial_MetallicSmoothness.png",
+  "Textures/Scin2/Unity/Bildbord_DefaultMaterial_Normal.png",
+  "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_AO.png",
+  "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_BaseColor.png",
+  "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Metallic.png",
+  "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Normal_DirectX.png",
+  "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Normal_OpenGL.png",
+  "Textures/Skin1/PBR-MetalRoungh/Bildbord_Scin1_Roughness.png",
+  "Textures/Skin1/UE4/Bildbord_DefaultMaterial_BaseColor.png",
+  "Textures/Skin1/UE4/Bildbord_DefaultMaterial_Normal.png",
+  "Textures/Skin1/UE4/Bildbord_DefaultMaterial_OcclusionRoughnessMetallic.png",
+  "Textures/Skin1/Unity/Bildbord_DefaultMaterial_AO.png",
+  "Textures/Skin1/Unity/Bildbord_DefaultMaterial_AlbedoTransparency.png",
+  "Textures/Skin1/Unity/Bildbord_DefaultMaterial_MetallicSmoothness.png",
+  "Textures/Skin1/Unity/Bildbord_DefaultMaterial_Normal.png",
+]

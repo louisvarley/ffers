@@ -1,0 +1,24 @@
+mesh = "model.obj"
+object = "Street_Light_1_(grey)_Plane.002"
+
+[maps]
+albedo = "maps/albedo.png"
+metallic = "maps/metallic.png"
+roughness = "maps/roughness.png"
+emissive = "maps/emissive.png"
+
+[texture_tiers.2048]
+albedo = "maps/albedo_2048.png"
+metallic = "maps/metallic_2048.png"
+roughness = "maps/roughness_2048.png"
+
+[texture_tiers.1024]
+albedo = "maps/albedo_1024.png"
+metallic = "maps/metallic_1024.png"
+roughness = "maps/roughness_1024.png"
+
+[texture_tiers.512]
+albedo = "maps/albedo_512.png"
+emissive = "maps/emissive_512.png"
+metallic = "maps/metallic_512.png"
+roughness = "maps/roughness_512.png"

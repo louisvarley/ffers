@@ -1,0 +1,35 @@
+newmtl LPG_Support_Leg
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/39e7db8c81af1bc7b869015d3754f49ef29777319c16a0eb60937528e53438e3.png
+map_Ns ../_sources/packed/c6f575d200c63cccd0ce425588aec9a16de46b254c56bf34f0980ebbbcc496d7.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/126ce382631d871f888c4eedd869df1f40b7b0cc91d13cb040bd61094bbabfb3.png
+
+newmtl LPG_Tank
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/39d63188b0494893004d952bc136a98bb5542a5fb996ac278e3426b0e512c977.png
+map_Ns ../_sources/packed/cefafb07403de3ea44503651eab04d2ec4a6eef2cce9268ba18a78197890784a.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/55b51b998776e97ecc17a2f2d07d5a242fadf39ae9c2c4efb52dbc07610958bc.png
+
+newmtl LPG_Top_Valve
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/791829168fcb89ea657a6330b192f8c585ee988b940bcb870ab87e677c3850ae.png
+map_Ns ../_sources/packed/0548ee2b78ecad27c32e9caed4182a3d44717d38b2b4168db447aff629125ca0.png
+map_refl ../_sources/packed/520681526662e0be8016f51e20ffb86714c00a76c67f45d00ecd6fe93d8d4192.png
+map_Bump ../_sources/packed/556dfadb3a359cf105a1b154d6d0d5bf00281be1f2f1424b1a978cd61df48962.png

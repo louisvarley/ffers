@@ -1,0 +1,4 @@
+low_mesh = "lod/low.obj"
+placement = [11.610372, 15.901130, 0.000000]
+mesh = "Building_79_Obj.obj"
+materials = "Building_79_Obj.mtl"

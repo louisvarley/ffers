@@ -1,0 +1,84 @@
+newmtl Solar_Motor_Angular
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Angular_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Angular_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Angular_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Motor_Unit\\Solar_Motor_Angular_Metallic.png
+
+newmtl Solar_Motor_Base
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Base_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Base_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Base_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Motor_Unit\\Solar_Motor_Base_Metallic.png
+
+newmtl Solar_Motor_Body
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Body_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Body_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Motor_Body_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Motor_Unit\\Solar_Motor_Body_Metallic.png
+
+newmtl Solar_Panel_01_Inner
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Panel_01_Inner_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Panel_01_Inner_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Panel_01_Inner_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Panel_01\\Solar_Panel_01_Inner_Metallic.png
+
+newmtl Solar_Panel_01_Outer
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Panel_01_Outer_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Panel_01_Outer_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Panel_01_Outer_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Panel_01\\Solar_Panel_01_Outer_Metallic.png
+
+newmtl Solar_Support_Frame
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Support_Frame_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Support_Frame_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Solar_Panels/Solar_Panel_01/Solar_Support_Frame_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Rotating_Solar_Panel\\Solar_Panel_01_Main_Structure\\Solar_Support_Frame_Metallic.png
+

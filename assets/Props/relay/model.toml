@@ -1,0 +1,17 @@
+low_mesh = "lod/low.obj"
+placement = [16.000000, 12.670134, 0.000000]
+mesh = "mesh.obj"
+
+[maps]
+albedo = "T_Cliffs_BuildingA_D.png"
+normal = "T_Cliffs_BuildingA_N.png"
+specular = "T_Cliffs_BuildingA_S.png"
+
+[texture_tiers.1024]
+albedo = "T_Cliffs_BuildingA_D_1024.png"
+normal = "T_Cliffs_BuildingA_N_1024.png"
+
+[texture_tiers.512]
+albedo = "T_Cliffs_BuildingA_D_512.png"
+normal = "T_Cliffs_BuildingA_N_512.png"
+specular = "T_Cliffs_BuildingA_S_512.png"

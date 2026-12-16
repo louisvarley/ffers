@@ -1,0 +1,42 @@
+newmtl Dome_02
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.685956 0.685956 0.685956
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Dome_02\\Dome_02_Metallic.png
+
+newmtl Dome_02_Mesh
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Mesh_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Mesh_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Mesh_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Dome_02\\Dome_02_Mesh_Metallic.png
+
+newmtl Dome_02_Windows
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Windows_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Windows_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Dome_02/Dome_02_Windows_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Dome_02\\Dome_02_Windows_Metallic.png
+

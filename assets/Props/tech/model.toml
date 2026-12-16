@@ -1,0 +1,26 @@
+placement = [54.000000, 53.999996, 0.000000]
+mesh = "mesh.obj"
+
+[maps]
+albedo = "texture/texture/standardSurface1_Base_color.png"
+emissive = "texture/texture/standardSurface1_Emissive.png"
+height = "texture/texture/standardSurface1_Height.png"
+ao = "texture/texture/standardSurface1_Mixed_AO.png"
+normal_opengl = "texture/texture/standardSurface1_Normal_OpenGL.png"
+roughness = "texture/texture/standardSurface1_Roughness.png"
+
+[texture_tiers.1024]
+albedo = "texture/texture/standardSurface1_Base_color_1024.png"
+ao = "texture/texture/standardSurface1_Mixed_AO_1024.png"
+emissive = "texture/texture/standardSurface1_Emissive_1024.png"
+height = "texture/texture/standardSurface1_Height_1024.png"
+normal_opengl = "texture/texture/standardSurface1_Normal_OpenGL_1024.png"
+roughness = "texture/texture/standardSurface1_Roughness_1024.png"
+
+[texture_tiers.512]
+albedo = "texture/texture/standardSurface1_Base_color_512.png"
+ao = "texture/texture/standardSurface1_Mixed_AO_512.png"
+emissive = "texture/texture/standardSurface1_Emissive_512.png"
+height = "texture/texture/standardSurface1_Height_512.png"
+normal_opengl = "texture/texture/standardSurface1_Normal_OpenGL_512.png"
+roughness = "texture/texture/standardSurface1_Roughness_512.png"

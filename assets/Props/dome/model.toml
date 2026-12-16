@@ -1,0 +1,23 @@
+low_mesh = "lod/low.obj"
+placement = [16.797020, 23.970064, 0.000000]
+mesh = "Sci_Fi_Colony_Asset_Pack_Obj/Sci_Fi_Colony_Asset_Pack.obj"
+library = "colony"
+materials = "Sci_Fi_Colony_Asset_Pack_Obj/Sci_Fi_Colony_Asset_Pack.mtl"
+objects = ["Dome_01"]
+source_textures = [
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Mesh_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Mesh_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Mesh_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Mesh_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Mesh_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Roughness.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Windows_BaseColor.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Windows_Height.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Windows_Metallic.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Windows_Normal.png",
+  "Sci_Fi_Colony_Asset_Pack_Textures/Dome_01/Dome_01_Windows_Roughness.png",
+]

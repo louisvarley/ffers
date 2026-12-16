@@ -1,0 +1,26 @@
+# Blender 5.3.1 MTL File: 'None'
+# www.blender.org
+
+newmtl Others
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.500000
+d 1.000000
+illum 2
+map_Kd Textures-1/Others_BaseColor.png
+map_Ns Textures-1/Others_Roughness.png
+map_refl Textures-1/Others_Metallic.png
+map_Bump -bm 1.000000 Textures-1/Others_Normal.png
+
+newmtl Structure
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.500000
+d 1.000000
+illum 2
+map_Kd Textures-1/Structure_BaseColor.png
+map_Ns Textures-1/Structure_Roughness.png
+map_refl Textures-1/Structure_Metallic.png
+map_Bump -bm 1.000000 Textures-1/Structure_Normal.png

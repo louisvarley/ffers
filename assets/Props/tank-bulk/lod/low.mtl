@@ -1,0 +1,47 @@
+newmtl Port_Pertroleum_Spirit
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd ../../../../../../../../Petroleum_Spirit_Port_BaseColor.png
+# unresolved in the repo (texture not present): map_Ns ../../../../../../../../Petroleum_Spirit_Port_Roughness.png
+# unresolved in the repo (texture not present): map_refl ../../../../../../../../Petroleum_Spirit_Port_Metallic.png
+# unresolved in the repo (texture not present): map_Bump -bm 1.000000 ../../../../../../../../Petroleum_Spirit_Port_Normal.png
+
+newmtl Storage_Tank_Petroleum_Spirit
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd ../../../../../../../../Petroleum_Spirit_Storage_Tank_BaseColor.png
+# unresolved in the repo (texture not present): map_Ns ../../../../../../../../Petroleum_Spirit_Storage_Tank_Roughness.png
+# unresolved in the repo (texture not present): map_refl ../../../../../../../../Petroleum_Spirit_Storage_Tank_Metallic.png
+# unresolved in the repo (texture not present): map_Bump -bm 1.000000 ../../../../../../../../Petroleum_Spirit_Storage_Tank_Normal.png
+
+newmtl Support_Petroleum_Spirit
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd ../../../../../../../../Petroleum_Spirit_Support_BaseColor.png
+# unresolved in the repo (texture not present): map_Ns ../../../../../../../../Petroleum_Spirit_Support_Roughness.png
+# unresolved in the repo (texture not present): map_refl ../../../../../../../../Petroleum_Spirit_Support_Metallic.png
+# unresolved in the repo (texture not present): map_Bump -bm 1.000000 ../../../../../../../../Petroleum_Spirit_Support_Normal.png
+
+newmtl Top_Nut_Petroleum_Spirit
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+# unresolved in the repo (texture not present): map_Kd ../../../../../../../../Petroleum_Spirit_Top_Nut_BaseColor.png
+# unresolved in the repo (texture not present): map_Ns ../../../../../../../../Petroleum_Spirit_Top_Nut_Roughness.png
+# unresolved in the repo (texture not present): map_refl ../../../../../../../../Petroleum_Spirit_Top_Nut_Metallic.png
+# unresolved in the repo (texture not present): map_Bump -bm 1.000000 ../../../../../../../../Petroleum_Spirit_Top_Nut_Normal.png

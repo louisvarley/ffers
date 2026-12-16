@@ -1,0 +1,25 @@
+low_mesh = "lod/low.obj"
+placement = [2.522343, 4.894084, 0.000000]
+mesh = "mesh.obj"
+source_textures = [
+  "Maps/Container1_1_Base_color.png",
+  "Maps/Container1_1_Metallic.png",
+  "Maps/Container1_1_Normal_OpenGL.png",
+  "Maps/Container1_1_Roughness.png",
+  "Maps/Container1_2_Base_color.png",
+  "Maps/Container1_2_Metallic.png",
+  "Maps/Container1_2_Normal_OpenGL.png",
+  "Maps/Container1_2_Roughness.png",
+  "Maps/ContainerLoad_Base_color.png",
+  "Maps/ContainerLoad_Metallic.png",
+  "Maps/ContainerLoad_Normal_OpenGL.png",
+  "Maps/ContainerLoad_Roughness.png",
+  "Maps/Ground2_Base_color.png",
+  "Maps/Ground2_Metallic.png",
+  "Maps/Ground2_Normal_OpenGL.png",
+  "Maps/Ground2_Roughness.png",
+  "Maps/Numbers_BaseColor.png",
+  "Maps/Numbers_Metallic.png",
+  "Maps/Numbers_Normal.png",
+  "Maps/Numbers_Roughness.png",
+]

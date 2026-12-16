@@ -1,0 +1,107 @@
+newmtl Oil_Drum_Black.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/38e260c288cbfc9f7528f1247e3cc14af5ca37f14445c796a91e7912a926cefb.png
+map_Ns ../_sources/packed/37e196f5245c0380a50798308fbde3e97befd8967a62a48a27514b78b3e1fe5d.png
+map_refl ../_sources/packed/25cce281a2141f2cd6fd3b6a14af1159d18b91e31737788069fad19fe032dde1.png
+map_Bump ../_sources/packed/05ed97119896d89e368609e7db2763a00cdf5c2adc608625443cae7c532f851d.png
+
+newmtl Oil_Drum_Black_Cap.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/0ee7f2a9535eb1e42d02a8cdf04c99029e403a8b97d13c67af672cd60a150865.png
+map_Ns ../_sources/packed/e36b812486f67b5708257857b5bc8a6a026f92041b7fb84d88e851470068cff8.png
+map_refl ../_sources/packed/1d8930d1e2368577f0dbaac3348fa9d51a7d01a930e05e092def8d752fe7d2c8.png
+map_Bump ../_sources/packed/10290b731f3b37f77f96c13c269f8c0810894e0ccc2f3e68ba0a646b8fc1a9a1.png
+
+newmtl Oil_Drum_Blue.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/6ddba54680d2dc629b29791acbafe9f763dffc6fb11dd615bc2901574fda7de3.png
+map_Ns ../_sources/packed/e69d3f94fecd07046faac6ac9c0d4dc991ce5dff7cd472356879b25c918eec3e.png
+map_refl ../_sources/packed/542272db279caa8278962864bcdb2390b4617b16c5f24603bbadec7272b122d9.png
+map_Bump ../_sources/packed/24603e4ebc07694470de5e1f551bf94ad6c0a8f1dde1801c1fa9f65b7b669081.png
+
+newmtl Oil_Drum_Blue_Cap.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/b12466a2c1756db9355c46b1169329adf48539f49613d1a216bca012b93214bc.png
+map_Ns ../_sources/packed/6053c8a74bf206ef7b0414081bcbac192a13ece76e75fc982e6fc4542e7a79ac.png
+map_refl ../_sources/packed/34e91f3dc3011496a88b4da05fdfcb3bb3f16544791705900a39204c3e1802fa.png
+map_Bump ../_sources/packed/738e818d8a570d109f8d88981a8361489da4e216fb7081b161d7a16d6151171b.png
+
+newmtl Oil_Drum_Blue_White.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/c4a2a6a68742051b869a6eea4d19a4c26acea1dc8200188ff0b4a6a4cf8694f6.png
+map_Ns ../_sources/packed/e69d3f94fecd07046faac6ac9c0d4dc991ce5dff7cd472356879b25c918eec3e.png
+map_refl ../_sources/packed/542272db279caa8278962864bcdb2390b4617b16c5f24603bbadec7272b122d9.png
+map_Bump ../_sources/packed/4dc9a872fae7c97653d880f81698ba2f9dc73defb171b6f9785bdb202863c4f3.png
+
+newmtl Oil_Drum_Red.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/0c877f34725edf3fb5334ecd2f03aac4eddad7718d11acd3127352676a34cc21.png
+map_Ns ../_sources/packed/3b6727c7e2dfce40c8eb21360e4df36a49d29a989a8018a4ba7a5a800adbfee2.png
+map_refl ../_sources/packed/17a5a8c6a11dbc4fd4c79146dd25313ebdc198a546b0f8a309470d65fae45376.png
+map_Bump ../_sources/packed/74a14bf71c2510d00577372ad71f4e19a4a1edc961561f2ae3a0f50933721823.png
+
+newmtl Oil_Drum_Red_Cap.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/7c544c30787956ee4c899eece0775d45e80378aadff47c6e0889fcde41fb1838.png
+map_Ns ../_sources/packed/459a99c1be19600c958546c481e42e9a97312916e5758589aae52364a9b13870.png
+map_refl ../_sources/packed/1d8930d1e2368577f0dbaac3348fa9d51a7d01a930e05e092def8d752fe7d2c8.png
+map_Bump ../_sources/packed/10290b731f3b37f77f96c13c269f8c0810894e0ccc2f3e68ba0a646b8fc1a9a1.png
+
+newmtl Oil_Drum_White_Cap.001
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/52296306d928a7ede3d80d459c8b765104ee1180bd7275e07d445f08288582ab.png
+map_Ns ../_sources/packed/f9b0bc33b8a4379dc68b559eec20a3ade4fe4d427464a679055e22dcafbd8614.png
+map_refl ../_sources/packed/34e91f3dc3011496a88b4da05fdfcb3bb3f16544791705900a39204c3e1802fa.png
+map_Bump ../_sources/packed/738e818d8a570d109f8d88981a8361489da4e216fb7081b161d7a16d6151171b.png
+
+newmtl Pallet_Wood_Light
+Ka 1.000000 1.000000 1.000000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Kd ../_sources/packed/e518f082d5a2e178b493af97a692d789d2f26f55fb55c455ee6bf69fab2da0a3.png
+map_Ns ../_sources/packed/c25c124d7db531f5ac685e620c2684cb88548b4fabe7025e5333e2b727192b1e.png
+map_refl ../_sources/packed/41a8c2d58782abca9d4b79dc2b4d59fa460a731b081212ba4723c7b64017b780.png
+map_Bump ../_sources/packed/9100a9b9d2c6e8aa1c7991382c879c3e774c5c496d59aab36080b4a91e620873.png

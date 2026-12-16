@@ -1,0 +1,70 @@
+newmtl Habitat_Frame
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Frame_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Frame_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Frame_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Habitat_Module\\Habitat_Module_Textures\\Habitat_Module_Frame_Metallic.png
+
+newmtl Habitat_Ladders
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Ladders_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Ladders_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Ladders_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Habitat_Module\\Habitat_Module_Textures\\Habitat_Module_Ladders_Metallic.png
+
+newmtl Habitat_Module
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Habitat_Module\\Habitat_Module_Textures\\Habitat_Module_Metallic.png
+
+newmtl Habitat_Module_Windows
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Windows_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Windows_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Windows_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Habitat_Module\\Habitat_Module_Textures\\Habitat_Module_Windows_Metallic.png
+
+newmtl Habitat_Steps
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Steps_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Steps_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Habitat_Module/Habitat_Module_Steps_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Habitat_Module\\Habitat_Module_Textures\\Habitat_Module_Steps_Metallic.png
+

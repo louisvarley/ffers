@@ -1,0 +1,42 @@
+newmtl Bio_Frame
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Frame_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Frame_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Frame_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Bio_Zone\\Bio_Zone_Textures\\Bio_Zone_Frame_Metallic.png
+
+newmtl Bio_Zone_Glass
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Glass_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Glass_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Glass_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Bio_Zone\\Bio_Zone_Textures\\Bio_Zone_Glass_Metallic.png
+
+newmtl Bio_Zone_Main
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Main_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Main_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Bio_Zone/Bio_Zone_Main_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Bio_Zone\\Bio_Zone_Textures\\Bio_Zone_Main_Metallic.png
+

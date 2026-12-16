@@ -1,0 +1,168 @@
+newmtl Doppler_Radar_Frame
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Frame_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Frame_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Frame_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Frame_Metallic.png
+
+newmtl Doppler_Radar_Inner
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Inner_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Inner_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Inner_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Inner_Metallic.png
+
+newmtl Doppler_Radar_Mesh
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Mesh_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Mesh_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Mesh_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Mesh_Metallic.png
+
+newmtl Doppler_Radar_Pipe
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Pipe_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Pipe_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Pipe_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Pipe_Metallic.png
+
+newmtl Doppler_Radar_Side_01
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_01_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_01_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_01_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Side_01_Metallic.png
+
+newmtl Doppler_Radar_Side_02
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_02_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_02_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_02_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Side_02_Metallic.png
+
+newmtl Doppler_Radar_Side_03
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_03_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_03_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_03_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Side_03_Metallic.png
+
+newmtl Doppler_Radar_Side_04
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_04_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_04_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Side_04_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Side_04_Metallic.png
+
+newmtl Doppler_Radar_Sphere
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Sphere_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Sphere_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Sphere_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Sphere_Metallic.png
+
+newmtl Doppler_Radar_Support
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Support_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Support_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Support_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Support_Metallic.png
+
+newmtl Doppler_Radar_Top_Antenna
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Top_Antenna_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Top_Antenna_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Top_Antenna_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Top_Antenna_Metallic.png
+
+newmtl Doppler_Radar_Top_Unit
+Ns 225.000000
+Ka 1.000000 1.000000 1.000000
+Kd 0.800000 0.800000 0.800000
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.450000
+d 1.000000
+illum 2
+map_Bump ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Top_Unit_Normal.png
+map_Kd ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Top_Unit_BaseColor.png
+map_Ns ../Sci_Fi_Colony_Asset_Pack_Textures/Doppler_Radar_Mast/Doppler_Radar_Top_Unit_Roughness.png
+refl C:\\Users\\stu72\\Desktop\\Blender Renders\\MARS_Project\\Doppler_Radar_Mast\\Doppler_Radar_Fbx_Obj_Textures\\Doppler_Radar_Top_Unit_Metallic.png
+

@@ -1,0 +1,10 @@
+placement = [1.700000, 0.419446, 0.000000]
+mesh = "mesh.obj"
+library = "platform-road"
+source_textures = [
+  "Texture/Texture/T_Bridge_lamp_BaseColor.jpg",
+  "Texture/Texture/T_Bridge_lamp_Emissive.jpg",
+  "Texture/Texture/T_Bridge_lamp_Metallic.jpg",
+  "Texture/Texture/T_Bridge_lamp_Normal.jpg",
+  "Texture/Texture/T_Bridge_lamp_Roughness.jpg",
+]

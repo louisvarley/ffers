@@ -1,0 +1,3 @@
+low_mesh = "lod/low.obj"
+placement = [10.463584, 8.154191, 0.000000]
+mesh = "mesh.obj"
