@@ -1,0 +1,121 @@
+FIRST ENCOUNTERS (ffe-rs) - EVERY SOUND EFFECT THE GAME PLAYS
+================================================================
+Updated 2026-12-11 (alert claxon added). For finding Modern replacements.
+
+Status:
+  [DONE]  Modern already has its own sound for this
+  [FIND]  still the original 1995 sample, needs a Modern sound
+  [SYNTH] Modern makes this sound in code (a recording could replace it)
+
+The originals are game/FX/*.RAW: 16-bit mono at 22,050 Hz. "Length" is the
+original's length, a guide only: a replacement can be longer or shorter
+unless the note says otherwise.
+
+Drop new files in assets/new (MP3 or WAV is fine) and say which line each is
+for. Runtime WAVs are decoded to mono 16-bit at the mixer's rate.
+Note the author and source of each one for the credits list.
+
+
+WEAPONS AND COMBAT
+------------------
+[DONE]  Pulse laser, 1MW               pulse-low-power (David Dumais Audio)
+          (was LASER1.RAW, 0.19 s)
+[DONE]  Pulse laser, 5MW               pulse-high-power (David Dumais Audio)
+          (was LASER1.RAW, 0.19 s)
+[DONE]  Beam lasers, all (1MW-100MW,   beam laser (David Dumais Audio)
+        mining laser, Thargoid)          Loops while the trigger is held.
+          (was LASER2.RAW, 0.33 s)
+[DONE]  ECM and naval ECM              ecm electric whoosh (David Dumais Audio)
+          (were ECM.RAW 0.65 s and NECM.RAW 0.38 s)
+          (A separate, heavier naval ECM sound is optional.)
+
+[FIND]  Missile launch                 LAUNCH.RAW, 1.16 s
+          A missile leaving the rack. The original uses the same sample as
+          undocking (below); a separate whoosh would suit Modern better.
+[FIND]  Chaff dispensed                BIP.RAW, 0.38 s
+          The original just reuses the UI beep. A puff or pop.
+[FIND]  Missile or mine explosion      MISSEXPL.RAW, 1.12 s
+[FIND]  Shields take a hit             MISSEXPL.RAW, 1.12 s (same file)
+          Played when your shields absorb a laser or missile hit. An
+          energy crackle or shield fizz would set it apart from explosions.
+[FIND]  Hull damage                    DAMAGE.RAW, 1.08 s
+          Your hull is hit (shields down). Metallic impact.
+[FIND]  Ship explodes                  SHIPEXP.RAW, 0.63 s
+          A ship destroyed (any ship, including yours).
+[FIND]  Large ship explodes            BOOM.RAW, 2.12 s
+          A heavier hull destroyed (mass 10 or more): bigger, deeper boom.
+[DONE]  Battle alert / incoming        claxon.wav (jeremayjimenez)
+        missile                          Replaces SIREN.RAW when an attacker
+                                         triggers the alert.
+
+
+FLIGHT AND SHIP
+---------------
+[DONE]  Engine hum (in flight)         cockpit hum (ambient/cockpit_hum.wav)
+          Modern loops a cockpit hum while you fly. The one-shot "engines
+          on" sound stays the original. The thrust-following engine bed
+          (STATION.RAW, sample 0x10) is unchanged.
+[DONE]  Atmosphere wind                wind (ambient/wind.wav)
+          Loops in air, following the local wind strength.
+[DONE]  Undercarriage up/down          gear up / gear down (owner mix, Gear Up.mp3 / Gear Down.mp3)
+          Landing gear motor (the U key).
+[DONE]  Hyperspace (Modern)            the owner's ramp up / drone / ramp down
+[FIND]  Hyperspace (Classic sample,    HYPE.RAW, 2.13 s
+        used if Modern's clips fail)     Low priority: Modern has its own.
+[FIND]  Camera / view change           CAMERA.RAW, 0.26 s
+          Switching views (front, rear, external...). A soft click.
+
+
+STATIONS AND STARPORTS
+----------------------
+[DONE]  Space station ambience         station hum (ambient/station_hum.wav)
+          Loops while docked at an orbital station.
+[DONE]  Starport ambience              spaceport (ambient/space_port.wav)
+          Loops while docked at an open-air starport.
+[DONE]  Docking / landing              power-down (Freesound community)
+          The docking and landing transition.
+[FIND]  Airlock / doors                AIROPEN.RAW, 2.94 s
+          The station door and lift doors. A pneumatic hiss plus clunk.
+[FIND]  Launch / undock                LAUNCH.RAW, 1.16 s
+          Leaving the station. The escape pod uses this too.
+
+
+INTERFACE
+---------
+[DONE]  Button / icon click            click (SoundShelf Studio)
+          Every dashboard button and screen hot-spot. Can be turned off:
+          "Icon beeps".
+[DONE]  Selection change               click (SoundShelf Studio, same clip)
+          Choosing an item in a list or a different icon.
+[DONE]  Message / notification         message click (SoundShelf Studio)
+          A new message in the message area (police, radio, warnings...).
+
+
+WEATHER (MODERN ONLY)
+---------------------
+[DONE]  Thunder                        four claps (thunder/clap_1..4.wav)
+          After a lightning flash in a storm; one of the four is picked at
+          random each time.
+[DONE]  Rain                           rain (ambient/rain.wav)
+          Loops during rain, following the local rain strength.
+
+
+IN THE ORIGINAL FILES BUT NEVER PLAYED
+--------------------------------------
+Not needed: CHIME.RAW, CLUNKIT.RAW, ROAR.RAW, LASER3.RAW, LASER4.RAW,
+NOWT.RAW (empty).
+
+
+SUMMARY: STILL TO FIND (10, most useful first)
+----------------------------------------------
+ 1. Ship explodes
+ 2. Large ship explodes
+ 3. Missile or mine explosion
+ 4. Shields take a hit
+ 5. Hull damage
+ 6. Missile launch
+ 7. Airlock / doors
+ 8. Launch / undock
+ 9. Camera / view change
+10. Chaff dispensed
+Optional: naval ECM (heavier).

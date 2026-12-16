@@ -1,0 +1,16 @@
+[package]
+name = "ffe-bevy"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Throwaway Bevy spike proving Bevy can be embedded on ffe-render's wgpu device"
+
+[dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = [
+    "std",
+    "bevy_asset",
+    "bevy_render",
+    "bevy_core_pipeline",
+] }
+ffe-render = { path = "../ffe-render" }
