@@ -1,0 +1,109 @@
+mesh = "model.x"
+
+[skins.skin.maps."512"]
+albedo = "skins/skin/512/albedo.png"
+normal = "skins/skin/512/normal.png"
+height = "skins/skin/512/height.png"
+roughness = "skins/skin/512/roughness.png"
+metallic = "skins/skin/512/metallic.png"
+ao = "skins/skin/512/ao.png"
+emissive = "skins/skin/512/emissive.png"
+
+[skins.skin.maps."1024"]
+albedo = "skins/skin/1024/albedo.png"
+normal = "skins/skin/1024/normal.png"
+height = "skins/skin/1024/height.png"
+roughness = "skins/skin/1024/roughness.png"
+metallic = "skins/skin/1024/metallic.png"
+ao = "skins/skin/1024/ao.png"
+emissive = "skins/skin/1024/emissive.png"
+
+[skins.skin.maps."2048"]
+albedo = "skins/skin/2048/albedo.png"
+normal = "skins/skin/2048/normal.png"
+height = "skins/skin/2048/height.png"
+roughness = "skins/skin/2048/roughness.png"
+metallic = "skins/skin/2048/metallic.png"
+ao = "skins/skin/2048/ao.png"
+emissive = "skins/skin/2048/emissive.png"
+
+[skins.skin.maps."4096"]
+albedo = "skins/skin/4096/albedo.png"
+normal = "skins/skin/4096/normal.png"
+height = "skins/skin/4096/height.png"
+roughness = "skins/skin/4096/roughness.png"
+metallic = "skins/skin/4096/metallic.png"
+ao = "skins/skin/4096/ao.png"
+emissive = "skins/skin/4096/emissive.png"
+
+[skins.skin1.maps."512"]
+albedo = "skins/skin1/512/albedo.png"
+normal = "skins/skin1/512/normal.png"
+height = "skins/skin1/512/height.png"
+roughness = "skins/skin1/512/roughness.png"
+metallic = "skins/skin1/512/metallic.png"
+ao = "skins/skin1/512/ao.png"
+emissive = "skins/skin1/512/emissive.png"
+
+[skins.skin1.maps."1024"]
+albedo = "skins/skin1/1024/albedo.png"
+normal = "skins/skin1/1024/normal.png"
+height = "skins/skin1/1024/height.png"
+roughness = "skins/skin1/1024/roughness.png"
+metallic = "skins/skin1/1024/metallic.png"
+ao = "skins/skin1/1024/ao.png"
+emissive = "skins/skin1/1024/emissive.png"
+
+[skins.skin1.maps."2048"]
+albedo = "skins/skin1/2048/albedo.png"
+normal = "skins/skin1/2048/normal.png"
+height = "skins/skin1/2048/height.png"
+roughness = "skins/skin1/2048/roughness.png"
+metallic = "skins/skin1/2048/metallic.png"
+ao = "skins/skin1/2048/ao.png"
+emissive = "skins/skin1/2048/emissive.png"
+
+[skins.skin1.maps."4096"]
+albedo = "skins/skin1/4096/albedo.png"
+normal = "skins/skin1/4096/normal.png"
+height = "skins/skin1/4096/height.png"
+roughness = "skins/skin1/4096/roughness.png"
+metallic = "skins/skin1/4096/metallic.png"
+ao = "skins/skin1/4096/ao.png"
+emissive = "skins/skin1/4096/emissive.png"
+
+[skins.skin2.maps."512"]
+albedo = "skins/skin2/512/albedo.png"
+normal = "skins/skin2/512/normal.png"
+height = "skins/skin2/512/height.png"
+roughness = "skins/skin2/512/roughness.png"
+metallic = "skins/skin2/512/metallic.png"
+ao = "skins/skin2/512/ao.png"
+emissive = "skins/skin2/512/emissive.png"
+
+[skins.skin2.maps."1024"]
+albedo = "skins/skin2/1024/albedo.png"
+normal = "skins/skin2/1024/normal.png"
+height = "skins/skin2/1024/height.png"
+roughness = "skins/skin2/1024/roughness.png"
+metallic = "skins/skin2/1024/metallic.png"
+ao = "skins/skin2/1024/ao.png"
+emissive = "skins/skin2/1024/emissive.png"
+
+[skins.skin2.maps."2048"]
+albedo = "skins/skin2/2048/albedo.png"
+normal = "skins/skin2/2048/normal.png"
+height = "skins/skin2/2048/height.png"
+roughness = "skins/skin2/2048/roughness.png"
+metallic = "skins/skin2/2048/metallic.png"
+ao = "skins/skin2/2048/ao.png"
+emissive = "skins/skin2/2048/emissive.png"
+
+[skins.skin2.maps."4096"]
+albedo = "skins/skin2/4096/albedo.png"
+normal = "skins/skin2/4096/normal.png"
+height = "skins/skin2/4096/height.png"
+roughness = "skins/skin2/4096/roughness.png"
+metallic = "skins/skin2/4096/metallic.png"
+ao = "skins/skin2/4096/ao.png"
+emissive = "skins/skin2/4096/emissive.png"
