@@ -8,7 +8,7 @@ members = [
     "crates/ffe-audio",
     "crates/ffe-render",
     "crates/ffe-launcher",
-    "crates/ffe-present",
+    "crates/ffe-bevy",
 ]
 resolver = "2"
 
